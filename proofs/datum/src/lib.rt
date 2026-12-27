@@ -1,0 +1,724 @@
+//! Datums: `crates/scx-algo/src/geom/datum.rs`, and `cramer` of `crates/scx-algo/src/geom/plane.rs`.
+//!
+//! The functions follow the Rust files line by line. `Real` is an `f64` whose operations need no
+//! proof that they give no NaN. `specs/Formulas.antt` has the answer of each function as a formula of
+//! float operations, `specs/Turns.antt` the answers that have a cosine, a sine or an angle.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use affine::Frame;
+use errors::ErrorKind;
+use geom::line::{line_line_closest_point, line_point_distance};
+use vectors::{FloatTests, Point3, UnitVec3, Vec3};
+
+pub mod units;
+
+use units::{Length, Resolution, SmallTopoType};
+
+type Real = MaybeNan<f64>;
+
+const HALF: Real = 0.5;
+const ONE: Real = 1.0;
+const ZERO: Real = 0.0;
+// Where `f64::sum` starts.
+const MINUS_ZERO: Real = MaybeNan::new(-0.0);
+
+/// `f64::total_cmp`, with one NaN: the type does not tell the sign and the bits of a NaN.
+trait FloatOrder: Copy {
+    ghost ordered: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        ensures { result ≡ ordered self.now other.now };
+}
+
+impl FloatOrder for Real {
+    ghost ordered = { specs.order_of };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        plain(*self).total_cmp(&plain(*other))
+    }
+}
+
+#[total]
+fn plain(x: Real) -> f64
+    ensures { result ≡ specs.plain x }
+{
+    if x.is_nan() { f64::NAN } else { f64::from_bits(x.to_bits()) }
+}
+
+// The point of Cramer's rule, exactly when it is finite.
+#[total]
+fn cramer(planes: [(Point3, Vec3); 3], det: Real) -> Option<Point3>
+    ensures { result ≡ specs.cramer planes det }
+{
+    let [(o1, v1), (o2, v2), (o3, v3)] = planes;
+    let work = (o1.to_vec().dot(v1) * v2.cross(v3))
+        + (o2.to_vec().dot(v2) * v3.cross(v1))
+        + (o3.to_vec().dot(v3) * v1.cross(v2));
+    let point = (work / det).to_point();
+    point.is_finite().then_some(point)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum DatumError {
+    ParallelPlanes,
+    ParallelLines,
+    LineParallelToPlane,
+    LineSquareToPlane,
+    CoincidentPoints,
+    CollinearPoints,
+    PointOnAxis,
+    NotCoplanar,
+    NotStraight,
+    NotCircular,
+    NoAxis,
+    NoCentre,
+    NotAnalytic,
+    PastEnd {
+        fraction: Real,
+    },
+    ReferenceAlongAxis,
+    BehindApex,
+    LengthBelowFloor {
+        asked: Real,
+        floor: Real,
+    },
+    LengthNotEnclosed {
+        asked: Real,
+    },
+    ArcLengthNotSolved,
+    NoDirection,
+    NoPoints,
+    ChainNotConnected {
+        after: usize,
+    },
+    NoPieces,
+    NotFinite,
+    TooFewPoints,
+    PlaceLost,
+}
+
+impl DatumError {
+    #[total]
+    pub const fn kind(&self) -> ErrorKind
+        ensures { result ≡ specs.kind_of self.now }
+    {
+        match self {
+            Self::LengthBelowFloor { .. }
+            | Self::LengthNotEnclosed { .. }
+            | Self::ArcLengthNotSolved => ErrorKind::Unsupported,
+            _ => ErrorKind::Refused,
+        }
+    }
+
+    #[total]
+    pub const fn name(&self) -> &'static str
+        ensures { result.now ≡ specs.name_of self.now }
+    {
+        match self {
+            Self::ParallelPlanes => "datum_parallel_planes",
+            Self::ParallelLines => "datum_parallel_lines",
+            Self::LineParallelToPlane => "datum_line_parallel_to_plane",
+            Self::LineSquareToPlane => "datum_line_square_to_plane",
+            Self::CoincidentPoints => "datum_coincident_points",
+            Self::CollinearPoints => "datum_collinear_points",
+            Self::PointOnAxis => "datum_point_on_axis",
+            Self::NotCoplanar => "datum_not_coplanar",
+            Self::NotStraight => "datum_not_straight",
+            Self::NotCircular => "datum_not_circular",
+            Self::NoAxis => "datum_no_axis",
+            Self::NoCentre => "datum_no_centre",
+            Self::NotAnalytic => "datum_not_analytic",
+            Self::PastEnd { .. } => "datum_past_end",
+            Self::ReferenceAlongAxis => "datum_reference_along_axis",
+            Self::BehindApex => "datum_behind_apex",
+            Self::LengthBelowFloor { .. } => "datum_length_below_floor",
+            Self::LengthNotEnclosed { .. } => "datum_length_not_enclosed",
+            Self::ArcLengthNotSolved => "datum_arc_length_not_solved",
+            Self::NoDirection => "datum_no_direction",
+            Self::NoPoints => "datum_no_points",
+            Self::ChainNotConnected { .. } => "datum_chain_not_connected",
+            Self::NoPieces => "datum_no_pieces",
+            Self::NotFinite => "datum_not_finite",
+            Self::TooFewPoints => "datum_too_few_points",
+            Self::PlaceLost => "datum_place_lost",
+        }
+    }
+}
+
+pub type Result<T> = core::result::Result<T, DatumError>;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Line {
+    pub origin: Point3,
+    pub direction: UnitVec3,
+}
+
+impl Line {
+    #[total]
+    pub fn new(origin: Point3, direction: Vec3) -> Result<Self>
+        ensures { result ≡ specs.line_new origin direction }
+    {
+        check_finite(&[origin], &[direction])?;
+        Ok(Self {
+            origin,
+            direction: unit_or_no_direction(direction)?,
+        })
+    }
+}
+
+#[total]
+pub fn plane_from_axes(origin: Point3, x: Vec3, y: Vec3) -> Result<Frame>
+    ensures { result ≡ specs.plane_from_axes origin x y }
+{
+    check_finite(&[origin], &[x, y])?;
+    let x = unit_or_no_direction(x)?;
+    let normal = unit_or_no_direction(x.cross(y))?;
+    frame(origin, normal, x)
+}
+
+#[total]
+pub fn plane_from_normal(origin: Point3, normal: Vec3) -> Result<Frame>
+    ensures { result ≡ specs.plane_from_normal origin normal }
+{
+    check_finite(&[origin], &[normal])?;
+    let normal = unit_or_no_direction(normal)?;
+    let [_, x, _] = normal
+        .make_unit_ortho_vectors(None)
+        .map_err(|_| DatumError::NoDirection)?;
+    frame(origin, normal, x)
+}
+
+#[total]
+pub fn sketch_plane(origin: Point3, normal: Vec3) -> Result<Frame>
+    ensures { result ≡ specs.sketch_plane origin normal }
+{
+    check_finite(&[origin], &[normal])?;
+    let normal = normal.normalized().ok_or(DatumError::NoDirection)?;
+    let hint = if normal.z.abs() > 0.9 {
+        Vec3::X
+    } else {
+        Vec3::Z.cross(*normal)
+    };
+    Frame::new(origin, *normal, hint).ok_or(DatumError::NoDirection)
+}
+
+#[total]
+pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame>
+    ensures { result ≡ specs.plane_new origin normal x }
+{
+    check_finite(&[origin], &[normal, x])?;
+    let normal = unit_or_no_direction(normal)?;
+    let x = unit_or_no_direction(x - *normal * normal.dot(x))?;
+    frame(origin, normal, x)
+}
+
+#[total]
+pub fn frame(origin: Point3, normal: UnitVec3, x: UnitVec3) -> Result<Frame>
+    ensures { result ≡ specs.frame origin normal x }
+{
+    Frame::new(origin, *normal, *x).ok_or(DatumError::NoDirection)
+}
+
+#[total]
+pub fn moved(base: &Frame, origin: Point3) -> Result<Frame>
+    ensures { result ≡ specs.moved_to base.now origin }
+{
+    Frame::from_axes(origin, *base.x(), *base.z()).map_err(|_| DatumError::NotFinite)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Tolerances {
+    pub linear: Length,
+    pub reach: Length,
+}
+
+impl Tolerances {
+    #[total]
+    pub fn of_model(res: Resolution, model_size: Length) -> Self
+        ensures { result ≡ specs.of_model res model_size }
+    {
+        Self {
+            linear: res.topology_zone(SmallTopoType::NormalSize),
+            reach: model_size,
+        }
+    }
+}
+
+#[total]
+pub fn extent(points: &[Point3], tol: &Tolerances) -> Real
+    ensures { result ≡ specs.extent points.now tol.now }
+{
+    let diagonal = match points.split_first() {
+        None => ZERO,
+        Some((first, rest)) => {
+            let (lo, hi) = rest.iter().fold((*first, *first), |(lo, hi), p| {
+                (
+                    Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+                    Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+                )
+            });
+            (hi - lo).length()
+        }
+    };
+    diagonal.max(tol.linear.mm()) + tol.reach.mm()
+}
+
+#[total]
+pub fn tilt_within(sine: Real, extent: Real, tol: &Tolerances) -> bool
+    ensures { result ≡ specs.tilt_within sine extent tol.now }
+{
+    sine.abs() * extent <= tol.linear.mm()
+}
+
+#[total]
+pub fn check_finite(points: &[Point3], vectors: &[Vec3]) -> Result<()>
+    ensures { result ≡ specs.checked points.now vectors.now (Ok tt) }
+{
+    if points.iter().all(|p| p.is_finite()) && vectors.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(DatumError::NotFinite)
+    }
+}
+
+#[total]
+pub fn unit_or_no_direction(v: Vec3) -> Result<UnitVec3>
+    ensures { result ≡ specs.unit_or_no_direction v }
+{
+    v.length_and_unit()
+        .map(|(_, unit)| unit)
+        .ok_or(DatumError::NoDirection)
+}
+
+#[total]
+fn parallel(u: Vec3, v: Vec3, ext: Real, tol: &Tolerances) -> bool
+    ensures { result ≡ specs.parallel u v ext tol.now }
+{
+    tilt_within(u.cross(v).length(), ext, tol)
+}
+
+#[total]
+fn off_line(origin: Point3, direction: Vec3, p: Point3) -> Result<Real>
+    ensures { result ≡ specs.off_line origin direction p }
+{
+    line_point_distance(origin, direction, p)
+        .map(|(distance, _)| distance)
+        .ok_or(DatumError::NoDirection)
+}
+
+#[total]
+pub fn line_through_points(a: Point3, b: Point3, tol: &Tolerances) -> Result<Line>
+    ensures { result ≡ specs.line_through_points a b tol.now }
+{
+    check_finite(&[a, b], &[])?;
+    if a.distance(b) <= tol.linear.mm() {
+        return Err(DatumError::CoincidentPoints);
+    }
+    Ok(Line {
+        origin: a,
+        direction: unit_or_no_direction(b - a)?,
+    })
+}
+
+#[total]
+pub fn planes_meet(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Line>
+    ensures { result ≡ specs.planes_meet a.now b.now tol.now }
+{
+    let ext = extent(&[a.origin(), b.origin()], tol);
+    if parallel(*a.z(), *b.z(), ext, tol) {
+        return Err(DatumError::ParallelPlanes);
+    }
+    let direction = unit_or_no_direction(a.z().cross(*b.z()))?;
+    // The point of the line nearest the midpoint of the origins: the third plane is square
+    // to the line through that midpoint.
+    let origin = three_plane_point([
+        (a.origin(), *a.z()),
+        (b.origin(), *b.z()),
+        (a.origin().midpoint(b.origin()), *direction),
+    ])
+    .ok_or(DatumError::ParallelPlanes)?;
+    Ok(Line { origin, direction })
+}
+
+#[total]
+fn three_plane_point(planes: [(Point3, Vec3); 3]) -> Option<Point3>
+    ensures { result ≡ specs.three_plane_point planes }
+{
+    let [(_, n1), (_, n2), (_, n3)] = planes;
+    let det = n1.triple_product(n2, n3);
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    cramer(planes, det)
+}
+
+#[total]
+pub fn three_planes(a: &Frame, b: &Frame, c: &Frame, tol: &Tolerances) -> Result<Point3>
+    ensures { result ≡ specs.three_planes a.now b.now c.now tol.now }
+{
+    let ext = extent(&[a.origin(), b.origin(), c.origin()], tol);
+    let any_pair_parallel = [(a, b), (a, c), (b, c)]
+        .iter()
+        .any(|(p, q)| parallel(*p.z(), *q.z(), ext, tol));
+    if any_pair_parallel {
+        return Err(DatumError::ParallelPlanes);
+    }
+    let l = planes_meet(a, b, tol)?;
+    if tilt_within(l.direction.dot(*c.z()), ext, tol) {
+        return Err(DatumError::ParallelLines);
+    }
+    three_plane_point([
+        (a.origin(), *a.z()),
+        (b.origin(), *b.z()),
+        (c.origin(), *c.z()),
+    ])
+    .ok_or(DatumError::ParallelLines)
+}
+
+#[total]
+pub fn line_meets_plane(l: &Line, p: &Frame, tol: &Tolerances) -> Result<Point3>
+    ensures { result ≡ specs.line_meets_plane l.now p.now tol.now }
+{
+    check_finite(&[l.origin], &[])?;
+    let ext = extent(&[l.origin, p.origin()], tol);
+    let denom = l.direction.dot(*p.z());
+    // `n . (o + t d - q) = 0`; the tilt decision leaves `n . d` non-zero, and only an exact
+    // zero (a tolerance of 0) has no value to divide by.
+    if tilt_within(denom, ext, tol) || denom == 0.0 {
+        return Err(DatumError::LineParallelToPlane);
+    }
+    let t = (p.origin() - l.origin).dot(*p.z()) / denom;
+    Ok(l.origin + *l.direction * t)
+}
+
+#[total]
+pub fn lines_closest(a: &Line, b: &Line, tol: &Tolerances) -> Result<(Point3, Real)>
+    ensures { result ≡ specs.lines_closest a.now b.now tol.now }
+{
+    check_finite(&[a.origin, b.origin], &[])?;
+    let ext = extent(&[a.origin, b.origin], tol);
+    if parallel(*a.direction, *b.direction, ext, tol) {
+        return Err(DatumError::ParallelLines);
+    }
+    let (t1, t2) = line_line_closest_point(a.origin, *a.direction, b.origin, *b.direction)
+        .ok_or(DatumError::ParallelLines)?;
+    let pa = a.origin + *a.direction * t1;
+    let pb = b.origin + *b.direction * t2;
+    Ok((pa.midpoint(pb), pa.distance(pb)))
+}
+
+#[total]
+pub fn plane_through_lines(a: &Line, b: &Line, tol: &Tolerances) -> Result<Frame>
+    ensures { result ≡ specs.plane_through_lines a.now b.now tol.now }
+{
+    check_finite(&[a.origin, b.origin], &[])?;
+    let ext = extent(&[a.origin, b.origin], tol);
+    let normal = if parallel(*a.direction, *b.direction, ext, tol) {
+        if off_line(a.origin, *a.direction, b.origin)? <= tol.linear.mm() {
+            return Err(DatumError::CollinearPoints);
+        }
+        a.direction.cross(b.origin - a.origin)
+    } else {
+        let (_, gap) = lines_closest(a, b, tol)?;
+        if gap > tol.linear.mm() {
+            return Err(DatumError::NotCoplanar);
+        }
+        a.direction.cross(*b.direction)
+    };
+    frame(a.origin, unit_or_no_direction(normal)?, a.direction)
+}
+
+#[total]
+pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -> Result<Frame>
+    ensures { result ≡ specs.plane_through_points a b c tol.now }
+{
+    check_finite(&[a, b, c], &[])?;
+    let linear = tol.linear.mm();
+    if a.distance(b) <= linear || b.distance(c) <= linear || a.distance(c) <= linear {
+        return Err(DatumError::CoincidentPoints);
+    }
+    let ab = b - a;
+    if off_line(a, ab, c)? <= linear {
+        return Err(DatumError::CollinearPoints);
+    }
+    frame(
+        a,
+        unit_or_no_direction(ab.cross(c - a))?,
+        unit_or_no_direction(ab)?,
+    )
+}
+
+#[total]
+pub fn plane_through_line_and_point(l: &Line, p: Point3, tol: &Tolerances) -> Result<Frame>
+    ensures { result ≡ specs.plane_through_line_and_point l.now p tol.now }
+{
+    check_finite(&[l.origin, p], &[])?;
+    if off_line(l.origin, *l.direction, p)? <= tol.linear.mm() {
+        return Err(DatumError::PointOnAxis);
+    }
+    frame(
+        l.origin,
+        unit_or_no_direction(l.direction.cross(p - l.origin))?,
+        l.direction,
+    )
+}
+
+#[total]
+pub fn midplane(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Frame>
+    ensures { result ≡ specs.midplane a.now b.now tol.now }
+{
+    let (na, nb) = (*a.z(), *b.z());
+    let ext = extent(&[a.origin(), b.origin()], tol);
+    if parallel(na, nb, ext, tol) {
+        let h = (b.origin() - a.origin()).dot(na);
+        return moved(a, a.origin() + na * (h * 0.5));
+    }
+    let l = planes_meet(a, b, tol)?;
+    let s = if na.dot(nb) > 0.0 { ONE } else { -ONE };
+    frame(l.origin, unit_or_no_direction(na + nb * s)?, l.direction)
+}
+
+#[total]
+pub fn plane_perpendicular_through_line(p: &Frame, l: &Line, tol: &Tolerances) -> Result<Frame>
+    ensures { result ≡ specs.plane_perpendicular_through_line p.now l.now tol.now }
+{
+    check_finite(&[l.origin], &[])?;
+    let ext = extent(&[l.origin, p.origin()], tol);
+    if parallel(*l.direction, *p.z(), ext, tol) {
+        return Err(DatumError::LineSquareToPlane);
+    }
+    frame(
+        l.origin,
+        unit_or_no_direction(l.direction.cross(*p.z()))?,
+        l.direction,
+    )
+}
+
+#[total]
+pub fn plane_square_to_line(l: &Line, at: Point3) -> Result<Frame>
+    ensures { result ≡ specs.plane_from_normal at (specs.along l.now) }
+{
+    plane_from_normal(at, *l.direction)
+}
+
+#[total]
+pub fn plane_through_point(base: &Frame, p: Point3) -> Result<Frame>
+    ensures { result ≡ specs.plane_through_point base.now p }
+{
+    check_finite(&[p], &[])?;
+    let (o, n) = (base.origin(), *base.z());
+    moved(base, o + n * (p - o).dot(n))
+}
+
+#[total]
+pub fn plane_at_angle(p: &Frame, axis: &Line, angle: Real) -> Result<Frame>
+    ensures { specs.PlaneAtAngle p.now axis.now angle result }
+{
+    if !angle.is_finite() {
+        return Err(DatumError::NotFinite);
+    }
+    check_finite(&[axis.origin], &[])?;
+    let d = *axis.direction;
+    let turn = |v: Vec3| v.rotate_vec_about_axis(d, angle);
+    let origin = axis.origin + turn(p.origin() - axis.origin);
+    frame(
+        origin,
+        unit_or_no_direction(turn(*p.z()))?,
+        unit_or_no_direction(turn(*p.x()))?,
+    )
+}
+
+pub const PLANE_ONTO_LINE_SQUARE_SIN: Real = 1e-6;
+
+#[total]
+pub fn plane_onto_line(base: &Frame, at: Point3, dir: UnitVec3) -> Result<Frame>
+    ensures { result ≡ specs.plane_onto_line base.now at dir }
+{
+    check_finite(&[at], &[])?;
+    let (n, d) = (*base.z(), *dir);
+    let along = n - d * d.dot(n);
+    if along.length() <= PLANE_ONTO_LINE_SQUARE_SIN {
+        return Err(DatumError::LineSquareToPlane);
+    }
+    let to = *unit_or_no_direction(along)?;
+    let origin = base.origin() - to * to.dot(base.origin() - at);
+    let k = n.cross(to);
+    let (sin, cos) = (k.length(), n.dot(to));
+    // the pin skipped turns of sine 1e-12 and below; only an exact zero (no turn) is skipped
+    // here, and any other turn is made
+    let Some(k) = k.normalized().filter(|_| sin > 0.0) else {
+        return moved(base, origin);
+    };
+    let k = *k;
+    let tilt = |v: Vec3| v * cos + k.cross(v) * sin + k * (k.dot(v) * (ONE - cos));
+    frame(
+        origin,
+        unit_or_no_direction(tilt(n))?,
+        unit_or_no_direction(tilt(*base.x()))?,
+    )
+}
+
+pub const PATH_STEPS: u32 = 16;
+pub const PATH_READS_MAX: usize = 256;
+pub const PATH_STEP_NARROWEST: Real = 1e-6;
+pub const PATH_WALL_COS: Real = 0.5;
+
+#[total]
+pub fn path_directions<F: FnMut(Real) -> Option<Vec3> + Drop + Unconditional>(mut direction_at: F) -> Vec<UnitVec3>
+    ensures {
+        -- `h` is the state after `g`. The contract of `collect` says nothing about the closure after the last item.
+        (even later : List specs.Called) × (g h last : F)
+        × specs.Calls F-FnMut.post direction_at even g × specs.Calls F-FnMut.post h later last
+        × specs.PathOf even later result
+    }
+{
+    let mut read = |s: Real| {
+        direction_at(s)
+            .and_then(Vec3::length_and_unit)
+            .map(|(_, unit)| (s, unit))
+    };
+    let even: Vec<(Real, UnitVec3)> = (0..=PATH_STEPS)
+        .filter_map(|k| read(Real::new((k as u32) as f64) / Real::new((PATH_STEPS as u32) as f64)))
+        .collect();
+    let mut reads = PATH_STEPS as usize + 1;
+    let mut directions: Vec<UnitVec3> = even.first().map(|&(_, d)| d).into_iter().collect();
+    for (&start, &end) in even.iter().zip(even.iter().skip(1)) {
+        // From `from`, reach each of `ahead` in turn (the last first): a sharp half is
+        // reached through its own middle.
+        let mut from = start;
+        let mut ahead = vec![end];
+        while let Some(&to) = ahead.last() {
+            let middle = if reads < PATH_READS_MAX && to.0 - from.0 > PATH_STEP_NARROWEST {
+                reads += 1;
+                read(HALF * (from.0 + to.0))
+            } else {
+                None
+            };
+            if let Some(m) = middle {
+                if from.1.dot(*m.1) <= 0.0 || m.1.dot(*to.1) <= 0.0 {
+                    ahead.push(m);
+                    continue;
+                }
+                directions.push(m.1);
+            }
+            directions.push(to.1);
+            from = to;
+            ahead.pop();
+        }
+    }
+    directions
+}
+
+#[total]
+pub fn plane_along_path(
+    origin: Point3,
+    tangent: Vec3,
+    walls: &[Vec3],
+    directions: &[UnitVec3],
+    tol: &Tolerances,
+) -> Result<Frame>
+    ensures { specs.PlaneAlongPath origin tangent walls.now directions.now tol.now result }
+{
+    check_finite(&[origin], &[tangent])?;
+    let tangent = unit_or_no_direction(tangent)?;
+    let ext = extent(&[origin], tol);
+    let turns: Vec<(Vec3, Real)> = directions
+        .iter()
+        .zip(directions.iter().skip(1))
+        .map(|(a, b)| (a.cross(**b), a.dot(**b)))
+        .collect();
+    let widest = turns
+        .iter()
+        .map(|t| t.0)
+        .max_by(|a, b| a.length().total_cmp(&b.length()))
+        .unwrap_or(Vec3::ZERO);
+    let spanned = turns.iter().fold(Vec3::ZERO, |sum, (c, _)| {
+        if c.dot(widest) < 0.0 {
+            sum - *c
+        } else {
+            sum + *c
+        }
+    });
+    if tilt_within(spanned.length(), ext, tol) {
+        return Err(DatumError::NoDirection);
+    }
+    let axis = unit_or_no_direction(spanned)?;
+    // The path turns anticlockwise in all about the axis it keeps; a path that turns as much
+    // each way, about its first bend.
+    let angles: Vec<Real> = turns
+        .iter()
+        .map(|(c, cos)| {
+            MaybeNan::new(f64::from_bits(
+                fmath_angle::atan2(f64::from_bits(c.dot(*axis).to_bits()), f64::from_bits((*cos).to_bits())).to_bits(),
+            ))
+        })
+        .collect();
+    let total: Real = angles.iter().fold(MINUS_ZERO, |sum, a| sum + *a);
+    let sense = if tilt_within(total, ext, tol) {
+        angles
+            .iter()
+            .copied()
+            .find(|a| !tilt_within(*a, ext, tol))
+            .unwrap_or(1.0)
+    } else {
+        total
+    };
+    let up = if sense < 0.0 { -*axis } else { *axis };
+    let out = tangent.cross(up);
+    if tilt_within(out.length(), ext, tol) {
+        return Err(DatumError::LineSquareToPlane);
+    }
+    let normal = unit_or_no_direction(out)?;
+    let wall = walls
+        .iter()
+        .filter_map(|w| w.length_and_unit().map(|(_, unit)| unit.dot(*normal)))
+        .filter(|cos| cos.abs() >= PATH_WALL_COS)
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()));
+    let normal = match wall {
+        Some(cos) if cos < 0.0 => -*normal,
+        _ => *normal,
+    };
+    frame(origin, unit_or_no_direction(normal)?, tangent)
+}
+
+#[total]
+pub fn centroid(points: &[Point3]) -> Result<Point3>
+    ensures { result ≡ specs.centroid points.now }
+{
+    if points.len() < 2 {
+        return Err(DatumError::TooFewPoints);
+    }
+    check_finite(points, &[])?;
+    // a count of points is exact in an Real up to 2^53
+    let count: Real = FloatCast::cast(points.len());
+    let sum = points.iter().fold(Vec3::ZERO, |acc, p| acc + p.to_vec());
+    Ok((sum * (ONE / count)).to_point())
+}
+
+#[total]
+pub fn nearest_point(points: &[Point3], p: Point3) -> Result<(usize, Real)>
+    ensures { result ≡ specs.nearest_point points.now p }
+    ensures least { elim result [ Ok r ↦ specs.IsNearest points.now p r | Err _ ↦ Unit ] }
+{
+    if points.is_empty() {
+        return Err(DatumError::NoPoints);
+    }
+    check_finite(points, &[])?;
+    check_finite(&[p], &[])?;
+    let mut best: Option<(usize, Real)> = None;
+    for (i, q) in points.iter().enumerate() {
+        let d = q.distance(p);
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.ok_or(DatumError::NoPoints)
+}
+

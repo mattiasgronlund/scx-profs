@@ -14,7 +14,9 @@ UNIT = Unit(
         ("lib", "gap"): "triangle",
         ("lib", "delta"): "triangle",
         ("lib", "segment_distance"): "triangle",
+        ("lib", "distance"): "triangle",
     },
+    structs={("lib", "TriangleDistance"): "triangle"},
     imports={"triangle": {
         "Ordering": "std::cmp", "Equal": "std::cmp::Ordering",
         "orient2d": "scx_num::predicates", "orient2d_perturbed": "scx_num::predicates", "orient3d": "scx_num::predicates",
@@ -26,9 +28,5 @@ UNIT = Unit(
            " use exact_signs::{orient2d, orient2d_perturbed, orient3d}; use interval::Ivl; use vectors::{Point2, Point3, Vec3};"
            " type Real = MaybeNan<f64>;"},
     enums={("lib", "Crossing"): "triangle"},
-    not_proved=(
-        "`distance` and `TriangleDistance`: `Ivl::mag` and `/` promise too little for an interval with a NaN end",
-    ),
-    left_out={"triangle": ("fn distance", "struct TriangleDistance")},
     complete=("triangle",),
 )

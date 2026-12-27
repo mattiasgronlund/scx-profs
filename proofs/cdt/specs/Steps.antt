@@ -1,0 +1,213 @@
+-- What the steps do to the state, exactly: the writes, a flip, the two splits.
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.specs.Mesh use Corner, Finite, Has, Left, NONE, Upright, Valid, point, slot, turn, turned
+from Rattle.cdt.types use Cdt, CdtError, Found, Tri
+use Rattle.cdt.types as T
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as O
+from Rattle.predicates.specs.Determinants use inside, turn2
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤
+from RattleOwnership.References use MutValue
+from native.Bool use eqb
+from native.List use get_elem?, length, set
+from reals.Rational.Rat use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Reads
+abbrev pub tri_at : List Tri → ℕ → Result Tri CdtError
+tri_at tris t = elim (get_elem? tris t) [ some tri ↦ Ok tri | none ↦ Err T.Lost ]
+
+abbrev pub point_at : List Point2 → ℕ → Result Point2 CdtError
+point_at p v = elim (get_elem? p (slot v)) [ some q ↦ Ok q | none ↦ Err T.Lost ]
+
+-- The first place of t
+abbrev pub place : ℕ → List ℕ → Option ℕ
+place t [] = none
+place t (x ∷ xs) = cond (eqb x t) (some 0) (elim (place t xs) [ some i ↦ some (suc i) | none ↦ none ])
+
+-- `other` is the triangle u, and j is the first side of it with t across.
+abbrev pub Faces : List Tri → (t u : ℕ) (other : Tri) (j : ℕ) → Type 0
+Faces tris t u other j = (get_elem? tris u ≡ some other) × (place t other.n ≡ some j)
+
+-- The answer of `facing`: the triangle u from the corner that faces t, and the place of this corner
+abbrev pub FacesTo : List Tri → (t u : ℕ) → Result (Tri × ℕ) CdtError → Type 0
+FacesTo tris t u (Ok (seen, j)) = (other : Tri) × Faces tris t u other j × (seen ≡ turned other j)
+FacesTo tris t u (Err e) =
+    (e ≡ T.Lost) × ((other : Tri) → get_elem? tris u ≡ some other → place t other.n ≡ none)
+
+-- The answer of `tri_mut`: the end value of the borrow is written at t.
+abbrev pub LendsTri : (t : ℕ) (old new : Cdt) → Result (MutValue Tri) CdtError → Type 0
+LendsTri t old new (Ok it) =
+    (get_elem? old.tris t ≡ some it.old)
+    × (new ≡ record { p = old.p; n = old.n; tris = set old.tris t it.new; at = old.at; last = old.last })
+LendsTri t old new (Err e) = (e ≡ T.Lost) × (length old.tris ≤ t) × (new ≡ old)
+
+-- ---- Writes
+-- The first `old` becomes `new`.
+abbrev pub redirect : (old new : ℕ) → List ℕ → List ℕ
+redirect old new [] = []
+redirect old new (x ∷ xs) = cond (eqb x old) (new ∷ xs) (x ∷ redirect old new xs)
+
+abbrev pub aimed : (old new : ℕ) → Tri → Tri
+aimed old new tri = record { v = tri.v; n = redirect old new tri.n; c = tri.c }
+
+-- The triangle `of` has `new` across the side that had `old`. The name NONE changes nothing.
+abbrev pub repointed : (of old new : ℕ) → List Tri → List Tri
+repointed of old new tris =
+    cond (eqb of NONE) tris (elim (get_elem? tris of) [ some tri ↦ set tris of (aimed old new tri) | none ↦ tris ])
+
+abbrev pub written : List (ℕ × ℕ) → List ℕ → List ℕ
+written [] at = at
+written (w ∷ ws) at = written ws (set at (slot w.0) w.1)
+
+-- One of the points has no place in `at`.
+abbrev pub Misses : List (ℕ × ℕ) → (size : ℕ) → Type 0
+Misses [] _ = ⊥
+Misses (w ∷ ws) size = (size ≤ slot w.0) ⊎ Misses ws size
+
+abbrev pub tri3 : (a b c na nb nc ca cb cc : ℕ) → Tri
+tri3 a b c na nb nc ca cb cc = record { v = a ∷ b ∷ c ∷ []; n = na ∷ nb ∷ nc ∷ []; c = ca ∷ cb ∷ cc ∷ [] }
+
+-- ---- Two triangles with a common side
+-- t = (a, b, c) with the neighbours u, nb, nc, and u = (d, c, b) with the neighbours t, mc, mb.
+pub record Quad : Type 0 where
+  pub a : ℕ
+  pub b : ℕ
+  pub c : ℕ
+  pub d : ℕ
+  pub u : ℕ
+  pub nb : ℕ
+  pub nc : ℕ
+  pub mb : ℕ
+  pub mc : ℕ
+  pub m : ℕ
+  pub cb : ℕ
+  pub cc : ℕ
+  pub ub : ℕ
+  pub uc : ℕ
+
+-- The triangle t with corner k first, and the triangle across its side k, are this pair.
+abbrev pub Pair : List Tri → (t k : ℕ) → Quad → Type 0
+Pair tris t k q =
+    (tri : Tri) × (other : Tri) × (j : ℕ)
+    × (get_elem? tris t ≡ some tri)
+    × (turned tri k ≡ tri3 q.a q.b q.c q.u q.nb q.nc q.m q.cb q.cc)
+    × Faces tris t q.u other j
+    × (turned other j ≡ tri3 q.d q.c q.b t q.mc q.mb q.m q.uc q.ub)
+
+-- The triangle t is not there, or no triangle is across its side k.
+abbrev pub Edge : List Tri → (t k : ℕ) → Type 0
+Edge tris t k = (tri : Tri) → get_elem? tris t ≡ some tri → get_elem? (turned tri k).n 0 ≡ some NONE
+
+-- ---- A flip: (a, b, c) and (d, c, b) become (a, b, d) and (a, d, c).
+abbrev pub flipped : Cdt → (t : ℕ) → Quad → Cdt
+flipped g t q = record {
+  p = g.p;
+  n = g.n;
+  tris = repointed q.nb t q.u (repointed q.mc q.u t
+      (set (set g.tris t (tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc)) q.u (tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0)));
+  at = written ((q.b, t) ∷ (q.a, q.u) ∷ (q.d, q.u) ∷ (q.c, q.u) ∷ []) g.at;
+  last = q.u;
+}
+
+-- The two new triangles are counter-clockwise: the four points are a strictly convex quadrilateral.
+abbrev pub Convex : List Point2 → Quad → Type 0
+Convex p q =
+    Left (point p q.a) (point p q.b) (point p q.d) × Left (point p q.a) (point p q.d) (point p q.c)
+
+-- Flips one after the other, each of a side that no segment uses, with d strictly inside the circle of a, b, c.
+pub data Flips (g : Cdt) : Cdt → Type 0 where
+  same : Flips g g
+  next : (h : Cdt) (t k : ℕ) (q : Quad) → Flips g h → Pair h.tris t k q → q.m ≡ 0
+    → 𝟘 Q.< inside (point h.p q.a) (point h.p q.b) (point h.p q.c) (point h.p q.d) → Flips g (flipped h t q)
+
+-- Each entry of the list names a triangle.
+abbrev pub Named : (size : ℕ) → List (ℕ × ℕ) → Type 0
+Named size [] = ⊤
+Named size (w ∷ ws) = (w.0 < size) × Named size ws
+
+-- ---- Where a point is
+-- Strictly inside the triangle t, or on its side k: then the point is not at the right of any side.
+abbrev pub Holds : List Point2 → List Tri → Found → Point2 → Type 0
+Holds p tris (T.Inside t) q =
+    (tri : Tri) × (get_elem? tris t ≡ some tri)
+    × ((x y w m : ℕ) → Has tri x y w m → Left (point p x) (point p y) q)
+Holds p tris (T.OnSide t k) q =
+    (tri : Tri) × (get_elem? tris t ≡ some tri) × (k < 3)
+    × ((a b c : ℕ) → (turned tri k).v ≡ a ∷ b ∷ c ∷ []
+      → (turn2 (point p b) (point p c) q ≡ 𝟘)
+      × (𝟘 Q.≤ turn2 (point p a) (point p b) q)
+      × (𝟘 Q.≤ turn2 (point p c) (point p a) q))
+
+-- Where q is, seen from the side of the triangle that the first corner of l faces
+abbrev pub aside : List Point2 → (q : Point2) (l : List ℕ) → Q.ℚ
+aside p q (x ∷ a ∷ b ∷ []) = turn2 (point p a) (point p b) q
+aside p q _ = 𝟘
+
+-- The walk has seen the sides before k: q is not at the right of any, and `on` is the last of them with q on its line.
+abbrev pub Seen : List Point2 → (v : List ℕ) (q : Point2) (k : ℕ) → Option ℕ → Type 0
+Seen p v q k (some i) = (i < k) × (aside p q (turn v i) ≡ 𝟘) × ((j : ℕ) → j < k → 𝟘 Q.≤ aside p q (turn v j))
+Seen p v q k none = (j : ℕ) → j < k → 𝟘 Q.< aside p q (turn v j)
+
+-- ---- The splits
+-- The new point e is in t = (a, b, c): three triangles.
+abbrev pub split3 : Cdt → (t e : ℕ) → (a b c na nb nc ca cb cc : ℕ) → Cdt
+split3 g t e a b c na nb nc ca cb cc =
+    let t1 = length g.tris in
+    let t2 = length g.tris + 1 in
+    record {
+      p = g.p;
+      n = g.n;
+      tris = repointed nc t t2 (repointed nb t t1
+          (set g.tris t (tri3 e b c na t1 t2 ca 0 0) ++ tri3 e c a nb t2 t cb 0 0 ∷ tri3 e a b nc t t1 cc 0 0 ∷ []));
+      at = written ((c, t1) ∷ (e, t2) ∷ (a, t2) ∷ (b, t2) ∷ []) g.at;
+      last = t2;
+    }
+
+-- The new point e is on the side from b to c of the pair: four triangles. The two halves keep the count m.
+abbrev pub split4 : Cdt → (t e : ℕ) → Quad → Cdt
+split4 g t e q =
+    let t1 = length g.tris in
+    let u1 = length g.tris + 1 in
+    record {
+      p = g.p;
+      n = g.n;
+      tris = repointed q.mc q.u u1 (repointed q.nb t t1
+          (set (set g.tris t (tri3 q.a q.b e u1 t1 q.nc q.m 0 q.cc) ++ tri3 q.a e q.c q.u q.nb t q.m q.cb 0 ∷ [])
+              q.u (tri3 q.d q.c e t1 u1 q.mb q.m 0 q.ub)
+            ++ tri3 q.d e q.b t q.mc q.u q.m q.uc 0 ∷ []));
+      at = written ((q.a, t1) ∷ (q.c, q.u) ∷ (q.d, u1) ∷ (e, u1) ∷ (q.b, u1) ∷ []) g.at;
+      last = u1;
+    }
+
+-- One of the two splits, at a place that holds the point e.
+abbrev pub Split : Cdt → (e : ℕ) → Cdt → Type 0
+Split g e h =
+    ((t : ℕ) × (a b c na nb nc ca cb cc : ℕ)
+      × (get_elem? g.tris t ≡ some (tri3 a b c na nb nc ca cb cc))
+      × Holds g.p g.tris (T.Inside t) (point g.p e)
+      × (h ≡ split3 g t e a b c na nb nc ca cb cc))
+    ⊎ ((t k : ℕ) × (q : Quad) × Pair g.tris t k q × Holds g.p g.tris (T.OnSide t k) (point g.p e) × (h ≡ split4 g t e q))
+
+-- ---- The points
+-- `-0.0` becomes `0.0`; every other coordinate stays.
+abbrev pub plain : Point2 → Point2
+plain q = record { x = q.x O.+ lit 0; y = q.y O.+ lit 0 }
+
+-- ---- A point that is there two times
+-- The two points have the same coordinates.
+abbrev pub Together : Point2 → Point2 → Type 0
+Together a b = (val a.x ≡ val b.x) × (val a.y ≡ val b.y)
+
+-- The error names the point e and a corner at the same place.
+abbrev pub Twin : Cdt → (e : ℕ) → CdtError → Type 0
+Twin g e error =
+    (t : ℕ) × (tri : Tri) × (v : ℕ) × (get_elem? g.tris t ≡ some tri) × Corner tri v
+    × Together (point g.p v) (point g.p e) × (error ≡ T.Duplicate (min v e) (max v e))

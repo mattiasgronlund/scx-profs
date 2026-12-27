@@ -1,0 +1,182 @@
+-- Counted loops over the rows of a table with their binomials, and over two lists
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+mod Counted ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.bernstein.crate.proofs.Entries use entry
+from Rattle.bernstein.crate.proofs.Rows use AtRow, IsRow, row_next, rows_end
+from Rattle.bernstein.crate.proofs.Zipped use next_of, none_of
+from Rattle.bernstein.specs.Pascal use binomials, next_row, nought, one, row, sums
+from Rattle.core.specs.Sequences.Slice.Chunks use Cuts, Cutting, CuttingExactly, Exactly
+from Rattle.core.specs.Traits.Iterator use Enumerates, Enumerating, Lifted, YieldsFirstRef, Zipping, Zips
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use drop, get_or, length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+length_sums : (a : Float) (rest : List Float) → length (sums (a ∷ rest)) ≡ length rest
+length_sums _ [] = refl
+length_sums _ (b ∷ rest) = ap suc (length_sums b rest)
+
+length_next : (list : List Float) → 0 < length list → length (next_row list) ≡ length list + 1
+length_next [] some_ = absurd (omega only (some_))
+length_next (a ∷ rest) _ =
+    omega only (length_sums a rest, length-append (sums (a ∷ rest)) (one ∷ []))
+
+pub length_row : (n : ℕ) → length (row n) ≡ n + 1
+unfolding row
+length_row zero = refl
+length_row (suc n) = omega only (length_next (row n) (omega only (length_row n)), length_row n)
+
+pub length_binomials : (n : ℕ) → n < 1025 → length (binomials n) ≡ n + 1
+length_binomials n less = grind only (less, length_row n)
+
+-- ---- Two lists
+
+-- Both lists have still their items from the count on.
+abbrev pub Columns : (xs ys : List Float) → Enumerating (Zipping (List Float) (List Float)) → Type 0
+Columns xs ys it = (it.source.left ≡ drop it.count xs) × (it.source.right ≡ drop it.count ys)
+
+abbrev pub NextColumn {ℓ} : Enumerating (Zipping (List Float) (List Float)) → Option (ℕ × (RefValue Float × RefValue Float))
+    → Enumerating (Zipping (List Float) (List Float)) → Type ℓ
+NextColumn = Enumerates {ℓ} (Zips {ℓ} (Lifted {ℓ} YieldsFirstRef) (Lifted {ℓ} YieldsFirstRef))
+
+pub record IsColumn (xs ys : List Float) (c : ℕ) (item : ℕ × (RefValue Float × RefValue Float))
+    (after : Enumerating (Zipping (List Float) (List Float))) : Type 0 where
+  pub number : item.0 ≡ c
+  pub less : c < length xs
+  pub left : item.1.0.now ≡ entry xs c
+  pub right : item.1.1.now ≡ entry ys c
+  pub count : after.count ≡ suc c
+  pub place : Columns xs ys after
+
+pub columns_next {ℓ} : (xs ys : List Float) (it after : Enumerating (Zipping (List Float) (List Float)))
+    (result : Option (ℕ × (RefValue Float × RefValue Float))) (item : ℕ × (RefValue Float × RefValue Float))
+    → length xs < 2 ^ usize_bits
+    → Columns xs ys it → NextColumn {ℓ} it result after → result ≡ some item
+    → IsColumn xs ys it.count item after
+columns_next xs ys it after result item small (at_left, at_right) step is =
+    let ((p, q), same, sum) = subst (λ x. NextColumn it x after) is step in
+    let (less, left, rest) = next_of xs it.count it.source.left item.1.0.now after.source.left nought at_left p.lower in
+    let (_, right, others) = next_of ys it.count it.source.right item.1.1.now after.source.right nought at_right q.lower in
+    let count : after.count ≡ suc it.count = omega only (sum, less, small) in
+    record {
+      number = same;
+      less = less;
+      left = left;
+      right = right;
+      count = count;
+      place = (rest ∙ ap (λ n. drop n xs) {y = after.count} (omega only (count))
+        , others ∙ ap (λ n. drop n ys) {y = after.count} (omega only (count)));
+    }
+
+pub columns_end {ℓ} : (xs ys : List Float) (it after : Enumerating (Zipping (List Float) (List Float)))
+    (result : Option (ℕ × (RefValue Float × RefValue Float)))
+    → length xs ≤ length ys
+    → Columns xs ys it → NextColumn {ℓ} it result after → result ≡ none
+    → length xs ≤ it.count
+columns_end xs ys it after result fits (at_left, at_right) step is =
+    elim (subst (λ x. NextColumn it x after) is step).0 [
+      | inl (p, _) ↦ none_of xs it.count it.source.left at_left p.lower.0
+      | inr (_, _, q) ↦ omega only (fits, none_of ys it.count it.source.right at_right q.lower.0)
+    ]
+
+-- ---- The rows of a table, and a list
+
+abbrev pub RowsOf : (c list : List Float) (rows w : ℕ) → Enumerating (Zipping (Cutting Float) (List Float)) → Type 0
+RowsOf c list rows w it = AtRow c rows w it.count it.source.left × (it.source.right ≡ drop it.count list)
+
+abbrev pub NextRow {ℓ} : Enumerating (Zipping (Cutting Float) (List Float)) → Option (ℕ × (RefValue (List Float) × RefValue Float))
+    → Enumerating (Zipping (Cutting Float) (List Float)) → Type ℓ
+NextRow = Enumerates {ℓ} (Zips {ℓ} (Lifted {ℓ} Cuts) (Lifted {ℓ} YieldsFirstRef))
+
+pub record IsNumberedRow (c list : List Float) (rows w r : ℕ) (item : ℕ × (RefValue (List Float) × RefValue Float))
+    (after : Enumerating (Zipping (Cutting Float) (List Float))) : Type 0 where
+  pub number : item.0 ≡ r
+  pub is : IsRow c rows w r item.1.0.now after.source.left
+  pub right : item.1.1.now ≡ entry list r
+  pub count : after.count ≡ suc r
+  pub place : RowsOf c list rows w after
+
+pub rows_next {ℓ} : (c list : List Float) (rows w : ℕ) (it after : Enumerating (Zipping (Cutting Float) (List Float)))
+    (result : Option (ℕ × (RefValue (List Float) × RefValue Float))) (item : ℕ × (RefValue (List Float) × RefValue Float))
+    → rows < 2 ^ usize_bits
+    → RowsOf c list rows w it → NextRow {ℓ} it result after → result ≡ some item
+    → IsNumberedRow c list rows w it.count item after
+rows_next c list rows w it after result item small (at_left, at_right) step is =
+    let ((p, q), same, sum) = subst (λ x. NextRow it x after) is step in
+    let is_row = row_next c rows w it.count it.source.left after.source.left item.1.0 at_left p.lower in
+    let (_, right, others) = next_of list it.count it.source.right item.1.1.now after.source.right nought at_right q.lower in
+    let count : after.count ≡ suc it.count = omega only (sum, is_row.less, small) in
+    record {
+      number = same;
+      is = is_row;
+      right = right;
+      count = count;
+      place = (subst (λ n. AtRow c rows w n after.source.left) {x = it.count + 1} {y = after.count} (omega only (count)) is_row.place
+        , others ∙ ap (λ n. drop n list) {y = after.count} (omega only (count)));
+    }
+
+pub rows_stop {ℓ} : (c list : List Float) (rows w : ℕ) (it after : Enumerating (Zipping (Cutting Float) (List Float)))
+    (result : Option (ℕ × (RefValue (List Float) × RefValue Float)))
+    → rows ≤ length list → 0 < w
+    → RowsOf c list rows w it → NextRow {ℓ} it result after → result ≡ none
+    → it.count ≡ rows
+rows_stop c list rows w it after result fits wide (at_left, at_right) step is =
+    elim (subst (λ x. NextRow it x after) is step).0 [
+      | inl (p, _) ↦ rows_end c rows w it.count it.source.left after.source.left wide at_left p.lower
+      | inr (_, _, q) ↦ omega only (fits, at_left.before_end, none_of list it.count it.source.right at_right q.lower.0)
+    ]
+
+-- ---- One list
+
+mod _ {A : Type 0} where
+  abbrev pub NextItem {ℓ} : Enumerating (List A) → Option (ℕ × RefValue A) → Enumerating (List A) → Type ℓ
+  NextItem = Enumerates {ℓ} (Lifted {ℓ} YieldsFirstRef)
+
+  pub items_next {ℓ} : (list : List A) (d : A) (it after : Enumerating (List A)) (result : Option (ℕ × RefValue A)) (item : ℕ × RefValue A)
+      → length list < 2 ^ usize_bits
+      → it.source ≡ drop it.count list → NextItem {ℓ} it result after → result ≡ some item
+      → (item.0 ≡ it.count) × it.count < length list × (item.1.now ≡ get_or list it.count d) × (after.count ≡ suc it.count)
+        × (after.source ≡ drop after.count list)
+  items_next list d it after result item small at step is =
+      let (p, same, sum) = subst (λ x. NextItem it x after) is step in
+      let (less, first, rest) = next_of list it.count it.source item.1.now after.source d at p.lower in
+      let count : after.count ≡ suc it.count = omega only (sum, less, small) in
+      (same, less, first, count, rest ∙ ap (λ n. drop n list) {y = after.count} (omega only (count)))
+
+  pub items_end {ℓ} : (list : List A) (it after : Enumerating (List A)) (result : Option (ℕ × RefValue A))
+      → it.source ≡ drop it.count list → NextItem {ℓ} it result after → result ≡ none
+      → length list ≤ it.count
+  items_end list it after result at step is =
+      none_of list it.count it.source at (subst (λ x. NextItem it x after) is step).0.lower.0
+
+-- ---- The rows that `chunks_exact` gives
+
+abbrev pub NextExact {ℓ} : Enumerating (CuttingExactly Float) → Option (ℕ × RefValue (List Float)) → Enumerating (CuttingExactly Float) → Type ℓ
+NextExact = Enumerates {ℓ} (Lifted {ℓ} (Exactly Cuts))
+
+abbrev pub ExactRows : (c : List Float) (rows w : ℕ) → Enumerating (CuttingExactly Float) → Type 0
+ExactRows c rows w it = AtRow c rows w it.count it.source.chunks
+
+pub exact_next {ℓ} : (c : List Float) (rows w : ℕ) (it after : Enumerating (CuttingExactly Float))
+    (result : Option (ℕ × RefValue (List Float))) (item : ℕ × RefValue (List Float))
+    → rows < 2 ^ usize_bits
+    → ExactRows c rows w it → NextExact {ℓ} it result after → result ≡ some item
+    → (item.0 ≡ it.count) × IsRow c rows w it.count item.1.now after.source.chunks × (after.count ≡ suc it.count)
+      × ExactRows c rows w after
+exact_next c rows w it after result item small at step is =
+    let (p, same, sum) = subst (λ x. NextExact it x after) is step in
+    let is_row = row_next c rows w it.count it.source.chunks after.source.chunks item.1 at p.lower.0 in
+    let count : after.count ≡ suc it.count = omega only (sum, is_row.less, small) in
+    (same, is_row, count,
+      subst (λ n. AtRow c rows w n after.source.chunks) {x = it.count + 1} {y = after.count} (omega only (count)) is_row.place)
+
+pub exact_end {ℓ} : (c : List Float) (rows w : ℕ) (it after : Enumerating (CuttingExactly Float))
+    (result : Option (ℕ × RefValue (List Float)))
+    → 0 < w → ExactRows c rows w it → NextExact {ℓ} it result after → result ≡ none
+    → it.count ≡ rows
+exact_end c rows w it after result wide at step is =
+    rows_end c rows w it.count it.source.chunks after.source.chunks wide at (subst (λ x. NextExact it x after) is step).0.lower.0
