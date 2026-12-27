@@ -1,0 +1,356 @@
+-- The goals of `simplify` in `polyline.rt`.
+from RattleGenerated.Prelude use None, Option, Some, ThisTarget, usize_bits
+mod Simplified {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.geom.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.core.specs.Lemmas.Traits.Listing.Forms use Lists
+from Rattle.core.specs.Lemmas.Traits.Listing.Items use items, skipped, taken
+from Rattle.core.specs.Lemmas.Traits.Listing.Results use all_pass
+from RattleLanguage.Options use all
+from Rattle.core.specs.Traits.Clone use AreClones, Relation
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Traits.Iterator use Answers, IsAhead, Lifted, Mapping, Peeks, Runs, SeeksMapped, Steps, YieldsFirst, begins as starts_run, turns
+from Rattle.geom.crate.closures use polyline-simplify-closure-1-FnOnce-members, polyline-simplify-closure-2-FnMut-members, polyline-simplify-closure-3-FnMut-members,
+    polyline-simplify-closure-4-FnOnce-members
+from Rattle.geom.crate.proofs.Chosen {𝓁} use stays_in
+from Rattle.geom.crate.proofs.Merging use Fits, Getter, Getting, Queue, State, Vertex, Vertices, begins, ends_thin, fits_more, inside, join, map_join, no_more, turn_later
+from Rattle.geom.crate.proofs.Places {𝓁} use got_nth
+from Rattle.geom.crate.proofs.Thinning use AllPass, all_thinned
+from Rattle.geom.specs use IsThinner, KeepsTurn, Passes, Thinned, Thins, farness, loop_turn, nth, segment_distance
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, fin, inf, is_nan, le, nan
+from RattleOwnership.References use RefValue
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the vertices yield
+
+mapped : (points : List (Point3 Float)) (i : ℕ) (got : Option (RefValue (Point3 Float))) (r : Option Vertex) {Unused : Type 𝓁}
+    → Gets (i < length points) (λ v. HasAt points i v.now) got
+    → (elim got [
+        | Some v ↦ (m : Vertex) × (r ≡ Some m) × (polyline-simplify-closure-1-FnOnce-members {𝓁} record { }).post
+              (record { i = record { now = i } }) v m
+        | None ↦ (r ≡ None) × Unused
+      ])
+    → i < length points → r ≡ Some (i, nth points i)
+mapped points i None r got says less = absurd (got less)
+mapped points i (Some v) r got (m, is, called) less =
+    is ∙ ap Some called.lower.self-returns ∙ ap (λ p. Some (i, p)) (sym (got_nth points i v.now got.1))
+
+abbrev Post : Getter → ℕ → Option Vertex → Getter → Type 𝓁
+Post = (polyline-simplify-closure-2-FnMut-members {𝓁} record { }).post
+
+vertex : (points : List (Point3 Float)) (f : Getter) (i : ℕ) (r : Option Vertex) (g : Getter) → f ≡ Getting points → Post f i r g
+    → (g ≡ Getting points) × (i < length points → r ≡ Some (i, nth points i))
+vertex points f i r g is called =
+    let c = called.lower in
+    let at : f.points.now ≡ points = ap (λ h. h.points.now) is in
+    (c.end-value ∙ is,
+      λ less. subst (λ l. i < length l → r ≡ Some (i, nth l i)) at
+        (λ inside. c.self-returns ∙ mapped f.points.now i c.get.result c.map.result c.get.ensures c.map.ensures inside) less)
+
+abbrev Moves : Steps {𝓁} (Mapping (List ℕ) Getter) Vertex
+Moves = SeeksMapped (Lifted {𝓁} YieldsFirst) Post
+
+abbrev FirstIn : List (Point3 Float) → List ℕ → Type 0
+FirstIn points source = (b : ℕ) (rest : List ℕ) → source ≡ b ∷ rest → b < length points
+
+none_run : (points : List (Point3 Float)) (source : List ℕ) (function : Getter)
+    → function ≡ Getting points → FirstIn points source → (rest : List ℕ) (f : Getter) (kept : Unit {0})
+    → Runs (Lifted {𝓁} YieldsFirst) (Answers Post None) source function tt rest f kept
+    → (f ≡ Getting points) × (rest ≡ source)
+none_run points source function is first _ _ _ starts_run = (is, refl)
+none_run points source function is first _ _ _ (turns rest f kept x after g next runs step called) =
+    let (same, whole) = none_run points source function is first rest f kept runs in
+    absurd (grind_qf only ((vertex points f x None g same called).1 (first x after (sym whole ∙ step.lower))))
+
+abbrev Stepped : List (Point3 Float) → Option Vertex → List ℕ → List ℕ → Type 0
+Stepped points (Some v) source later = (source ≡ v.0 ∷ later) × (v.1 ≡ nth points v.0)
+Stepped points None source later = (source ≡ []) × (later ≡ [])
+
+some_step : (points : List (Point3 Float)) (it : Option Vertex) (i : ℕ) (source later : List ℕ) → source ≡ i ∷ later → it ≡ Some (i, nth points i)
+    → Stepped points it source later
+some_step points it i source later is same = subst (λ o. Stepped points o source later) (sym same) (is, refl)
+
+one_step : (points : List (Point3 Float)) (before after : Mapping (List ℕ) Getter) (it : Option Vertex)
+    → before.function ≡ Getting points → FirstIn points before.source → Moves before it after
+    → (after.function ≡ Getting points) × Stepped points it before.source after.source
+one_step points before after it is first (rest, f, kept, runs, how) =
+    let (same, whole) = none_run points before.source before.function is first rest f kept runs in
+    elim how [
+      | inl (ended, stopped) ↦
+          (stopped.lower.1 ∙ same,
+            subst (λ o. Stepped points o before.source after.source) (sym stopped.lower.0) (sym whole ∙ ended.lower.0, ended.lower.1))
+      | inr (x, step, (_, called)) ↦
+          let parts : before.source ≡ x ∷ after.source = sym whole ∙ step.lower in
+          let (still, gives) = vertex points f x it after.function same called in
+          (still, some_step points it x before.source after.source parts (gives (first x after.source parts)))
+    ]
+
+-- What an item that comes says of the indices that wait.
+abbrev Came : List (Point3 Float) → Option Vertex → List ℕ → List ℕ → Type 0
+Came points (Some v) left later = (left ≡ v.0 ∷ later) × (v.1 ≡ nth points v.0)
+Came points None left later = left ≡ []
+
+seen_before : (points : List (Point3 Float)) (it : Option Vertex) (source later left : List ℕ) → Queue points (Some it) source left → later ≡ source
+    → Came points it left later
+seen_before points None source later left queue same = queue
+seen_before points (Some v) source later left queue same = (queue.0 ∙ ap (v.0 ∷◌) (sym same), queue.1)
+
+just_came : (points : List (Point3 Float)) (it : Option Vertex) (source later left : List ℕ) → left ≡ source → Stepped points it source later
+    → Came points it left later
+just_came points None source later left same step = same ∙ step.0
+just_came points (Some v) source later left same step = (same ∙ step.0, step.1)
+
+-- The state of the vertices after a look ahead.
+ahead_of : (points : List (Point3 Float)) (before : Vertices) (it : Option Vertex) (after : Mapping (List ℕ) Getter) (left : List ℕ)
+    → before.source.function ≡ Getting points → Queue points before.peeked before.source.source left → FirstIn points left
+    → IsAhead Moves before it after
+    → (after.function ≡ Getting points) × Came points it left after.source
+ahead_of points before it after left is queue first (inl (seen, rest)) =
+    (ap (λ s. s.function) rest ∙ is, seen_before points it before.source.source after.source left
+      (subst (λ q. Queue points q before.source.source left) seen queue) (ap (λ s. s.source) rest))
+ahead_of points before it after left is queue first (inr (unseen, step)) =
+    let same : left ≡ before.source.source = subst (λ q. Queue points q before.source.source left) unseen queue in
+    let (still, stepped) = one_step points before.source after it is (subst (FirstIn points) same first) step in
+    (still, just_came points it before.source.source after.source left same stepped)
+
+first_in : (points : List (Point3 Float)) (tol : Float) (at : ℕ) (left : List ℕ) → Thins points tol at left → FirstIn points left
+first_in points tol at left thin = λ b rest is. inside points tol b rest (subst (Thins points tol at) is thin).2
+
+zero_in : (points : List (Point3 Float)) (tol : Float) (js : List ℕ) → Thinned points tol js → 2 < length points → FirstIn points js
+zero_in points tol js thin many = λ b rest is. omega only (subst (Thinned points tol) is thin, many)
+
+longer : (front : List (Point3 Float)) (p : Point3 Float) → length (front ++ [ p ]) ≡ length front + 1
+longer [] p = refl
+longer (q ∷ front) p = omega only (longer front p)
+
+at_front : (front : List (Point3 Float)) (p : Point3 Float) (back : List (Point3 Float)) → nth (front ++ p ∷ back) (length front) ≡ p
+at_front [] p back = refl
+at_front (q ∷ front) p back = at_front front p back
+
+same_all : (R : Relation (Point3 Float)) → ((x y : Point3 Float) → R x y → y ≡ x) → (l m : List (Point3 Float)) → AreClones R l m → m ≡ l
+same_all _ _ [] [] _ = refl
+same_all R same (x ∷ l) (y ∷ m) each = λ i. same x y each.0 i ∷ same_all R same l m each.1 i
+same_all _ _ [] (_ ∷ _) never = absurd never
+same_all _ _ (_ ∷ _) [] never = absurd never
+
+each_nth : (points : List (Point3 Float)) → points ≡ map (nth points) (count_from 0 (length points))
+each_nth points = from_place [] points
+  where
+    -- The points after a front, by their places.
+    from_place : (front back : List (Point3 Float)) → back ≡ map (nth (front ++ back)) (count_from (length front) (length back))
+    from_place front [] = refl
+    from_place front (p ∷ back) =
+        let more : length (front ++ [ p ]) ≡ length front + 1 = longer front p in
+        let next = from_place (front ++ [ p ]) back in
+        ap (λ q. q ∷ back) (sym (at_front front p back))
+        ∙ ap (nth (front ++ p ∷ back) (length front) ∷◌)
+          (next ∙ ap (λ l. map (nth l) (count_from (length (front ++ [ p ])) (length back))) (join front [ p ] back)
+           ∙ ap (λ n. map (nth (front ++ p ∷ back)) (count_from n (length back))) more)
+
+pub polyline-simplify-returns-then-len-le2-clause-thins : needs.polyline-simplify-returns-then-len-le2-clause-thins-goal
+polyline-simplify-returns-then-len-le2-clause-thins it =
+    let points = it.args.points.now in
+    (count_from 0 (length points), all_thinned points it.args.tol, stays_in points (loop_turn points), same_all _ (λ x y is. grind_qf only is) points it.to_vec.result it.to_vec.ensures.value ∙ each_nth points)
+
+pub polyline-simplify-returns-else-next-clause-thins : needs.polyline-simplify-returns-else-next-clause-thins-goal
+polyline-simplify-returns-else-next-clause-thins it =
+    let points = it.args.points.now in
+    let js = it.simplify_indices.result in
+    let first : FirstIn points js = zero_in points it.args.tol js it.simplify_indices.ensures.thins (omega only (it.if-len-le2.is, it.len.ensures.value)) in
+    let ready : Queue points it.peekable-vertices.result.peeked it.peekable-vertices.result.source.source js =
+      subst (λ v. Queue points v.peeked v.source.source js) (sym (it.peekable-vertices.ensures.value)) (grind_qf) in
+    let (_, came) = ahead_of points it.peekable-vertices.result None it.borrow-next.new.source js grind_qf ready first
+      (subst (λ o. IsAhead Moves it.peekable-vertices.result o it.borrow-next.new.source) it.in-None.is it.next-previous_index.ensures.value.0) in
+    absurd (omega only (subst (Thinned points it.args.tol) came it.simplify_indices.ensures.thins, it.if-len-le2.is, it.len.ensures.value))
+
+-- ---- The loop
+
+came_queue : (points : List (Point3 Float)) (it : Option Vertex) (left later : List ℕ) → Came points it left later → Queue points (Some it) later left
+came_queue points None left later came = came
+came_queue points (Some v) left later came = came
+
+-- The vertices after a `next` that gives `v`.
+taken_vertex : (points : List (Point3 Float)) (tol : Float) (at : ℕ) (before after : Vertices) (o : Option Vertex) (v : Vertex) (left : List ℕ)
+    → before.source.function ≡ Getting points → Queue points before.peeked before.source.source left → FirstIn points left
+    → Peeks Moves before o after → o ≡ Some v
+    → (after.source.function ≡ Getting points) × Queue points after.peeked after.source.source after.source.source
+      × (left ≡ v.0 ∷ after.source.source) × (v.1 ≡ nth points v.0)
+taken_vertex points tol at before after o v left is queue first (ahead, emptied) same =
+    let (still, came) = ahead_of points before (Some v) after.source left is queue first (subst (λ o. IsAhead Moves before o after.source) same ahead) in
+    (still, subst (λ q. Queue points q after.source.source after.source.source) (sym emptied) refl, came.0, came.1)
+
+-- The test of the merge is the test of each point between.
+at_all : (test : Point3 Float → Bool) (points : List (Point3 Float)) (b k j : ℕ) → k ≤ j → j < b → j < length points
+    → all test (drop k (take b points)) ≡ true → test (nth points j) ≡ true
+at_all test [] b k j from to fits is = absurd (omega only fits)
+at_all test (p ∷ ps) nothing k j from to fits is = absurd (omega only to)
+at_all test (p ∷ ps) (suc b) nothing nothing from to fits is = grind_qf only is
+at_all test (p ∷ ps) (suc b) nothing (suc j) from to fits is =
+    at_all test ps b nothing j omega (omega only to) (omega only fits) (grind_qf only is)
+at_all test (p ∷ ps) (suc b) (suc k) nothing from to fits is = absurd (omega only from)
+at_all test (p ∷ ps) (suc b) (suc k) (suc j) from to fits is = at_all test ps b k j (omega only from) (omega only to) (omega only fits) is
+
+abbrev near : Point3 Float → Point3 Float → Float → Point3 Float → Bool
+near a b tol p = le (segment_distance a b p).0 tol
+
+near_passes : (points : List (Point3 Float)) (tol : Float) (a b i : ℕ) → near (nth points a) (nth points b) tol (nth points i) ≡ true → Passes points tol a b i
+near_passes points tol a b i is = number (segment_distance (nth points a) (nth points b) (nth points i)).0 tol is
+  where
+    number : (d tol : Float) → le d tol ≡ true → le (farness d) tol ≡ true
+    number (nan _ _ _) tol is = absurd (grind_qf only is)
+    number (inf _) tol is = is
+    number (fin _ _ _) tol is = is
+
+merges : (points : List (Point3 Float)) (tol : Float) (at : ℕ) (previous : Point3 Float) (next : Option (RefValue Vertex)) (result : Bool) {Unused : Type 𝓁}
+    → previous ≡ nth points at → length points < 2 ^ usize_bits
+    → (elim next [
+        | Some v ↦ (polyline-simplify-closure-4-FnOnce-members {𝓁} record { }).post
+              (record { points = record { now = points }; previous_index = record { now = at }; previous = record { now = previous }; tol = record { now = tol } }) v result
+        | None ↦ (result ≡ false) × Unused
+      ])
+    → result ≡ true
+    → (v : RefValue Vertex) × (next ≡ Some v) × (v.now.1 ≡ nth points v.now.0 → v.now.0 < length points → AllPass points tol at v.now.0)
+merges points tol at previous None result place fits (is_false, _) is = absurd (grind_qf only (is_false, is))
+merges points tol at previous (Some v) result place fits called is =
+    (v, refl, λ there last i from to. near_passes points tol at v.now.0 i
+      (subst (λ q. near q (nth points v.now.0) tol (nth points i) ≡ true) place
+        (subst (λ q. near previous q tol (nth points i) ≡ true) there
+          (at_all (near previous v.now.1 tol) points v.now.0 (at + 1) i (omega only from) to (omega only (to, last))
+            (sym tested ∙ sym called.lower.self-returns ∙ is)))))
+  where
+    tested : called.lower.all.result ≡ all (near previous v.now.1 tol) (drop (at + 1) (take v.now.0 points))
+    tested = all_pass {test = near previous v.now.1 tol} called.lower.all.ensures
+        (skipped called.lower.skip.ensures (taken called.lower.take.ensures (items {view = λ r. r.now} called.lower.iter.ensures)))
+        ((λ x g gives. (gives.lower.end-value, sym (ap (λ r. le r.0 tol) gives.lower.segment_point_distance.ensures.value) ∙ sym gives.lower.self-returns)), λ x g gives. sym (ap (λ r. le r.0 tol) gives.lower.segment_point_distance.ensures.value) ∙ sym gives.lower.self-returns)
+
+pub polyline-simplify-loop-vertices-init : needs.polyline-simplify-loop-vertices-init-goal
+polyline-simplify-loop-vertices-init it =
+    let points = it.args.points.now in
+    let tol = it.args.tol in
+    let v = it.in-Some.field-0 in
+    let js = it.simplify_indices.result in
+    let first : FirstIn points js = zero_in points tol js it.simplify_indices.ensures.thins (omega only (it.if-len-le2.is, it.len.ensures.value)) in
+    let ready : Queue points it.peekable-vertices.result.peeked it.peekable-vertices.result.source.source js =
+      subst (λ v. Queue points v.peeked v.source.source js) (sym (it.peekable-vertices.ensures.value)) (grind_qf) in
+    let (still, queue, parts, there) = taken_vertex points tol 0 it.peekable-vertices.result it.borrow-next.new it.next-previous_index.result v js grind_qf ready first
+      it.next-previous_index.ensures.value it.in-Some.is in
+    let (fits, thin, keeps) = begins points tol it.loop_turn-turn.result js v.0 it.borrow-next.new.source.source
+      it.simplify_indices.ensures.thins it.simplify_indices.ensures.turn parts in
+    ([ v.0 ], it.borrow-next.new.source.source, (still, queue, it.vec!from_array-simplified.ensures.value ∙ ap (λ p. [ p ]) there, there, fits, thin, keeps))
+
+pub polyline-simplify-is_some_and-requires-overflow_add-result : needs.polyline-simplify-is_some_and-requires-overflow_add-result-goal
+polyline-simplify-is_some_and-requires-overflow_add-result it = λ v is.
+    let (done, left, (_, _, _, _, _, thin, _)) = it.loop-vertices.invariant in
+    record { lower = λ before. omega only (inside it.args.points.now it.args.tol it.loop-vertices.previous_index left thin, before.ranges.self-points-length) }
+
+-- What `peek` shows.
+abbrev shown : Option (RefValue Vertex) → Option Vertex
+shown None = None
+shown (Some r) = Some r.now
+
+-- The state of the vertices when the indices of `rest` wait.
+abbrev Ready : List (Point3 Float) → Vertices → List ℕ → Type 0
+Ready points vertices rest = (vertices.source.function ≡ Getting points) × Queue points vertices.peeked vertices.source.source rest
+
+-- A look ahead changes no index that waits.
+looked : (points : List (Point3 Float)) (before after : Vertices) (it : Option Vertex) (rest : List ℕ)
+    → Ready points before rest → FirstIn points rest → IsAhead Moves before it after.source → after.peeked ≡ Some it
+    → Ready points after rest × Came points it rest after.source.source
+looked points before after it rest (is, queue) first ahead keeps =
+    let (still, came) = ahead_of points before it after.source rest is queue first ahead in
+    ((still, subst (λ q. Queue points q after.source.source rest) (sym keeps) (came_queue points it rest after.source.source came)), came)
+
+abbrev Loop : List (Point3 Float) → Float → Option ℕ → Vertices → ℕ → Point3 Float → List (Point3 Float) → Type 0
+Loop points tol turn vertices at previous simplified = (done : List ℕ) × (left : List ℕ) × State points tol turn vertices at previous simplified done left
+
+-- The vertex stays.
+one_stays : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (vertices : Vertices) (at : ℕ) (simplified : List (Point3 Float)) (done : List ℕ)
+    (v : Vertex) (rest : List ℕ)
+    → simplified ≡ map (nth points) done → Fits points tol done at → Thins points tol at (v.0 ∷ rest) → KeepsTurn points turn (done ++ v.0 ∷ rest)
+    → v.1 ≡ nth points v.0 → Ready points vertices rest → Loop points tol turn vertices v.0 v.1 (simplified ++ [ v.1 ])
+one_stays points tol turn vertices at simplified done v rest is fits (less, pass, thin) keeps there (same, queue) =
+    (done ++ [ v.0 ], rest, (same, queue,
+      ap (λ l. l ++ [ v.1 ]) is ∙ ap (λ p. map (nth points) done ++ [ p ]) there ∙ sym (map_join (nth points) done [ v.0 ]), there,
+      fits_more points tol done at v.0 fits less pass, thin, subst (KeepsTurn points turn) (sym (join done [ v.0 ] rest)) keeps))
+
+-- The vertex goes away: the next one is there, and each point between passes.
+one_goes : (points : List (Point3 Float)) (tol : Float) (turn : Option ℕ) (vertices : Vertices) (at : ℕ) (previous : Point3 Float) (simplified : List (Point3 Float))
+    (done : List ℕ) (index : ℕ) (rest : List ℕ) (next : Vertex) (later : List ℕ)
+    → simplified ≡ map (nth points) done → previous ≡ nth points at → Fits points tol done at → Thins points tol at (index ∷ rest)
+    → KeepsTurn points turn (done ++ index ∷ rest) → (turn ≡ Some index → ⊥) → Ready points vertices rest
+    → Came points (Some next) rest later → (next.1 ≡ nth points next.0 → next.0 < length points → AllPass points tol at next.0)
+    → Loop points tol turn vertices at previous simplified
+one_goes points tol turn vertices at previous simplified done index rest next later is place fits (less, _, thin) keeps other (same, queue) (parts, there) pass =
+    let (after, _, last) = subst (Thins points tol index) parts thin in
+    (done, rest, (same, queue, is, place, fits,
+      subst (Thins points tol at) (sym parts) (omega only (less, after), pass there (inside points tol next.0 later last), last),
+      turn_later points turn index done rest other keeps))
+
+pub polyline-simplify-loop-vertices-preserved : needs.polyline-simplify-loop-vertices-preserved-goal
+polyline-simplify-loop-vertices-preserved it =
+    let points = it.args.points.now in
+    let tol = it.args.tol in
+    let turn = it.loop_turn-turn.result in
+    let at = it.loop-vertices.previous_index in
+    let v = it.in-Some-next.field-0 in
+    let after = it.borrow-next-2.new in
+    let rest = after.source.source in
+    let (done, left, (is, queue, simplified, previous, fits, thin, keeps)) = it.loop-vertices.invariant in
+    let (still, waits, parts, there) = taken_vertex points tol at it.loop-vertices.vertices after it.next.result v left is queue (first_in points tol at left thin)
+      it.next.ensures.value it.in-Some-next.is in
+    let thin_parts : Thins points tol at (v.0 ∷ rest) = subst (Thins points tol at) parts thin in
+    let keeps_parts : KeepsTurn points turn (done ++ v.0 ∷ rest) = subst (λ l. KeepsTurn points turn (done ++ l)) parts keeps in
+    let first : FirstIn points rest = first_in points tol v.0 rest thin_parts.2 in
+    let look = λ (q : Vertices) (o : Option Vertex). looked points after q o rest (still, waits) first in
+    elim it.if-not-can_merge.branch [
+      | inl way ↦
+          let ready : Ready points it.after-if-not-eq.vertices rest = elim it.after-if-not-eq.branch [
+            | inl merged ↦ absurd (grind_qf only (merged.can_merge-is, way.if-not-can_merge.is))
+            | inr other ↦ subst (λ q. Ready points q rest) (sym other.vertices-is) (elim other.not-then-not-eq.branch [
+                | inl kept ↦ subst (λ q. Ready points q rest) (sym kept.vertices-is) (still, waits)
+                | inr (inl kept) ↦ subst (λ q. Ready points q rest) (sym kept.vertices-is) (still, waits)
+                | inr (inr (inl kept)) ↦ subst (λ q. Ready points q rest) (sym kept.vertices-is) (still, waits)
+                | inr (inr (inr kept)) ↦ subst (λ q. Ready points q rest) (sym kept.vertices-is)
+                    (look kept.borrow-peek.new _ kept.peek.ensures.found kept.peek.ensures.keeps).0
+              ])
+          ] in
+          subst (λ s. Loop points tol turn it.after-if-not-eq.vertices it.if-not-can_merge.previous_index it.if-not-can_merge.previous s)
+            (sym (way.simplified-is ∙ way.push.ensures.value))
+            (subst (λ p. Loop points tol turn it.after-if-not-eq.vertices it.if-not-can_merge.previous_index p (it.loop-vertices.simplified ++ [ v.1 ])) (sym way.previous-is)
+              (subst (λ i. Loop points tol turn it.after-if-not-eq.vertices i v.1 (it.loop-vertices.simplified ++ [ v.1 ])) (sym way.previous_index-is)
+                (one_stays points tol turn it.after-if-not-eq.vertices at it.loop-vertices.simplified done v rest simplified fits thin_parts keeps_parts there ready)))
+      | inr way ↦ elim it.after-if-not-eq.branch [
+          | inr other ↦ absurd (grind_qf only (other.can_merge-is, way.if-not-can_merge.is))
+          | inl merged ↦
+              let (next, is_next, pass) = merges points tol at it.loop-vertices.previous merged.peek.result merged.is_some_and.result previous (grind_qf)
+                merged.is_some_and.ensures.value merged.if-is_some_and.is in
+              let (ready, came) = looked points after merged.borrow-peek.new (Some next.now) rest (still, waits) first
+                (subst (λ o. IsAhead Moves after (shown o) merged.borrow-peek.new.source) is_next merged.peek.ensures.found)
+                (merged.peek.ensures.keeps ∙ ap (λ o. Some (shown o)) is_next) in
+              let held : Loop points tol turn it.after-if-not-eq.vertices at it.loop-vertices.previous it.loop-vertices.simplified =
+                one_goes points tol turn it.after-if-not-eq.vertices at it.loop-vertices.previous it.loop-vertices.simplified done v.0 rest next.now
+                  merged.borrow-peek.new.source.source simplified previous fits thin_parts keeps_parts
+                  (λ is. absurd (grind_qf only (is, it.eq.ensures.value, merged.if-not-eq.is)))
+                  (subst (λ q. Ready points q rest) (sym merged.vertices-is) ready) came pass in
+              subst (λ s. Loop points tol turn it.after-if-not-eq.vertices it.if-not-can_merge.previous_index it.if-not-can_merge.previous s) (sym way.simplified-is)
+                (subst (λ p. Loop points tol turn it.after-if-not-eq.vertices it.if-not-can_merge.previous_index p it.loop-vertices.simplified) (sym way.previous-is)
+                  (subst (λ i. Loop points tol turn it.after-if-not-eq.vertices i it.loop-vertices.previous it.loop-vertices.simplified) (sym way.previous_index-is) held))
+        ]
+    ]
+
+pub polyline-simplify-returns-clause-thins : needs.polyline-simplify-returns-clause-thins-goal
+polyline-simplify-returns-clause-thins it =
+    let points = it.args.points.now in
+    let tol = it.args.tol in
+    let (done, left, (is, queue, simplified, previous, fits, thin, keeps)) = it.loop-vertices.invariant in
+    let (_, came) = ahead_of points it.loop-vertices.vertices None it.borrow-next-2.new.source left is queue (first_in points tol it.loop-vertices.previous_index left thin)
+      (subst (λ o. IsAhead Moves it.loop-vertices.vertices o it.borrow-next-2.new.source) it.in-None-next.is it.next.ensures.value.0) in
+    ends_thin points tol it.loop_turn-turn.result done it.loop-vertices.previous_index it.loop-vertices.simplified it.loop_turn-turn.ensures.value simplified fits
+      (subst (Thins points tol it.loop-vertices.previous_index) came thin) (subst (λ l. KeepsTurn points it.loop_turn-turn.result (done ++ l)) came keeps)

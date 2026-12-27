@@ -1,18 +1,22 @@
 -- The float operations of `polyline.rs`, in the order of the code.
-from RattleFloats.Ieee use Float, finite, is_nan, le, lt
+from RattleFloats.Ieee use Float, eq as same_float, finite, is_nan, le, lt
+from Rattle.core.specs.Traits.Iterator.Results use greater
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, lit
 from Rattle.core.specs.Numbers.F64.Plain use least
-from Rattle.geom.specs.Common use and_then, finite_point, given
+from Rattle.geom.specs.Common use and_then, finite_point, given, order_of
 from Rattle.geom.specs.NumLine use segment_distance
 from Rattle.vectors.specs use direction, dot, gap, has_direction, is_finite, length, moved, one, scaled, zero
 from Rattle.vectors.types use Point3, Vec3
 from Rattle.geom.types use polyline-PathStop as PathStop
 from RattleGenerated.Prelude use None, Option, Some
-from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌<◌
-from native.List use get_or, length as count, take
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌-◌ as ◌∸◌, ◌<◌, ◌≤◌
+from native.List use drop, get_or, length as count, take
 from std.Path use ◌≡◌
-from std.Bool use Bool, cond, true, ◌&&◌
-from std.List use List, [], ◌∷◌
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use ◌⊎◌
 
 abbrev pub Piece : Type 0
 Piece = Point3 Float × Point3 Float × Float
@@ -128,3 +132,77 @@ stop_at total line tangents (suc h) end = record {
 
 abbrev pub stop_between : List (Point3 Float) → List (Vec3 Float) → ℕ → Point3 Float → Option PathStop
 stop_between line tangents i end = and_then (path_length line) λ total. Some (stop_at total line tangents i end)
+
+-- The places in a list of points.
+abbrev pub nth : List (Point3 Float) → ℕ → Point3 Float
+nth points i = get_or points i origin
+
+abbrev pub infinity : Float
+infinity = lit 9218868437227405312
+
+-- The distance of the test. A NaN counts as infinite.
+abbrev pub farness : Float → Float
+farness d = cond (is_nan d) infinity d
+
+-- The point `i` is within `tol` of the segment from the point `a` to the point `b`, by the float test of the code.
+abbrev pub Passes : List (Point3 Float) → Float → ℕ → ℕ → ℕ → Type 0
+Passes points tol a b i = le (farness (segment_distance (nth points a) (nth points b) (nth points i)).0) tol ≡ true
+
+-- After `a` the indices go up to the last point, and each point between two neighbours passes the test.
+abbrev pub Thins : List (Point3 Float) → Float → ℕ → List ℕ → Type 0
+Thins points tol a [] = suc a ≡ count points
+Thins points tol a (b ∷ rest) =
+    (a < b) × ((i : ℕ) → a < i → i < b → Passes points tol a b i) × Thins points tol b rest
+
+-- The indices start at the first point, go up to the last one, and each point that is not there passes the test.
+abbrev pub Thinned : List (Point3 Float) → Float → List ℕ → Type 0
+Thinned points tol [] = count points ≡ 0
+Thinned points tol (a ∷ rest) = (a ≡ 0) × Thins points tol a rest
+
+abbrev pub IsIn : ℕ → List ℕ → Type 0
+IsIn i [] = ⊥
+IsIn i (j ∷ rest) = (i ≡ j) ⊎ IsIn i rest
+
+-- The turn, if it is the index of a point, is there.
+abbrev pub KeepsTurn : List (Point3 Float) → Option ℕ → List ℕ → Type 0
+KeepsTurn points (Some t) kept = t < count points → IsIn t kept
+KeepsTurn points None kept = Unit {0}
+
+-- Fewer than three points, or a tolerance that is not positive: each point stays.
+abbrev pub all_stay : List (Point3 Float) → Float → Bool
+all_stay points tol = leb (count points) 2 || le tol zero || is_nan tol
+
+-- The indices from `k`, each with its point.
+abbrev pub numbered : {A : Type 0} → ℕ → List A → List (ℕ × A)
+numbered k [] = []
+numbered k (x ∷ rest) = (k, x) ∷ numbered (suc k) rest
+
+abbrev pub same_point : Point3 Float → Point3 Float → Bool
+same_point p q = same_float p.x q.x && same_float p.y q.y && same_float p.z q.z
+
+abbrev pub is_closed : Option (Point3 Float) → Option (Point3 Float) → Bool
+is_closed (Some p) (Some q) = same_point p q
+is_closed _ _ = false
+
+-- The farthest_place from `start` in the order of `total_cmp`, the last of several as far.
+abbrev pub farthest_place : Point3 Float → ℕ × Point3 Float → List (ℕ × Point3 Float) → ℕ × Point3 Float
+farthest_place start best [] = best
+farthest_place start best (x ∷ rest) =
+    farthest_place start (greater (order_of (step best.1 start) (step x.1 start)) best x) rest
+
+abbrev pub farthest_of : Point3 Float → List (ℕ × Point3 Float) → Option ℕ
+farthest_of start [] = None
+farthest_of start (x ∷ rest) = Some (farthest_place start x rest).0
+
+abbrev pub turn_from : Option (Point3 Float) → List (Point3 Float) → Option ℕ
+turn_from None points = None
+turn_from (Some start) points =
+    cond (is_closed (Some start) (last points)) (farthest_of start (drop 1 (take (count points ∸ 1) (numbered 0 points)))) None
+
+abbrev pub loop_turn : List (Point3 Float) → Option ℕ
+loop_turn points = turn_from (first points) points
+
+-- The points at indices that `Thinned` describes, with the turn of a closed loop.
+abbrev pub IsThinner : List (Point3 Float) → Float → List (Point3 Float) → Type 0
+IsThinner points tol result =
+    (kept : List ℕ) × Thinned points tol kept × KeepsTurn points (loop_turn points) kept × (result ≡ map (nth points) kept)

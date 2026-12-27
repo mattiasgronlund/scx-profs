@@ -20,6 +20,7 @@ UNIT = Unit(
     generic=True,
     rust={
         "ball": f"{GEOM}/ball.rs",
+        "footprint": f"{GEOM}/footprint.rs",
         "line": f"{GEOM}/line.rs",
         "plane": f"{GEOM}/plane.rs",
         "num_line": "crates/scx-num/src/line.rs",
@@ -31,6 +32,7 @@ UNIT = Unit(
     rattle={
         "lib": "proofs/geom/src/lib.rt",
         "ball_rt": "proofs/geom/src/ball.rt",
+        "footprint_rt": "proofs/geom/src/footprint.rt",
         "line_rt": "proofs/geom/src/line.rt",
         "plane_rt": "proofs/geom/src/plane.rt",
         "num_line_rt": "proofs/geom/src/num_line.rt",
@@ -41,7 +43,8 @@ UNIT = Unit(
     others={"rt_vectors": "proofs/vectors/src/lib.rt"},
     taken={(f, n): "rt_vectors" for f in ("line_rt", "plane_rt", "num_line_rt", "polygon_rt") for n in ("EFF_ZERO", "EFF_ZERO_SQ")}
     | {(f, n): "lib" for f in ("plane_rt", "num_line_rt", "polygon_rt", "segment_band_rt") for n in ("INFINITY", "NAN", "ONE", "TWO", "ZERO")}
-    | {("polyline_rt", n): "lib" for n in ("MINUS_ZERO", "ZERO")}
+    | {("polyline_rt", n): "lib" for n in ("INFINITY", "MINUS_ZERO", "ZERO")}
+    | {("footprint_rt", n): "lib" for n in ("INFINITY", "MINUS_ZERO", "ZERO")}
     | {("ball_rt", n): "lib" for n in ("TWO", "ZERO")},
     functions={
         ("ball_rt", "Ball::enclosing"): "ball",
@@ -53,6 +56,13 @@ UNIT = Unit(
         ("ball_rt", "circumcentre4"): "ball",
         ("ball_rt", "smallest_holding"): "ball",
         ("ball_rt", "shuffle"): "ball",
+        ("footprint_rt", "path_runs_inside"): "footprint",
+        ("footprint_rt", "midpoint"): "footprint",
+        ("footprint_rt", "run_crosses"): "footprint",
+        ("footprint_rt", "loop_edges"): "footprint",
+        ("footprint_rt", "in_region"): "footprint",
+        ("footprint_rt", "in_loop"): "footprint",
+        ("footprint_rt", "to_segment"): "footprint",
         ("line_rt", "line_line_closest_point"): "line",
         ("line_rt", "line_plane_intersect"): "line",
         ("line_rt", "line_plane_intersect_uv"): "line",
@@ -81,6 +91,9 @@ UNIT = Unit(
         ("polygon_rt", "triangle_decomposition"): "polygon",
         ("polygon_rt", "apex_foot"): "polygon",
         ("polygon_rt", "parallelogram_cross_vectors"): "polygon",
+        ("polyline_rt", "simplify"): "polyline",
+        ("polyline_rt", "loop_turn"): "polyline",
+        ("polyline_rt", "simplify_indices"): "polyline",
         ("polyline_rt", "pieces"): "polyline",
         ("polyline_rt", "length"): "polyline",
         ("polyline_rt", "point_at"): "polyline",
@@ -90,6 +103,7 @@ UNIT = Unit(
     },
     imports={
         "ball": {"Point3": VECTOR3, "Vec3": VECTOR3},
+        "footprint": {"Point2": "scx_num::vector2d"},
         "line": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "Vec3": VECTOR3}
         | {n: "scx_num::line" for n in LINES},
         "plane": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "UnitVec3": VECTOR3, "Vec3": VECTOR3},
@@ -112,15 +126,21 @@ UNIT = Unit(
     },
     fixed={},
     structs={("ball_rt", "Ball"): "ball", ("plane_rt", "Plane"): "plane", ("polyline_rt", "PathStop"): "polyline"},
+    consts={("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint"},
+    types={("footprint_rt", "Region"): "footprint"},
+    partial=(("footprint_rt", "path_runs_inside"), ("polyline_rt", "simplify")),
     enums={("plane_rt", "PlanesIntersection"): "plane"},
     known={"num_line": {"HALF_PI": "crate::math"}},
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
-        " pub mod ball; pub mod line; pub mod num_line; pub mod plane; pub mod polygon; pub mod polyline; pub mod segment_band;"
+        " pub mod ball; pub mod footprint; pub mod line; pub mod num_line; pub mod plane; pub mod polygon; pub mod polyline; pub mod segment_band;"
         " type Real = MaybeNan<f64>;",
         "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec; use vectors::{Point3, Vec3};"
         " use crate::{TWO, ZERO}; type Real = MaybeNan<f64>;"
         " const FLAT: Real = 1e-14; const THIN: Real = 1e-7;",
+        "footprint_rt": "use core::marker::Unconditional; use core::num::MaybeNan; use std::vec::Vec;"
+        " use vectors::{FloatTests, Point2}; use crate::num_line::nearest_on_segment_2d;"
+        " use crate::{FloatOrder, INFINITY, MINUS_ZERO, ZERO}; type Real = MaybeNan<f64>;",
         "line_rt": "use core::num::MaybeNan; use vectors::{EFF_ZERO, EFF_ZERO_SQ, FloatTests, Point3, Vec3};"
         " pub use crate::num_line::{line_closest_point, line_point_distance, line_point_distance_2d,"
         " segment_point_distance, segment_point_distance_2d,}; type Real = MaybeNan<f64>;",
@@ -131,7 +151,8 @@ UNIT = Unit(
         "polygon_rt": "use core::num::MaybeNan; use ranges::is_zero;"
         " use vectors::{EFF_ZERO, FloatTests, Point3, UnitVec3, Vec3, sqrt}; use crate::{ONE, TWO, ZERO};"
         " type Real = MaybeNan<f64>;",
-        "polyline_rt": "use core::num::MaybeNan; use vectors::{FloatTests, Point3, Vec3}; use crate::{MINUS_ZERO, ZERO};"
+        "polyline_rt": "use core::num::MaybeNan; use std::vec::Vec; use vectors::{FloatTests, Point3, Vec3};"
+        " use crate::{FloatOrder, INFINITY, MINUS_ZERO, ZERO};"
         " use crate::num_line::segment_point_distance; type Real = MaybeNan<f64>;",
         "segment_band_rt": "use core::num::MaybeNan; use ranges::FloatTests; use vectors::{Point2, Vec2};"
         " use crate::{FloatOrder, ONE, ZERO}; type Real = MaybeNan<f64>;",
@@ -144,7 +165,6 @@ UNIT = Unit(
     },
     left_out={
         "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
-        "polyline": ("fn loop_turn", "fn simplify", "fn simplify_indices"),
     },
-    complete=("ball", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
+    complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
 )

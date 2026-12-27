@@ -1,0 +1,81 @@
+-- What `visit_pruned` does, as the list of its calls, the last call first.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.specs.Order use Inside
+from Rattle.box_tree.types use BoxTree
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.types use ops-flow-ControlFlow
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use ⊤, Bool, List, cond, false, true
+from RattleOwnership.References use MutValue, RefValue
+from native.Bool use eqb
+from native.List use length
+from std.List use [], ◌∷◌
+from std.Logic use Lift, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- `keep` saw this box and gave this answer; or `visit` saw this item.
+pub data Event (B : Type 0) : Type 0 where
+  asked : B → Bool → Event B
+  offered : ℕ → Event B
+
+-- How many times `visit` saw the item `i`.
+abbrev pub visits : {B : Type 0} → ℕ → List (Event B) → ℕ
+visits i [] = 0
+visits i (asked _ _ ∷ calls) = visits i calls
+visits i (offered j ∷ calls) = cond (eqb i j) 1 0 + visits i calls
+
+abbrev pub IsCall : {B : Type 0} → List (Event B) → Event B → Type 0
+IsCall calls call = (at : ℕ) × HasAt calls at call
+
+mod _ {ℓ} {B S T K V : Type 0} (keep_post : K → MutValue S × RefValue B → ops-flow-ControlFlow T Bool → K → Type ℓ)
+    (visit_post : V → MutValue S × ℕ → ops-flow-ControlFlow T ⊤ → V → Type ℓ) where
+  -- These calls led from the first states to the present ones, and none of them broke the walk.
+  pub data Walks (keep : K) (visit : V) (state : S) : List (Event B) → K → V → S → Type ℓ where
+    begins : Walks keep visit state [] keep visit state
+    asks : (calls : List (Event B)) (k k' : K) (v : V) (s s' : S) (box : B) (answer : Bool)
+        → Walks keep visit state calls k v s
+        → keep_post k (record { old = s; new = s' }, record { now = box }) (ops-flow-ControlFlow.Continue answer) k'
+        → Walks keep visit state (asked box answer ∷ calls) k' v s'
+    offers : (calls : List (Event B)) (k : K) (v v' : V) (s s' : S) (i : ℕ)
+        → Walks keep visit state calls k v s
+        → visit_post v (record { old = s; new = s' }, i) (ops-flow-ControlFlow.Continue tt) v'
+        → Walks keep visit state (offered i ∷ calls) k v' s'
+
+  -- The next call broke the walk with `stop`.
+  abbrev pub Breaks : K → V → S → T → K → V → S → Type ℓ
+  Breaks k v s stop k' v' s' =
+      ((box : B) × keep_post k (record { old = s; new = s' }, record { now = box }) (ops-flow-ControlFlow.Break stop) k'
+        × Lift {0, ℓ} (v' ≡ v))
+      ⊎ ((i : ℕ) × visit_post v (record { old = s; new = s' }, i) (ops-flow-ControlFlow.Break stop) v'
+        × Lift {0, ℓ} (k' ≡ k))
+
+mod _ {B Axis : Type 0} (low high : B → Axis → Float) where
+  -- `keep` refused a box that holds `b`.
+  abbrev pub IsRefused : List (Event B) → B → Type 0
+  IsRefused calls b = (box : B) × IsCall calls (asked box false) × Inside low high b box
+
+  -- No item is seen two times.
+  abbrev pub AtMostOnce : BoxTree B → List (Event B) → Type 0
+  AtMostOnce tree calls =
+      (i : ℕ) → (visits i calls ≤ 1) × (0 < visits i calls → (p : ℕ) × HasAt tree.order p i)
+
+  -- Each item of the tree is seen one time after `keep` accepted its box, or `keep` refused a box that holds its box.
+  -- Each item behind the places of the tree is seen one time.
+  abbrev pub SeesAll : BoxTree B → List (Event B) → Type 0
+  SeesAll tree calls = (p i : ℕ) (b : B) → HasAt tree.order p i → HasAt tree.boxes p b
+      → (p < tree.placed → ((visits i calls ≡ 1) × IsCall calls (asked b true)) ⊎ ((visits i calls ≡ 0) × IsRefused calls b))
+        × (tree.placed ≤ p → visits i calls ≡ 1)
+
+  abbrev pub VisitsPruned {ℓ} : {S T K V : Type 0}
+      (keep_post : K → MutValue S × RefValue B → ops-flow-ControlFlow T Bool → K → Type ℓ)
+      (visit_post : V → MutValue S × ℕ → ops-flow-ControlFlow T ⊤ → V → Type ℓ)
+      → BoxTree B → K → V → MutValue S → ops-flow-ControlFlow T ⊤ → Type ℓ
+  VisitsPruned {S = S} {K = K} {V = V} keep_post visit_post tree keep visit state (ops-flow-ControlFlow.Continue _) =
+      (calls : List (Event B)) × (k : K) × (v : V)
+      × Walks keep_post visit_post keep visit state.old calls k v state.new
+      × Lift {0, ℓ} (AtMostOnce tree calls × SeesAll tree calls)
+  VisitsPruned {S = S} {K = K} {V = V} keep_post visit_post tree keep visit state (ops-flow-ControlFlow.Break stop) =
+      (calls : List (Event B)) × (k : K) × (v : V) × (s : S) × (k' : K) × (v' : V)
+      × Walks keep_post visit_post keep visit state.old calls k v s
+      × Breaks keep_post visit_post k v s stop k' v' state.new
+      × Lift {0, ℓ} (AtMostOnce tree calls)

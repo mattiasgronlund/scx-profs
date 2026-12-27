@@ -1,0 +1,231 @@
+-- The descent over the nodes, as lists and numbers. A place `p` splits the work: the places below it are done.
+from RattleGenerated.Prelude use ThisTarget
+mod Walking ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌-◌
+from Rattle.box_tree.specs.Order use Prunes
+from Rattle.box_tree.specs.Queries use Passes, met
+from Rattle.box_tree.specs.Tree use IsNode, IsShape, Splits
+from Rattle.box_tree.types use Node
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_drop, at_take
+from Rattle.core.specs.Sequences.Slice use HasAt, between
+from Rattle.core.types use ops-flow-ControlFlow
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use drop, get_elem?, length, length-append, length-drop, length-take, take, take-append-drop, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub some_or_apart : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+some_or_apart true = inl refl
+some_or_apart false = inr refl
+
+pub shorter : {A : Type 0} → (l : List A) (s e : ℕ) → s ≤ e → take s (take e l) ≡ take s l
+shorter _ zero _ _ = refl
+shorter [] (suc _) zero _ = refl
+shorter [] (suc _) (suc _) _ = refl
+shorter (_ ∷ _) (suc _) zero least = absurd (omega only least)
+shorter (x ∷ l) (suc s) (suc e) least = ap (λ it. x ∷ it) (shorter l s e (omega only least))
+
+pub split_take : {A : Type 0} → (l : List A) (s e : ℕ) → s ≤ e → take e l ≡ take s l ++ between l s e
+split_take l s e ordered =
+    sym (take-append-drop s (take e l)) ∙ ap (λ it. it ++ between l s e) (shorter l s e ordered)
+
+pub drop_at : {A : Type 0} → (l : List A) (n i : ℕ) (x : A) → HasAt (drop n l) i x → HasAt l (n + i) x
+drop_at l zero i x at = subst (λ it. HasAt l it x) omega at
+drop_at [] (suc _) _ _ at = at
+drop_at (y ∷ l) (suc n) i x at = 
+    let is : suc (n + i) ≡ suc n + i = omega in subst (λ it. HasAt (y ∷ l) it x) is (drop_at l n i x at)
+
+pub take_has : {A : Type 0} → (l : List A) (n i : ℕ) (x : A) → HasAt (take n l) i x → (i < n) × HasAt l i x
+take_has l n i x at =
+    let short : i < n = omega only (at_bound _ i at, length-take n l) in
+    (short, sym (at_take l n i short) ∙ at)
+
+pub between_has : {A : Type 0} → (l : List A) (s e i : ℕ) (x : A) → HasAt (between l s e) i x
+    → (s + i < e) × HasAt l (s + i) x
+between_has l s e i x at = take_has l e (s + i) x (drop_at (take e l) s i x at)
+
+pub passes_append {ℓ} : {F A T : Type 0} {post : F → A → ops-flow-ControlFlow T Unit → F → Type ℓ} (f h g : F) (xs ys : List A)
+    → Passes post f xs h → Passes post h ys g → Passes post f (xs ++ ys) g
+passes_append {post = post} f h g [] ys one two = subst (λ it. Passes post it ys g) one.lower two
+passes_append {T = T} {post = post} f h g (_ ∷ xs) ys (k, first, rest) two =
+    (k, first, passes_append {T = T} {post = post} k h g xs ys rest two)
+
+mod _ {B : Type 0} (apart : B → B → Float → Bool) (q : B) (tol : Float) where
+  pub met_append : (xs ys : List ℕ) (us vs : List B) → length xs ≡ length us
+      → met apart (xs ++ ys) (us ++ vs) q tol ≡ met apart xs us q tol ++ met apart ys vs q tol
+  met_append [] _ [] _ _ = refl
+  met_append [] _ (_ ∷ _) _ same = absurd (omega only same)
+  met_append (_ ∷ _) _ [] _ same = absurd (omega only same)
+  met_append (x ∷ xs) ys (a ∷ us) vs same =
+      let rest = met_append xs ys us vs (omega only same) in
+      grind only (rest)
+
+  pub met_none : (xs : List ℕ) (us : List B) → ((i : ℕ) (a : B) → HasAt us i a → apart a q tol ≡ true)
+      → met apart xs us q tol ≡ []
+  met_none [] _ _ = refl
+  met_none (_ ∷ _) [] _ = refl
+  met_none (x ∷ xs) (a ∷ us) all =
+      let rest = met_none xs us (λ i. all (suc i)) in
+      grind only (rest, all 0 a refl)
+
+  -- The items met below the place `p`.
+  abbrev pub below : (order : List ℕ) (boxes : List B) → ℕ → List (ℕ × RefValue B)
+  below order boxes p = met apart (take p order) (take p boxes) q tol
+
+  pub below_more : (order : List ℕ) (boxes : List B) (s e : ℕ) → length order ≡ length boxes → s ≤ e
+      → below order boxes e ≡ below order boxes s ++ met apart (between order s e) (between boxes s e) q tol
+  below_more order boxes s e same ordered =
+      (λ i. met apart (split_take order s e ordered i) (split_take boxes s e ordered i) q tol)
+      ∙ met_append (take s order) _ (take s boxes) _
+        (omega only (same, length-take s order, length-take s boxes))
+
+  pub all_below : (order : List ℕ) (boxes : List B) → length order ≡ length boxes
+      → below order boxes (length order) ≡ met apart order boxes q tol
+  all_below order boxes same =
+      ap (λ it. met apart it (take (length order) boxes) q tol) (take_of_length-le order omega)
+      ∙ ap (λ it. met apart order it q tol) (take_of_length-le boxes (omega only same))
+
+mod _ {B : Type 0} (nodes : List (Node B)) (placed : ℕ) (apart : B → B → Float → Bool) (q : B) (tol : Float) where
+  -- The nodes of the stack, its top first, take the places from `p` to `placed`.
+  abbrev pub Rest : List ℕ → ℕ → Type 0
+  Rest [] p = p ≡ placed
+  Rest (k ∷ s) p = (n : Node B) × HasAt nodes k n × (n.start ≡ p) × Rest s n.end
+
+  -- Nothing between `p` and the first node to go into, `at`, or to the top of the stack.
+  abbrev pub Front : Option (RefValue (Node B)) → List ℕ → ℕ → Type 0
+  Front (some n) s p =
+      ((k : ℕ) × HasAt nodes k n.now) × (n.now.start ≡ p) × (apart n.now.bounds q tol ≡ false) × Rest s n.now.end
+  Front none s p = Rest s p
+
+  -- What `met` gives for the node `k`.
+  abbrev pub Looked : ℕ → Option (RefValue (Node B)) → Type 0
+  Looked k at = (n : Node B) → HasAt nodes k n → at ≡ cond (apart n.bounds q tol) none (some (record { now = n }))
+
+  pub rest_unique : (s : List ℕ) (p r : ℕ) → Rest s p → Rest s r → p ≡ r
+  rest_unique [] _ _ one two = one ∙ sym two
+  rest_unique (k ∷ _) p r (n, at_n, one, _) (m, at_m, two, _) = grind only (at_n, at_m, one, two)
+
+  pub front_unique : (at : Option (RefValue (Node B))) (s : List ℕ) (p r : ℕ) → Front at s p → Front at s r → p ≡ r
+  front_unique none s p r one two = rest_unique s p r one two
+  front_unique (some _) _ _ _ one two = sym one.1 ∙ two.1
+
+-- It grows at each turn.
+abbrev pub height : {B : Type 0} → Option (RefValue (Node B)) → List ℕ → ℕ → ℕ
+height (some _) s p = 2 * p + length s + 1
+height none s p = 2 * p + length s
+
+mod _ {Axis B : Type 0} {low high : B → Axis → Float} {apart : B → B → Float → Bool} (prunes : Prunes low high apart)
+    {nodes : List (Node B)} {boxes : List B} {placed : ℕ} (shape : IsShape low high nodes boxes placed)
+    (order : List ℕ) (same : length order ≡ length boxes) (q : B) (tol : Float) where
+  pub rest_short : (s : List ℕ) (p : ℕ) → Rest nodes placed apart q tol s p → p + length s ≤ placed
+  rest_short [] _ rest = omega only rest
+  rest_short (k ∷ s) p (n, at, starts, rest) =
+      omega only (starts, (shape.node k n at).some_place, rest_short s n.end rest)
+
+  -- A node whose box is apart from `q` has no item to offer.
+  pub skip : (k : ℕ) (n : Node B) → HasAt nodes k n → apart n.bounds q tol ≡ true
+      → below apart q tol order boxes n.end ≡ below apart q tol order boxes n.start
+  skip k n at away =
+      let node = shape.node k n at in
+      below_more apart q tol order boxes n.start n.end same (omega only node.some_place)
+      ∙ ap (λ it. below apart q tol order boxes n.start ++ it)
+          (met_none apart q tol _ _ λ i a at_a.
+            let (under, at_box) = between_has boxes n.start n.end i a at_a in
+            prunes a n.bounds q tol (node.union.0 (n.start + i) a omega under at_box) away)
+      ∙ append-nil _
+
+  -- One look at the top of the stack.
+  pub looks : (k : ℕ) (s : List ℕ) (p : ℕ) (at : Option (RefValue (Node B)))
+      → Rest nodes placed apart q tol (k ∷ s) p → Looked nodes placed apart q tol k at
+      → (r : ℕ) × Front nodes placed apart q tol at s r
+        × (below apart q tol order boxes r ≡ below apart q tol order boxes p)
+        × (2 * p + length s + 1 ≤ height at s r)
+        × (at ≡ none → p < r)
+  looks k s p at (n, at_n, starts, rest) looked =
+      let is = looked n at_n in
+      elim (some_or_apart (apart n.bounds q tol)) [
+        | inl away ↦
+            let gone : at ≡ none = grind only (is, away) in
+            ( n.end
+            , subst (λ it. Front nodes placed apart q tol it s n.end) (sym gone) rest
+            , skip k n at_n away ∙ ap (below apart q tol order boxes) starts
+            , subst (λ it. 2 * p + length s + 1 ≤ height it s n.end) (sym gone)
+                (omega only (starts, (shape.node k n at_n).some_place))
+            , λ _. omega only (starts, (shape.node k n at_n).some_place) )
+        | inr meets ↦
+            let here : at ≡ some (record { now = n }) = grind only (is, meets) in
+            ( p
+            , subst (λ it. Front nodes placed apart q tol it s p) (sym here) ((k, at_n), starts, meets, rest)
+            , refl
+            , subst (λ it. 2 * p + length s + 1 ≤ height it s p) (sym here) omega
+            , λ gone. grind only (gone, here) )
+      ]
+
+  pub enters : (at : Option (RefValue (Node B))) → Looked nodes placed apart q tol 0 at → (nodes ≡ [] → at ≡ none)
+      → (r : ℕ) × Front nodes placed apart q tol at [] r × (below apart q tol order boxes r ≡ [])
+  enters at looked missing =
+      elim shape.root [
+        | inl (empty, none_placed) ↦
+            (0, subst (λ it. Front nodes placed apart q tol it [] 0) (sym (missing empty)) (sym none_placed), refl)
+        | inr (root, at_root, starts, ends) ↦
+            let (r, front, same_items, _, _) = looks 0 [] 0 at (root, at_root, starts, ends) looked in
+            (r, front, same_items)
+      ]
+
+  -- The children of `n` on the top of the stack.
+  pub children : (k : ℕ) (n : Node B) (s : List ℕ) (p : ℕ) → HasAt nodes k n → n.left ≢ 0 → n.start ≡ p
+      → Rest nodes placed apart q tol s n.end → Rest nodes placed apart q tol (n.left ∷ (n.left + 1) ∷ s) p
+  children k n s p at inner starts rest = elim (shape.node k n at).parts [
+    | inl leaf ↦ absurd (inner leaf.0)
+    | inr parts ↦
+        (parts.first, parts.at_first, parts.starts ∙ starts, (parts.second, parts.at_second, sym parts.meets,
+            subst (Rest nodes placed apart q tol s) (sym parts.ends) rest))
+  ]
+
+  abbrev pub Next : (n : Node B) (s : List ℕ) (p : ℕ) (at : Option (RefValue (Node B))) (left : List ℕ) → Type 0
+  Next n s p at left = (r : ℕ) × Front nodes placed apart q tol at left r
+      × (below apart q tol order boxes r ≡ below apart q tol order boxes p)
+      × (height (some (record { now = n })) s p < height at left r)
+
+  pub into_first : (k : ℕ) (n : Node B) (s : List ℕ) (p : ℕ) → HasAt nodes k n → n.left ≢ 0 → n.start ≡ p
+      → Rest nodes placed apart q tol s n.end
+      → (at : Option (RefValue (Node B))) → Looked nodes placed apart q tol n.left at
+      → Next n s p at ((n.left + 1) ∷ s)
+  into_first k n s p at_n inner starts rest at looked =
+      let (r, front, items, high, _) =
+        looks n.left ((n.left + 1) ∷ s) p at (children k n s p at_n inner starts rest) looked in
+      (r, front, items, omega only high)
+
+  pub into_second : (k : ℕ) (n : Node B) (s : List ℕ) (p : ℕ) → HasAt nodes k n → n.left ≢ 0 → n.start ≡ p
+      → Rest nodes placed apart q tol s n.end
+      → Looked nodes placed apart q tol n.left none
+      → (at : Option (RefValue (Node B))) → Looked nodes placed apart q tol (n.left + 1) at
+      → Next n s p at s
+  into_second k n s p at_n inner starts rest first at looked =
+      let (m, front_m, items_m, _, later) =
+        looks n.left ((n.left + 1) ∷ s) p none (children k n s p at_n inner starts rest) first in
+      let (r, front, items, high, _) = looks (n.left + 1) s m at front_m looked in
+      (r, front, items ∙ items_m, omega only (high, later refl))
+
+  -- The highest that a node to go into can stand.
+  pub not_past : (n : RefValue (Node B)) (s : List ℕ) (p : ℕ) → Front nodes placed apart q tol (some n) s p
+      → height (some n) s n.now.start < 2 * placed
+  not_past n s p ((k, at), starts, _, rest) =
+      omega only ((shape.node k n.now at).some_place, rest_short s n.now.end rest)
+
+abbrev pub places : {B : Type 0} → Option (Node B) → ℕ
+places none = 0
+places (some n) = n.end - n.start
+
+-- The count of the places depends only on where the node starts and ends.
+pub same_places : {M B : Type 0} (one other : M → Node B)
+    → ((m : M) → (one m).start ≡ (other m).start) → ((m : M) → (one m).end ≡ (other m).end)
+    → (models : List M) (k : ℕ) → places (get_elem? (map one models) k) ≡ places (get_elem? (map other models) k)
+same_places _ _ _ _ [] _ = refl
+same_places _ _ starts ends (m ∷ _) zero = grind only (starts m, ends m)
+same_places one other starts ends (_ ∷ models) (suc k) = same_places one other starts ends models k

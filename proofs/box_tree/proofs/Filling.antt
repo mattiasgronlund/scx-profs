@@ -1,0 +1,121 @@
+-- The loops of the split: the sorted keys of a small half go to the places of that half.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.box_tree.crate.proofs.Ranges use at_dropped, same_length
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, at_take, has_some
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Iterator use Lending, Lifted, YieldsFirstMut, YieldsFirstRef, Zipping, Zips
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_elem?, length, length-append, length-drop, length-map, length-take_of_le, take, take-append-drop
+from std.List use List, Permᴰ, [], append_assoc, map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A B : Type 0} (h : A → B) where
+  -- The items `sources` go to a list that is `T` before and `N` after. What is left of each is `s`, `t` and `n`.
+  pub record Fills (sources : List A) (T N : List B) (s : List A) (t n : List B) : Type 0 where
+    pub done : List A
+    pub gone : List B
+    pub source_is : sources ≡ done ++ s
+    pub old_is : T ≡ gone ++ t
+    pub new_is : N ≡ map h done ++ n
+    pub count : length gone ≡ length done
+
+  pub fills_none : (sources : List A) (T N : List B) → Fills sources T N sources T N
+  fills_none _ _ _ = record { done = []; gone = []; source_is = refl; old_is = refl; new_is = refl; count = refl; }
+
+  pub fills_more : {sources s s' : List A} {T N t t' n n' : List B} (x : A) (y z : B) → Fills sources T N s t n
+      → s ≡ x ∷ s' → t ≡ y ∷ t' → n ≡ z ∷ n' → z ≡ h x → Fills sources T N s' t' n'
+  fills_more {s' = s'} {t' = t'} {n' = n'} x y z fills s_is t_is n_is z_is = record {
+    done = fills.done ++ [ x ];
+    gone = fills.gone ++ [ y ];
+    source_is = fills.source_is ∙ ap (fills.done ++◌) s_is ∙ sym (append_assoc fills.done [ x ] s');
+    old_is = fills.old_is ∙ ap (fills.gone ++◌) t_is ∙ sym (append_assoc fills.gone [ y ] t');
+    new_is = fills.new_is ∙ ap (map h fills.done ++◌) (n_is ∙ ap (λ it. it ∷ n') z_is)
+        ∙ sym (append_assoc (map h fills.done) [ h x ] n') ∙ ap (λ it. it ++ n') (sym (map-append h fills.done [ x ]));
+    count = length-append fills.gone [ y ] ∙ ap (λ n. n + 1) fills.count ∙ sym (length-append fills.done [ x ]);
+  }
+
+  abbrev pub Filled : (sources : List A) (T N : List B) → Type 0
+  Filled sources T N = (i : ℕ) (x : A) → HasAt sources i x → i < length T → HasAt N i (h x)
+
+  pub at_mapped : (list : List A) (i : ℕ) (x : A) → HasAt list i x → HasAt (map h list) i (h x)
+  at_mapped (x ∷ _) zero y at = ap (λ it. elim it [ some x ↦ some (h x) | none ↦ none ]) at
+  at_mapped (_ ∷ list) (suc i) y at = at_mapped list i y at
+  at_mapped [] i y at = absurd (grind only at)
+
+  pub fills_end : {sources s : List A} {T N t n : List B} → Fills sources T N s t n
+      → (t ≡ []) ⊎ (s ≡ [])
+      → Filled sources T N
+  fills_end {sources} {s} {T} {N} {t} {n} fills ends = λ i x at inside.
+      let here : i < length fills.done = elim ends [
+        | inl no_t ↦ omega only (inside, ap length fills.old_is, length-append fills.gone t, ap length no_t, fills.count)
+        | inr no_s ↦ omega only (at_bound sources i at, ap length fills.source_is, length-append fills.done s, ap length no_s)
+      ] in
+      ap (λ l. get_elem? l i) fills.new_is ∙ at_front (map h fills.done) n i (omega only (here, length-map fills.done h))
+      ∙ at_mapped fills.done i x (sym (at_front fills.done s i here) ∙ ap (λ l. get_elem? l i) (sym fills.source_is) ∙ at)
+
+  pub filled_same : {S S' : List A} {T T' N N' : List B} → S ≡ S' → T ≡ T' → N ≡ N' → Filled S T N → Filled S' T' N'
+  filled_same one two three = subst (λ (it : List A × List B × List B). Filled it.0 it.1 it.2) λ i. (one i, two i, three i)
+
+  -- `list` got the sorted `part` from the place `at`, if the part is small.
+  pub record Wrote (old new : List B) (at : ℕ) (part : List A) : Type 0 where
+    pub size : length new ≡ length old
+    pub small : length part ≤ 4 → (sorted : List A) × Permᴰ part sorted
+        × ((i : ℕ) (x : A) → HasAt sorted i x → at + i < length old → HasAt new (at + i) (h x))
+    pub before : (p : ℕ) → p < at → get_elem? new p ≡ get_elem? old p
+    pub large : 4 < length part → new ≡ old
+
+  -- The loop writes the parts in turn; `left` are the parts that it did not write.
+  abbrev pub Writes : (parts : List (ℕ × MutValue (List A))) (old : List B) (left : List (ℕ × MutValue (List A))) (new : List B) → Type 0
+  Writes [] old left new = (left ≡ []) × (new ≡ old)
+  Writes (p ∷ parts) old left new =
+      ((left ≡ p ∷ parts) × (new ≡ old))
+      ⊎ ((middle : List B) × Wrote old middle p.0 p.1.old × Writes parts middle left new)
+
+  pub writes_none : (parts : List (ℕ × MutValue (List A))) (old : List B) → Writes parts old parts old
+  writes_none [] _ = (refl, refl)
+  writes_none (_ ∷ _) _ = inl (refl, refl)
+
+  pub writes_more : (parts : List (ℕ × MutValue (List A))) (old : List B) (p : ℕ × MutValue (List A)) (left : List (ℕ × MutValue (List A)))
+      (middle new : List B) → Writes parts old (p ∷ left) middle → Wrote middle new p.0 p.1.old → Writes parts old left new
+  writes_more [] _ _ _ _ _ (never, _) _ = absurd (grind only never)
+  writes_more (q ∷ parts) old p left middle new (inl (is, same)) wrote =
+      let (one, two) : (p ≡ q) × (left ≡ parts) = grind only is in
+      inr (new, subst (λ it. Wrote it new q.0 q.1.old) same (subst (λ q. Wrote middle new q.0 q.1.old) one wrote),
+        subst (λ it. Writes parts new it new) (sym two) (writes_none parts new))
+  writes_more (q ∷ parts) old p left middle new (inr (first, wrote_first, rest)) wrote =
+      inr (first, wrote_first, writes_more parts first p left middle new rest wrote)
+
+  pub writes_two : (p q : ℕ × MutValue (List A)) (old : List B) (left : List (ℕ × MutValue (List A))) (new : List B) → Writes (p ∷ q ∷ []) old left new → left ≡ []
+      → (middle : List B) × Wrote old middle p.0 p.1.old × Wrote middle new q.0 q.1.old
+  writes_two p q old left new (inl (never, _)) none_left = absurd (grind only (never, none_left))
+  writes_two p q old left new (inr (middle, one, inl (never, _))) none_left = absurd (grind only (never, none_left))
+  writes_two p q old left new (inr (middle, one, inr (last, two, (_, same)))) none_left =
+      (middle, one, subst (λ it. Wrote middle it q.0 q.1.old) (sym same) two)
+
+  pub wrote_small : (old new : List B) (at : ℕ) (part sorted : List A) (T N : List B)
+      → length part ≤ 4 → at ≤ length old → Permᴰ part sorted → T ≡ drop at old → new ≡ take at old ++ N → length N ≡ length T
+      → Filled sorted T N → Wrote old new at part
+  wrote_small old new at part sorted T N few inside moves T_is new_is same filled =
+      let front : length (take at old) ≡ at = length-take_of_le at old inside in
+      let size : length new ≡ length old = omega only (ap length new_is, length-append (take at old) N, front, same, ap length T_is, length-drop at old, inside) in
+      let new_at : (i : ℕ) → get_elem? new (at + i) ≡ get_elem? N i =
+        λ i. ap (λ l. get_elem? l (at + i)) new_is ∙ at_back (take at old) N (at + i) i (omega only front) in
+      record {
+        size = size;
+        small = λ _. (sorted, moves, λ i x at_x less. new_at i ∙ filled i x at_x (omega only (less, ap length T_is, length-drop at old)));
+        before = λ p less. ap (λ l. get_elem? l p) new_is ∙ at_front (take at old) N p (omega only (front, less)) ∙ at_take old at p less;
+        large = λ more. absurd (omega only (more, few));
+      }
+
+  pub wrote_large : (old : List B) (at : ℕ) (part : List A) → 4 < length part → Wrote old old at part
+  wrote_large old at part more = record { size = refl; small = λ few. absurd (omega only (more, few)); before = λ _ _. refl; large = λ _. refl; }
+
+-- How the inner loop ends. If the items of the left side are more, one of them is taken and dropped.
+pub zip_ends {ℓ} : {A B : Type 0} (before after : Zipping (Lending B) (List A)) (r : Option (MutValue B × RefValue A))
+    → Zips {ℓ} (Lifted YieldsFirstMut) (Lifted YieldsFirstRef) before r after → r ≡ none
+    → (before.left.rest.old ≡ []) ⊎ (before.right ≡ [])
+zip_ends before after (some _) _ never = absurd (grind only never)
+zip_ends before after none (inl (left, _)) _ = inl left.lower.0.0
+zip_ends before after none (inr (x, left, right)) _ = inr right.lower.0

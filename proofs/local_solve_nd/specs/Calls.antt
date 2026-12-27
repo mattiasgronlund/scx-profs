@@ -1,0 +1,131 @@
+-- What the functions do with the caller's function. `post before x answer after` is the promise of that function: a call
+-- with the point `x` in the state `before` gives `answer` and the state `after`.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.errors.specs use Name
+from Rattle.errors.types use Invalid, Limit, NumError, solve-SolveError, solve-SolveFailure
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.local_solve1d.specs.Calls use Among, Calls, Each
+from Rattle.local_solve_nd.specs.Formulas use all_hits, all_into, any_of, column, high, is_bad, low, span, sum
+from Rattle.local_solve_nd.types use NdReport, Outcome, TerminationReason
+from Rattle.matrix.specs.Contracts use Refused, Solves as Decides
+from Rattle.matrix.types use Matrix
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg
+from Rattle.ranges.specs.Formulas use eff_zero
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, lt
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from native.List use length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use Lift, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- The Jacobian by differences
+
+-- The whole course from the column `j` on: `bases` and `doms` are the rest of the parameters. Each turn evaluates the point `x`
+-- with a new parameter `j`, first the low one and then the high one. The first failed evaluation gives `Eval`, and a difference
+-- of the parameters below 1e-12 gives `ZeroDifferenceStep`.
+abbrev pub Differences {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Result (List Float) E → State → Type ℓ)
+    → (x : List Float) (j : ℕ) (bases : List Float) (doms : List ParamDomain) (jac : List (List Float)) (before : State)
+    → Result (List (List Float)) (solve-SolveError E) → (after : State) → Type ℓ
+Differences {State} {E} post x j (base ∷ bases) (dom ∷ doms) jac before result after =
+    (first : Result (List Float) E) × (middle : State) × post before (record { now = set x j (low dom base) }) first middle
+    × elim first [
+        | Err e ↦ Lift {0, ℓ} ((result ≡ Err (solve-SolveError.Eval e)) × (after ≡ middle))
+        | Ok lows ↦ (second : Result (List Float) E) × (now : State)
+            × post middle (record { now = set x j (high dom base) }) second now
+            × elim second [
+                | Err e ↦ Lift {0, ℓ} ((result ≡ Err (solve-SolveError.Eval e)) × (after ≡ now))
+                | Ok highs ↦ cond (lt (abs (span dom base)) eff_zero)
+                    (Lift {0, ℓ} ((operation : Name) × (after ≡ now)
+                        × (result ≡ Err (solve-SolveError.Failed operation (solve-SolveFailure.ZeroDifferenceStep j base)))))
+                    (Differences post x (suc j) bases doms (column j (span dom base) highs lows jac) now result after)
+            ]
+    ]
+Differences _ _ _ _ _ jac before result after = Lift {0, ℓ} ((result ≡ Ok jac) × (after ≡ before))
+
+-- ---- The solver
+
+abbrev pub Answer : Type 0 → Type 0
+Answer E = Result (List Float × List (List Float)) E
+
+-- A call: the point and the answer.
+abbrev pub Call : Type 0 → Type 0
+Call E = RefValue (List Float) × Answer E
+
+-- The function was called at `x`, and gave the values `f` and the matrix `jac`.
+abbrev pub Known : {E : Type 0} → List (Call E) → (x f : List Float) (jac : List (List Float)) → Type 0
+Known log x f jac = Among (λ call. call ≡ (record { now = x }, Ok (f, jac))) log
+
+-- The call gave values, or an error that does not end the solve.
+abbrev pub Mild : {E : Type 0} (ends : E → Bool) → Call E → Type 0
+Mild _ (_, Ok _) = Unit {0}
+Mild ends (_, Err e) = ends e ≡ false
+
+-- The clamp moved a parameter of some point by more than 1e-12, and the function was called at the clamped point.
+abbrev pub Hit : {E : Type 0} → List ParamDomain → List (Call E) → Type 0
+Hit {E} domain log =
+    (v : List Float) × (any_of (all_hits domain v) ≡ true)
+    × Among (λ call. (answer : Answer E) × (call ≡ (record { now = all_into domain v }, answer))) log
+
+-- The rows, one after the other.
+abbrev pub joined : List (List Float) → List Float
+joined [] = []
+joined (row ∷ rows) = row ++ joined rows
+
+-- An evaluation gave a matrix that the linear solver refused as singular.
+abbrev pub Unsolvable : {E : Type 0} → ℕ → List (Call E) → Type 0
+Unsolvable n log =
+    (x : List Float) × (f : List Float) × (jac : List (List Float)) × Known log x f jac
+    × (m : Matrix) × (e : NumError) × (m.rows ≡ n) × (m.cols ≡ n) × (m.«data» ≡ joined jac)
+    × Decides m (map neg f) (Err e) × (is_bad e ≡ true)
+
+-- What stands behind the reason of a solve without a root.
+abbrev pub Why : {E : Type 0} → ℕ → List ParamDomain → List (Call E) → TerminationReason → Type 0
+Why _ _ _ TerminationReason.UnableToConverge = Unit {0}
+Why _ domain log TerminationReason.OutOfBounds = Hit domain log
+Why n _ log TerminationReason.BadJacobian = Unsolvable n log
+Why _ _ _ _ = ⊥
+
+-- A root has an evaluation in the log. Its values have a sum below an accuracy, or `solved` said true about them.
+-- Without a root the reason tells what occurred:
+-- the guess did not evaluate; or the best point did not evaluate again; or the sum of the values is not below the acceptable accuracy.
+abbrev pub Ends {ℓ} : {E : Type 0} (ends : E → Bool) (says : List Float → List Float → Bool → Type ℓ) → ℕ → List ParamDomain
+    → (desired acceptable : Float) (guess : List Float) (log : List (Call E)) (reason : TerminationReason) (iterations : ℕ)
+    → Outcome (List Float) → Type ℓ
+Ends _ says _ _ desired acceptable _ log reason _ (Outcome.Root x) =
+    (f : List Float) × (jac : List (List Float)) × Lift {0, ℓ} (Known log x f jac)
+    × ((Lift {0, ℓ} (reason ≡ TerminationReason.FoundAnswerConverged) × says x f true)
+        ⊎ Lift {0, ℓ} ((reason ≡ TerminationReason.FoundAnswerConverged) × (lt (sum f) desired ≡ true))
+        ⊎ Lift {0, ℓ} ((reason ≡ TerminationReason.FoundAnswerClose) × (lt (sum f) acceptable ≡ true)))
+Ends {E = E} ends _ n domain _ acceptable guess log reason iterations (Outcome.Best x) = Lift {0, ℓ} (
+    ((reason ≡ TerminationReason.GuessUnevaluated) × (x ≡ guess) × (iterations ≡ 0)
+        × (e : E) × (log ≡ (record { now = guess }, Err e) ∷ []))
+    ⊎ ((reason ≡ TerminationReason.UnableToConverge)
+        × (e : E) × (earlier : List (Call E)) × (log ≡ (record { now = x }, Err e) ∷ earlier)
+        × (f : List Float) × (jac : List (List Float)) × Known earlier x f jac)
+    ⊎ ((f : List Float) × (jac : List (List Float)) × Known log x f jac × (lt (sum f) acceptable ≡ false) × Why n domain log reason))
+
+-- An error is that of the last call, or that of the matrix: its size has no memory, or it is above 1000.
+abbrev pub ErrorBy : {E : Type 0} (ends : E → Bool) → ℕ → List (Call E) → solve-SolveError E → Type 0
+ErrorBy {E} ends n log error =
+    ((x : List Float) × (e : E) × (earlier : List (Call E)) × (log ≡ (record { now = x }, Err e) ∷ earlier)
+        × (ends e ≡ true) × (error ≡ solve-SolveError.Eval e))
+    ⊎ ((cause : NumError) × (error ≡ solve-SolveError.Num cause)
+        × (((2 ^ 64 ≤ n * n) × Refused Invalid.Overflows cause)
+            ⊎ ((operation : Name) × (cause ≡ NumError.Exhausted operation (Limit.Allocation (n * n))))
+            ⊎ ((1000 < n) × (operation : Name) × (cause ≡ NumError.Exhausted operation (Limit.MatrixSize n 1000)))))
+
+-- An iteration has at most 9 turns of the line search, and each turn has at most 2 calls.
+abbrev pub Solves {ℓ} : {State E : Type 0} (post : State → RefValue (List Float) → Answer E → State → Type ℓ)
+    → (ends : E → Bool) (says : List Float → List Float → Bool → Type ℓ) → ℕ → List ParamDomain
+    → (desired acceptable : Float) (most : ℕ) (guess : List Float) (before : State)
+    → Result NdReport (solve-SolveError E) → (after : State) → Type ℓ
+Solves {E = E} post ends says n domain desired acceptable most guess before result after =
+    (log : List (Call E)) × Calls post before log after × Lift {0, ℓ} (length log ≤ 18 * most + 2)
+    × elim result [
+        | Ok report ↦ Lift {0, ℓ} ((report.iterations ≤ most) × Each (Mild ends) log)
+            × Ends ends says n domain desired acceptable guess log report.reason report.iterations report.outcome
+        | Err e ↦ Lift {0, ℓ} (ErrorBy ends n log e)
+    ]

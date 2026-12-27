@@ -5,13 +5,12 @@
 
 #![targets("x86_64-linux")]
 
-mod error;
-
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use std::borrow::Cow;
 
-use error::{Invalid, NumError, Result};
+use errors::{Invalid, NumError, Result};
+use vectors::Vec3;
 
 type Real = MaybeNan<f64>;
 
@@ -630,7 +629,6 @@ impl Bernstein2 {
     /// The polynomial in degrees `(du, dv)`, each at least its own (a product with ones).
     #[total]
     pub fn elevate(&self, du: usize, dv: usize) -> Result<Self>
-        requires { specs.Countable self.now du dv }
         ensures { specs.Raises 128 self.now du dv result }
     {
         self.elevate_within(du, dv, MAX_DEGREE)
@@ -639,7 +637,6 @@ impl Bernstein2 {
     /// [`Self::elevate`] to degrees up to [`MAX_WIDE_DEGREE`].
     #[total]
     pub fn elevate_wide(&self, du: usize, dv: usize) -> Result<Self>
-        requires { specs.Countable self.now du dv }
         ensures { specs.Raises 512 self.now du dv result }
     {
         self.elevate_within(du, dv, MAX_WIDE_DEGREE)
@@ -648,7 +645,7 @@ impl Bernstein2 {
     /// [`Self::elevate`] to degrees up to `bound`.
     #[total]
     fn elevate_within(&self, du: usize, dv: usize, bound: usize) -> Result<Self>
-        requires { bound ≤ 512 × specs.Countable self.now du dv }
+        requires { bound ≤ 512 }
         ensures { specs.Raises bound self.now du dv result }
     {
         if du < self.du || dv < self.dv {
@@ -656,6 +653,10 @@ impl Bernstein2 {
         }
         if du == self.du && dv == self.dv {
             return Ok(self.clone());
+        }
+        // Before the ones are counted: their number can be too large for a `usize`.
+        if du > bound || dv > bound {
+            return Err(invalid(Invalid::Unrepresentable));
         }
         let ones = Self::new_within(
             du - self.du,
@@ -681,7 +682,6 @@ impl Bernstein2 {
     /// [`Self::elevate_wide`], read as it is where already in degrees `(du, dv)`.
     #[total]
     fn raised(&self, du: usize, dv: usize) -> Result<Cow<'_, Self>>
-        requires { specs.Countable self.now du dv }
         ensures { specs.Lends self.now du dv result }
     {
         if (self.du, self.dv) == (du, dv) {
@@ -1104,6 +1104,235 @@ fn halve_columns(left: &mut [Real], right: &mut [Real], w: usize, t: Real)
         for (slot, &x) in low.iter_mut().zip(&*right) {
             *slot = x;
         }
+    }
+}
+
+/// A vector of three polynomials: a polynomial map of the square into space
+/// (`Bernstein3`), or the same with error bounds (`Bounded3`).
+#[derive(Clone)]
+pub struct Poly3<P> {
+    /// The first component.
+    pub x: P,
+    /// The second component.
+    pub y: P,
+    /// The third component.
+    pub z: P,
+}
+
+/// A polynomial map of the square into space.
+pub type Bernstein3 = Poly3<Bernstein2>;
+
+/// A `Bernstein3` with each component's error bound.
+pub type Bounded3 = Poly3<Bounded>;
+
+impl<P> Poly3<P> {
+    /// The vector of `x`, `y` and `z`.
+    #[total]
+    pub const fn new(x: P, y: P, z: P) -> Self
+        ensures { result ≡ record { x = x; y = y; z = z } }
+    {
+        Self { x, y, z }
+    }
+
+    /// Each component mapped by `f`.
+    #[total]
+    pub fn map<Q, F: FnMut(&P) -> Q + Drop>(&self, mut f: F) -> Poly3<Q>
+        // The closure accepts the three components one after the other.
+        requires {
+            F-FnMut.pre f (record { now = self.now.x })
+            × ((a : Q) (g : F) → F-FnMut.post f (record { now = self.now.x }) a g
+                → F-FnMut.pre g (record { now = self.now.y })
+                  × ((b : Q) (h : F) → F-FnMut.post g (record { now = self.now.y }) b h → F-FnMut.pre h (record { now = self.now.z })))
+        }
+        // The components are the results of the closure, called in the order x, y, z.
+        ensures {
+            (g : F) × (h : F) × (k : F)
+            × F-FnMut.post f (record { now = self.now.x }) result.x g
+            × F-FnMut.post g (record { now = self.now.y }) result.y h
+            × F-FnMut.post h (record { now = self.now.z }) result.z k
+        }
+    {
+        Poly3 {
+            x: f(&self.x),
+            y: f(&self.y),
+            z: f(&self.z),
+        }
+    }
+}
+
+impl<P: Algebra + Drop> Poly3<P> {
+    /// `self . other`: `x x' + y y'`, then `+ z z'`.
+    #[total]
+    pub fn dot(&self, other: &Self) -> Result<P>
+        ensures { specs.Dot P-Algebra.multiplies P-Algebra.adds self.now other.now result }
+    {
+        self.x
+            .mul(&other.x)?
+            .add(&self.y.mul(&other.y)?)?
+            .add(&self.z.mul(&other.z)?)
+    }
+
+    /// `self x other`.
+    #[total]
+    pub fn cross(&self, other: &Self) -> Result<Self>
+        ensures { specs.Cross P-Algebra.multiplies P-Algebra.adds self.now other.now result }
+    {
+        let (a, b) = (self, other);
+        Ok(Self {
+            x: a.y.mul(&b.z)?.sub(&a.z.mul(&b.y)?)?,
+            y: a.z.mul(&b.x)?.sub(&a.x.mul(&b.z)?)?,
+            z: a.x.mul(&b.y)?.sub(&a.y.mul(&b.x)?)?,
+        })
+    }
+
+    /// `self - other`, componentwise.
+    #[total]
+    pub fn sub(&self, other: &Self) -> Result<Self>
+        ensures { specs.EachOk (λ p q. P-Algebra.adds p q specs.minus_one) self.now other.now result }
+    {
+        Ok(Self {
+            x: self.x.sub(&other.x)?,
+            y: self.y.sub(&other.y)?,
+            z: self.z.sub(&other.z)?,
+        })
+    }
+
+    /// Each component times the scalar polynomial `s`.
+    #[total]
+    pub fn mul_each(&self, s: &P) -> Result<Self>
+        ensures { specs.EachOk P-Algebra.multiplies self.now (record { x = s.now; y = s.now; z = s.now }) result }
+    {
+        Ok(Self {
+            x: self.x.mul(s)?,
+            y: self.y.mul(s)?,
+            z: self.z.mul(s)?,
+        })
+    }
+
+    /// The componentwise first-parameter derivative.
+    #[total]
+    pub fn deriv_u(&self) -> Self
+        ensures { specs.Each P-Algebra.slopes_u self.now result }
+    {
+        self.map(Algebra::deriv_u)
+    }
+
+    /// The componentwise second-parameter derivative.
+    #[total]
+    pub fn deriv_v(&self) -> Self
+        ensures { specs.Each P-Algebra.slopes_v self.now result }
+    {
+        self.map(Algebra::deriv_v)
+    }
+
+    /// `self + other`, componentwise.
+    #[total]
+    pub fn add(&self, other: &Self) -> Result<Self>
+        ensures { specs.EachOk (λ p q. P-Algebra.adds p q specs.one) self.now other.now result }
+    {
+        Ok(Self {
+            x: self.x.add(&other.x)?,
+            y: self.y.add(&other.y)?,
+            z: self.z.add(&other.z)?,
+        })
+    }
+
+    /// `x * self`, componentwise.
+    #[total]
+    pub fn scale(&self, x: Real) -> Self
+        ensures { specs.Each (λ p. P-Algebra.scales p x) self.now result }
+    {
+        self.map(|p| Algebra::scale(p, x))
+    }
+
+    /// The map with its second parameter reversed, `self(u, 1 - v)`, componentwise.
+    #[total]
+    pub fn flip_v(&self) -> Self
+        ensures { specs.Each P-Algebra.flips self.now result }
+    {
+        self.map(Algebra::flip_v)
+    }
+
+    /// The map with its parameters swapped, `self(v, u)`, componentwise.
+    #[total]
+    pub fn transpose_uv(&self) -> Self
+        ensures { specs.Each P-Algebra.swaps self.now result }
+    {
+        self.map(Algebra::transpose_uv)
+    }
+
+    /// `self / (1 - v)` componentwise, when every component vanishes on `v = 1`; `None` otherwise.
+    #[total]
+    pub fn div_v1(&self) -> Option<Self>
+        ensures { specs.EachSome P-Algebra.divides self.now result }
+    {
+        Some(Self {
+            x: self.x.div_v1()?,
+            y: self.y.div_v1()?,
+            z: self.z.div_v1()?,
+        })
+    }
+}
+
+impl Bernstein3 {
+    /// The componentwise restriction ([`Bernstein2::restrict`]).
+    #[total]
+    pub fn restrict(&self, u0: Real, u1: Real, v0: Real, v1: Real) -> Self
+        ensures {
+            specs.Each (λ p r. specs.Has r p.du p.dv (specs.restricted p.du p.dv (specs.coeff p) u0 u1 v0 v1)) self.now result
+        }
+    {
+        self.map(|p| p.restrict(u0, u1, v0, v1))
+    }
+
+    /// The value at `(u, v)`.
+    #[total]
+    pub fn eval(&self, u: Real, v: Real) -> Vec3
+        ensures {
+            (result.x ≡ specs.eval self.now.x u v) × (result.y ≡ specs.eval self.now.y u v) × (result.z ≡ specs.eval self.now.z u v)
+        }
+    {
+        Vec3::new(self.x.eval(u, v), self.y.eval(u, v), self.z.eval(u, v))
+    }
+}
+
+impl Bounded3 {
+    /// The polynomials, without their bounds.
+    #[total]
+    pub fn unbounded(self) -> Bernstein3
+        ensures { result ≡ record { x = self.x.f; y = self.y.f; z = self.z.f } }
+    {
+        Poly3 {
+            x: self.x.f,
+            y: self.y.f,
+            z: self.z.f,
+        }
+    }
+
+    /// [`Poly3::dot`] with each product wide ([`Bounded::mul_wide`]): the same terms in the
+    /// same order, for degrees up to [`MAX_WIDE_DEGREE`].
+    #[total]
+    pub fn dot_wide(&self, other: &Self) -> Result<Bounded>
+        ensures { specs.Dot (specs.MultipliesBounded 512) specs.SumsBounded self.now other.now result }
+    {
+        self.x
+            .mul_wide(&other.x)?
+            .add(&self.y.mul_wide(&other.y)?)?
+            .add(&self.z.mul_wide(&other.z)?)
+    }
+
+    /// [`Poly3::cross`] with each product wide ([`Bounded::mul_wide`]): the same terms in
+    /// the same order, for degrees up to [`MAX_WIDE_DEGREE`].
+    #[total]
+    pub fn cross_wide(&self, other: &Self) -> Result<Self>
+        ensures { specs.Cross (specs.MultipliesBounded 512) specs.SumsBounded self.now other.now result }
+    {
+        let (a, b) = (self, other);
+        Ok(Self {
+            x: a.y.mul_wide(&b.z)?.sub(&a.z.mul_wide(&b.y)?)?,
+            y: a.z.mul_wide(&b.x)?.sub(&a.x.mul_wide(&b.z)?)?,
+            z: a.x.mul_wide(&b.y)?.sub(&a.y.mul_wide(&b.x)?)?,
+        })
     }
 }
 
@@ -1788,46 +2017,4 @@ fn value_and_slope(c: &[Real], t: Real) -> (Real, Real)
         v = v * s + cn * tk * q;
     }
     (v, <usize as FloatCast<Real>>::cast(n) * d)
-}
-
-/// A vector of three polynomials: a polynomial map of the square into space
-/// (`Bernstein3`), or the same with error bounds (`Bounded3`).
-#[derive(Clone)]
-pub struct Poly3<P> {
-    /// The first component.
-    pub x: P,
-    /// The second component.
-    pub y: P,
-    /// The third component.
-    pub z: P,
-}
-
-/// A polynomial map of the square into space.
-pub type Bernstein3 = Poly3<Bernstein2>;
-
-/// A `Bernstein3` with each component's error bound.
-pub type Bounded3 = Poly3<Bounded>;
-
-impl<P> Poly3<P> {
-    /// The vector of `x`, `y` and `z`.
-    #[total]
-    pub const fn new(x: P, y: P, z: P) -> Self
-        ensures { result ≡ record { x = x; y = y; z = z } }
-    {
-        Self { x, y, z }
-    }
-}
-
-impl Bounded3 {
-    /// The polynomials, without their bounds.
-    #[total]
-    pub fn unbounded(self) -> Bernstein3
-        ensures { result ≡ record { x = self.x.f; y = self.y.f; z = self.z.f } }
-    {
-        Poly3 {
-            x: self.x.f,
-            y: self.y.f,
-            z: self.z.f,
-        }
-    }
 }

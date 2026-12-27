@@ -1,0 +1,96 @@
+-- What a search over the trees promises.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, left
+from Rattle.budget.types use Budget
+from Rattle.global_solve.specs.Formulas use Placed
+from Rattle.global_solve.types use Accumulator, Unfinished
+from Rattle.errors.specs use Name
+from Rattle.errors.types use solve-SolveError, solve-SolveFailure
+from Rattle.split_tree.specs.Contracts use IsRoot
+from Rattle.split_tree.types use Node, NodeId
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ⊤, ◌⊎◌
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- The nodes of a branch.
+abbrev pub Nodes : Type 0 → Type 0
+Nodes T = List (RefValue (Node T))
+
+mod _ {T : Type 0} where
+  -- A walk of `n` steps to a child goes from node i to node j.
+  abbrev pub Reaches : (n : ℕ) → List (Node T) → (i j : ℕ) → Type 0
+  Reaches zero _ i j = i ≡ j
+  Reaches (suc n) nodes i j =
+      (a : NodeId) × (b : NodeId) × (node : Node T) × (get_elem? nodes i ≡ Some node) × (node.children ≡ Some (a ∷ b ∷ []))
+      × (Reaches n nodes a.field-0 j ⊎ Reaches n nodes b.field-0 j)
+
+  -- Node j is a leaf, and it is node i or a node below it.
+  abbrev pub LeafBelow : List (Node T) → (i j : ℕ) → Type 0
+  LeafBelow nodes i j =
+      ((node : Node T) × (get_elem? nodes j ≡ Some node) × (node.children ≡ None)) × ((n : ℕ) × Reaches n nodes i j)
+
+  -- One leaf of each tree, each at or below the node of the branch in that tree.
+  abbrev pub Below : List (RefValue (List (Node T))) → (ids : List NodeId) → (leaves : List ℕ) → Type 0
+  Below [] [] [] = ⊤
+  Below (t ∷ trees) (id ∷ ids) (leaf ∷ leaves) = LeafBelow t.now id.field-0 leaf × Below trees ids leaves
+  Below _ _ _ = ⊥
+
+  -- The id of each tree is that of its last node, which is its root.
+  abbrev pub Roots : List (RefValue (List (Node T))) → List NodeId → Type 0
+  Roots [] [] = ⊤
+  Roots (t ∷ trees) (id ∷ ids) = (suc id.field-0 ≡ length t.now) × Roots trees ids
+  Roots _ _ = ⊥
+
+  -- The leaves are below the nodes of a branch that a hook settled.
+  abbrev pub Covered : (List (RefValue (Node T)) → Type 0) → List (RefValue (List (Node T))) → (leaves : List ℕ) → Type 0
+  Covered settled trees leaves =
+      (ids : List NodeId) × (nodes : List (RefValue (Node T))) × Placed trees ids nodes × settled nodes × Below trees ids leaves
+
+  -- Each choice of one leaf of each tree is below a settled branch.
+  abbrev pub AllCovered : (List (RefValue (Node T)) → Type 0) → List (RefValue (List (Node T))) → Type 0
+  AllCovered settled trees =
+      (roots : List NodeId) (leaves : List ℕ) → Roots trees roots → Below trees roots leaves → Covered settled trees leaves
+
+  -- Each entry is the root of its tree, or `None` for an empty tree.
+  abbrev pub Heads : List (RefValue (List (Node T))) → List (Option NodeId) → Type 0
+  Heads [] [] = ⊤
+  Heads (t ∷ trees) (root ∷ roots) = IsRoot t.now root × Heads trees roots
+  Heads _ _ = ⊥
+
+  -- The leaves are below a branch of the stack.
+  abbrev pub OnStack : List (RefValue (List (Node T))) → (stack : List (List NodeId)) → (leaves : List ℕ) → Type 0
+  OnStack _ [] _ = ⊥
+  OnStack trees (ids ∷ stack) leaves = Below trees ids leaves ⊎ OnStack trees stack leaves
+
+-- The sum of the indices of a branch. Each split makes it smaller.
+abbrev pub height : List NodeId → ℕ
+height [] = 0
+height (id ∷ ids) = id.field-0 + height ids
+
+-- The most branches that the search visits below a branch of height h, plus one.
+abbrev pub visits_below : (h : ℕ) → ℕ
+visits_below zero = 1
+visits_below (suc h) = suc (visits_below h + visits_below h)
+
+abbrev pub visits_left : (stack : List (List NodeId)) → ℕ
+visits_left [] = 0
+visits_left (ids ∷ stack) = visits_below (height ids) + visits_left stack
+
+-- A budget with a limit paid at least one unit for each of the `visits`.
+abbrev pub Paid : (old new : Budget) → (visits : ℕ) → Type 0
+Paid old new visits = old.limit < WORD_MAX → (new.limit ≡ old.limit) × (visits + left new ≤ left old)
+
+-- From a state after n branches, the search gives a state after some more branches, and the budget paid for them.
+abbrev pub Visits : (before after : ℕ → Type 0) → (old new : Budget) → Type 0
+Visits before after old new = (n : ℕ) → before n → (visits : ℕ) × after (visits + n) × Paid old new visits
+
+-- The accumulator that a solve gives back, also with an error.
+abbrev pub found_of : {O E : Type 0} → Result (Accumulator O) (Unfinished O E) → Accumulator O
+found_of (Ok found) = found
+found_of (Err stopped) = stopped.found
+
+-- The error of a split when each node is a leaf.
+abbrev pub no_node : {A E : Type 0} → (trees : ℕ) → Result A (solve-SolveError E) → Type 0
+no_node trees result = (operation : Name) × (result ≡ Err (solve-SolveError.Failed operation (solve-SolveFailure.NoNodeToSubdivide trees)))
