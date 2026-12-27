@@ -137,5 +137,5 @@ UNIT = Unit(
         ),
     },
     complete=("chain", "search"),
-    not_proved=(),
+    not_proved=("`Chain::new`, `placements`, `effects`, `range` and `verdict`: the cause of an error",),
 )
