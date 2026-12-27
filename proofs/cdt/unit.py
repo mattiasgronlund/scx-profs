@@ -154,7 +154,6 @@ UNIT = Unit(
         "`Triangulation::build`: which sides are locally Delaunay after all insertions and constraints",
         "`insert`, `insert_recording`, `legalize` without `all`: the sides that end at the new point are locally Delaunay",
         "`Triangulation::{new, build}`, `triangulate`, `triangulate_as`: that they end. The cause is only `(0..)` in `build`: the library of Rattle does not say that `RangeFrom::next` ends. `constrain` ends for each segment of `build`",
-        "`insert`, `split`, `constrain` with an `Err`: that the triangles of the mesh then do not overlap, which is the condition for the end of a later `split`",
         "a triangulation with sides that are locally Delaunay has empty circles",
         "`locate_from`, `locate_recording`: a walk that finds the point; `Lost` is a possible answer",
     ),
