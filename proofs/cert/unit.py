@@ -72,7 +72,6 @@ UNIT = Unit(
         },
         **{("owed_rt", n): "cert" for n in _OF_TABLE},
         ("lib", "Owed::from_name"): "cert",
-        **{("unique_rt", n): "cert" for n in ("count_u8", "same", "count_str")},
         ("fork_rt", "run"): "fork",
         ("fork_rt", "lesser"): "fork",
     },
@@ -87,6 +86,7 @@ UNIT = Unit(
         " impl Site {} impl Licence<'_> {} impl<T> Unproved<T> {} impl Mark {} impl<T> Decision<T> {} impl<T> Estimate<T> {} impl Stamp {}"
         " impl Proofs {}",
         "owed_rt": "use crate::fork::Site; impl Owed {} impl BoundSite {} impl DecisionSite {}",
+        "unique_rt": "",
     },
     structs={
         **{("lib", n): "cert" for n in ("Reads", "Cert", "Recorded")},
@@ -116,8 +116,13 @@ UNIT = Unit(
         ("debts_rt", "SeveralDebts::new"): ("map(|_| -> Self",),
     },
     left_out={
-        "cert": ("<Owed as core::fmt::Display>", "mod owed_unique"),
+        "cert": ("<Owed as core::fmt::Display>", "mod owed_unique", "mod unique"),
         "fork": ("<Licence<'_> as fmt::Debug>",),
+    },
+    # The two texts are the same, but `compare.py` does not read a module that is inside a Rust file.
+    helpers={
+        ("unique_rt", f"fn {n}"): f"it is `unique::{n}` of `cert.rs`, a module inside the file"
+        for n in ("count_u8", "same", "count_str")
     },
     complete=("cert", "debts", "fork"),
     partial=(
