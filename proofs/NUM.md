@@ -68,6 +68,8 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   `place` has 12 more cases; the laws in `proofs/periodic_extent1d` name the conditions. Only comparison tests call these two modules.
 - `InvSqrtSeries::update` asks that `x` holds the lower coefficients. It also needs that the lower coefficients are computed before or in the same
   call: x = 1 + 2s with the order 2 before the order 1 gives 1, -1, 0, and the correct series is 1, -1, 3/2. Only tests call it.
+- `Affine::inverse` gives `Some` with a map that is not finite for a uniform scale of 1e-103, and entries of 0 for 1e103: the test of `is_regular` scales
+  the entries, and the determinant after it does not.
 
 ## Functions with no proof that they end
 
@@ -83,3 +85,4 @@ with_rem, add_ivl, at}`, and `TayScalar` and `GnScalar` for `TmN`. `Ranged` and 
   A measurement gave a largest relative error of 2.38 * 2^-53 for `to_f64_approx`; it is not a proof.
 - `rational`: a refusal (`None`, `TooLarge`) is not bounded for `Rational`: the contracts do not say that a small exact result is always given.
 - `series`: for `InvSqrtSeries::update`, the enclosure of the result, and that calls by rising degree give the result of `inv_sqrt`.
+- `Verdict` of `certified.rs` has two copies, in `affine` and in `chain_search`. Plan: one crate `certified`.
