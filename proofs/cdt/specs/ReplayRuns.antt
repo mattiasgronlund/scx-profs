@@ -1,0 +1,259 @@
+-- The insertion walk as a run whose each step has one possible outcome, and what a watch notes of it.
+-- `Replays` (below) is proved for these runs. The contracts of `repoint`, `anchor` and `flip` say `Aims`, `Marks` and `Flows`.
+-- Open, for a later lane: the same for `locate_recording` (`Walks`), `legalize` (`Settles`), `insert_recording` and `insert` (`Inserts`),
+-- with `sees` and `notes` of the watch. The loops of `legalize` and `locate_recording` need one more part in their invariants.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.specs.Mesh use NONE, point, slot, turn, turned
+from Rattle.cdt.specs.Steps use Pair, Quad, Seen, aside, flipped, repointed, split3, split4, tri3
+from Rattle.cdt.specs.Replay use Fits, Stable, noted, replayed, saw
+from Rattle.cdt.types use Cdt, Found, Tri, replay-Block as Block, replay-Trace as Trace
+use Rattle.cdt.types as T
+from Rattle.predicates.specs.Determinants use inside
+from Rattle.predicates.specs.Points use Point2
+from RattleGenerated.Prelude use ⊤
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, set
+from reals.Rational.Rat use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- x is in the list.
+abbrev pub In : {B : Type 0} → B → List B → Type 0
+In x l = (n : ℕ) × (get_elem? l n ≡ some x)
+
+-- ---- Where the walk goes from a triangle
+-- `on` is the last side before k with q on its line.
+abbrev pub Latest : List Point2 → (v : List ℕ) (q : Point2) (k : ℕ) → Option ℕ → Type 0
+Latest p v q k (some i) = (j : ℕ) → i < j → j < k → 𝟘 Q.< aside p q (turn v j)
+Latest p v q k none = ⊤
+
+-- q is at the right of no side: the walk ends in t.
+abbrev pub Rests : List Point2 → Tri → (q : Point2) (t : ℕ) → Found → Type 0
+Rests p tri q t found =
+    (on : Option ℕ) × Seen p tri.v q 3 on × Latest p tri.v q 3 on
+    × (found ≡ elim on [ some k ↦ T.OnSide t k | none ↦ T.Inside t ])
+
+-- k is the first side with q at its right, and u is across it.
+abbrev pub Leaves : List Point2 → Tri → (q : Point2) (u : ℕ) → Type 0
+Leaves p tri q u =
+    (k : ℕ) × (k < 3) × (aside p q (turn tri.v k) Q.< 𝟘) × ((j : ℕ) → j < k → 𝟘 Q.≤ aside p q (turn tri.v j))
+    × (get_elem? (turned tri k).n 0 ≡ some u) × (u ≢ NONE)
+
+-- ---- The entries that a side test leaves out: no triangle is across the side, or a segment uses it.
+abbrev pub Still : Tri → (k : ℕ) → Type 0
+Still tri k =
+    (u m : ℕ) × (get_elem? (turned tri k).n 0 ≡ some u) × (get_elem? (turned tri k).c 0 ≡ some m)
+    × ((u ≡ NONE) ⊎ (0 < m))
+
+-- The sides that a flip puts on the list
+abbrev pub pushed : (all : Bool) (t u : ℕ) → List (ℕ × ℕ)
+pushed all t u = cond all ((t, 0) ∷ (u, 0) ∷ (t, 2) ∷ (u, 1) ∷ []) ((t, 0) ∷ (u, 0) ∷ [])
+
+-- The triangles after the writes of a step, before the back links
+abbrev pub cut3 : Cdt → (t e : ℕ) → (a b c na nb nc ca cb cc : ℕ) → List Tri
+cut3 g t e a b c na nb nc ca cb cc =
+    let t1 = length g.tris in
+    let t2 = length g.tris + 1 in
+    set g.tris t (tri3 e b c na t1 t2 ca 0 0) ++ tri3 e c a nb t2 t cb 0 0 ∷ tri3 e a b nc t t1 cc 0 0 ∷ []
+
+abbrev pub cut4 : Cdt → (t e : ℕ) → Quad → List Tri
+cut4 g t e q =
+    let t1 = length g.tris in
+    let u1 = length g.tris + 1 in
+    set (set g.tris t (tri3 q.a q.b e u1 t1 q.nc q.m 0 q.cc) ++ tri3 q.a e q.c q.u q.nb t q.m q.cb 0 ∷ [])
+        q.u (tri3 q.d q.c e t1 u1 q.mb q.m 0 q.ub)
+      ++ tri3 q.d e q.b t q.mc q.u q.m q.uc 0 ∷ []
+
+abbrev pub swapped : Cdt → (t : ℕ) → Quad → List Tri
+swapped g t q =
+    set (set g.tris t (tri3 q.a q.b q.d q.mc q.u q.nc q.uc 0 q.cc)) q.u (tri3 q.a q.d q.c q.mb q.nb t q.ub q.cb 0)
+
+-- The budget after n charges of 1
+abbrev pub charges : (n : ℕ) → Budget → Budget
+charges zero b = b
+charges (suc n) b = charges n (spent 1 b)
+
+-- ---- The runs, for a watch with the states W
+mod _ {W : Type 0} (sees : W → ℕ → Tri → W → Type 0) (notes : W → ℕ → W → Type 0) where
+  abbrev pub Marks : List (ℕ × ℕ) → W → W → Type 0
+  Marks [] w after = after ≡ w
+  Marks (x ∷ xs) w after = (m : W) × notes w x.0 m × Marks xs m after
+
+  -- The read of a back link
+  abbrev pub Aims : List Tri → (of : ℕ) → W → W → Type 0
+  Aims tris of w after =
+      ((of ≡ NONE) × (after ≡ w))
+      ⊎ ((of ≢ NONE) × (tri : Tri) × (get_elem? tris of ≡ some tri) × sees w of tri after)
+
+  -- The walk to the point q, from t in n triangles or less
+  abbrev pub Walks : (n : ℕ) → Cdt → Point2 → (t : ℕ) → W → Found → W → Type 0
+  Walks zero g q t w found after = ⊥
+  Walks (suc n) g q t w found after =
+      (tri : Tri) × (get_elem? g.tris t ≡ some tri) × (m : W) × sees w t tri m
+      × ((Rests g.p tri q t found × (after ≡ m)) ⊎ ((u : ℕ) × Leaves g.p tri q u × Walks n g q u m found after))
+
+  abbrev pub Flows : Cdt → (t : ℕ) → Quad → W → W → Type 0
+  Flows g t q w after =
+      (x y : W) × Marks ((q.b, t) ∷ (q.a, q.u) ∷ (q.d, q.u) ∷ (q.c, q.u) ∷ []) w x
+      × Aims (swapped g t q) q.mc x y × Aims (repointed q.mc q.u t (swapped g t q)) q.nb y after
+
+  -- The list of sides, from its end, in n turns
+  abbrev pub Settles : (n : ℕ) (all : Bool) → Cdt → List (ℕ × ℕ) → W → Budget → Cdt → W → Budget → Type 0
+  Settles zero all g todo w b h after left =
+      (todo ≡ []) × (h ≡ g) × (after ≡ w) × (left ≡ b)
+  Settles (suc n) all g todo w b h after left =
+      (l : List (ℕ × ℕ)) × (t k : ℕ) × (tri : Tri) × (todo ≡ l ++ (t, k) ∷ []) × (get_elem? g.tris t ≡ some tri)
+      × ((Still tri k × Settles n all g l w b h after left)
+        ⊎ ((q : Quad) × Pair g.tris t k q × (q.u ≢ NONE) × (q.m ≡ 0)
+          × (other : Tri) × (get_elem? g.tris q.u ≡ some other) × (m : W) × sees w q.u other m
+          × (((inside (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d) Q.≤ 𝟘)
+              × Settles n all g l m b h after left)
+            ⊎ ((𝟘 Q.< inside (point g.p q.a) (point g.p q.b) (point g.p q.c) (point g.p q.d))
+              × (m' : W) × Flows g t q m m'
+              × Settles n all (flipped g t q) (l ++ pushed all t q.u) m' (spent 1 b) h after left))))
+
+  -- The split at the place that the walk found
+  abbrev pub Cuts : Cdt → (e : ℕ) → Found → W → Cdt → W → List (ℕ × ℕ) → Type 0
+  Cuts g e (T.Inside t) w h after todo =
+      let t1 = length g.tris in
+      let t2 = length g.tris + 1 in
+      (a b c na nb nc ca cb cc : ℕ) × (get_elem? g.tris t ≡ some (tri3 a b c na nb nc ca cb cc))
+      × (h ≡ split3 g t e a b c na nb nc ca cb cc)
+      × (x y : W) × Marks ((c, t1) ∷ (e, t2) ∷ (a, t2) ∷ (b, t2) ∷ []) w x
+      × Aims (cut3 g t e a b c na nb nc ca cb cc) nb x y
+      × Aims (repointed nb t t1 (cut3 g t e a b c na nb nc ca cb cc)) nc y after
+      × (todo ≡ (t, 0) ∷ (t1, 0) ∷ (t2, 0) ∷ [])
+  Cuts g e (T.OnSide t k) w h after todo =
+      let t1 = length g.tris in
+      let u1 = length g.tris + 1 in
+      (q : Quad) × Pair g.tris t k q × (q.u ≢ NONE)
+      × (h ≡ split4 g t e q)
+      × (other : Tri) × (get_elem? g.tris q.u ≡ some other) × (m : W) × sees w q.u other m
+      × (x y : W) × Marks ((q.a, t1) ∷ (q.c, q.u) ∷ (q.d, u1) ∷ (e, u1) ∷ (q.b, u1) ∷ []) m x
+      × Aims (cut4 g t e q) q.nb x y
+      × Aims (repointed q.nb t t1 (cut4 g t e q)) q.mc y after
+      × (todo ≡ (t, 2) ∷ (t1, 1) ∷ (q.u, 2) ∷ (u1, 1) ∷ [])
+
+  -- The insertion of the point e
+  abbrev pub Inserts : Cdt → (e : ℕ) → W → Budget → Cdt → W → Budget → Type 0
+  Inserts g e w b h after left =
+      (n : ℕ) × (found : Found) × (m : W) × Walks n g (point g.p e) g.last w found m
+      × (s : Cdt) × (m' : W) × (todo : List (ℕ × ℕ)) × Cuts g e found m s m' todo
+      × (turns : ℕ) × Settles turns false s todo m' b h after left
+
+  -- The insertions of a block: a charge of 1, then the insertion, for each point.
+  abbrev pub Row : Cdt → List ℕ → W → Budget → Cdt → W → Budget → Type 0
+  Row g [] w b h after left = (h ≡ g) × (after ≡ w) × (left ≡ b)
+  Row g (e ∷ es) w b h after left =
+      (s : Cdt) × (m : W) × (b' : Budget) × Inserts g e w (spent 1 b) s m b' × Row s es m b' h after left
+
+-- ---- The two watches
+abbrev pub traces : Trace → ℕ → Tri → Trace → Type 0
+traces w i tri after = after ≡ saw i tri w
+
+abbrev pub jots : Trace → ℕ → Trace → Type 0
+jots w v after = after ≡ noted v w
+
+abbrev pub blind : ⊤ → ℕ → Tri → ⊤ → Type 0
+blind _ _ _ _ = ⊤
+
+abbrev pub mute : ⊤ → ℕ → ⊤ → Type 0
+mute _ _ _ = ⊤
+
+-- ---- What a trace is after a list of reads and writes
+pub data Note : Type 0 where
+  reads : (i : ℕ) (tri : Tri) → Note
+  writes : (v : ℕ) → Note
+
+abbrev pub heard : List Note → Trace → Trace
+heard [] w = w
+heard (reads i tri ∷ es) w = heard es (saw i tri w)
+heard (writes v ∷ es) w = heard es (noted v w)
+
+-- The value at the first read of the name i
+abbrev pub first_read : (i : ℕ) → List Note → Option Tri
+first_read i [] = none
+first_read i (reads j tri ∷ es) = cond (eqb i j) (some tri) (first_read i es)
+first_read i (writes v ∷ es) = first_read i es
+
+-- The name at the first write of the place j
+abbrev pub first_write : (j : ℕ) → List Note → Option ℕ
+first_write j [] = none
+first_write j (reads i tri ∷ es) = first_write j es
+first_write j (writes v ∷ es) = cond (eqb j (slot v)) (some v) (first_write j es)
+
+-- No mark is the one of this block, and each old name has a mark.
+pub record Blank (w : Trace) : Type 0 where
+  pub room : w.base ≤ length w.seen
+  pub seen : (i mark : ℕ) → get_elem? w.seen i ≡ some mark → mark ≢ w.base
+  pub anchored : (i mark : ℕ) → get_elem? w.anchored i ≡ some mark → mark ≢ w.base
+  pub before : w.before ≡ []
+  pub vertices : w.vertices ≡ []
+
+-- `before` has each old name that was read, one time, with its value at the first read, and nothing more.
+-- `vertices` has one name for each place that was written, and nothing more.
+abbrev pub Traces : Type 0
+Traces =
+    (es : List Note) (w : Trace) → Blank w
+    → ((i : ℕ) (x : Tri) → In (i, x) (heard es w).before ↔ (i < w.base) × (first_read i es ≡ some x))
+      × ((n m i : ℕ) (x y : Tri) → get_elem? (heard es w).before n ≡ some (i, x) → get_elem? (heard es w).before m ≡ some (i, y) → n ≡ m)
+      × ((v : ℕ) → In v (heard es w).vertices ↔ (slot v < length w.anchored) × (first_write (slot v) es ≡ some v))
+      × ((n m v : ℕ) → get_elem? (heard es w).vertices n ≡ some v → get_elem? (heard es w).vertices m ≡ some v → n ≡ m)
+
+-- ---- What `build` puts in a block, from the trace w and the state h after the insertions
+-- The old triangles that have another value now
+abbrev pub Changes : List (ℕ × Tri) → List Tri → List (ℕ × Tri) → Type 0
+Changes [] tris changed = changed ≡ []
+Changes (e ∷ es) tris changed =
+    (now : Tri) × (get_elem? tris e.0 ≡ some now)
+    × (((now ≡ e.1) × Changes es tris changed)
+      ⊎ ((rest : List (ℕ × Tri)) × (changed ≡ (e.0, now) ∷ rest) × Changes es tris rest))
+
+abbrev pub Finds : List ℕ → List ℕ → List (ℕ × ℕ) → Type 0
+Finds [] at anchors = anchors ≡ []
+Finds (v ∷ vs) at anchors =
+    (t : ℕ) × (get_elem? at (slot v) ≡ some t) × (rest : List (ℕ × ℕ)) × (anchors ≡ (v, t) ∷ rest) × Finds vs at rest
+
+pub record Records (b : Block) (g : Cdt) (used : Budget) (w : Trace) (h : Cdt) (left : Budget) : Type 0 where
+  pub work : b.work ≡ left.used - used.used
+  pub start : b.start ≡ g.last
+  pub end : b.end ≡ h.last
+  pub before : b.before ≡ w.before
+  pub changed : Changes w.before h.tris b.changed
+  pub added : b.added ≡ drop (length g.tris) h.tris
+  pub anchors : Finds w.vertices h.at b.anchors
+
+-- The trace before the first read of a block: no list has an entry, and no mark is the one of this block.
+pub record Clean (g : Cdt) (w : Trace) : Type 0 where
+  pub base : w.base ≡ length g.tris
+  pub room : length g.tris ≤ length w.seen
+  pub places : length w.anchored ≡ length g.at
+  pub seen : (i mark : ℕ) → get_elem? w.seen i ≡ some mark → mark ≢ w.base
+  pub anchored : (i mark : ℕ) → get_elem? w.anchored i ≡ some mark → mark ≢ w.base
+  pub before : w.before ≡ []
+  pub vertices : w.vertices ≡ []
+
+-- ---- The theorem of the cache
+-- The block b has the notes of the insertions of `order` from the state g. If b fits the state g', then the insertions of
+-- `order` from g' have the state after the replay as their result, and their work is the work of the block.
+--
+-- `size` is not a test of `apply`: block i of a cache starts at 1 + 32 * i triangles, and `build` uses it only at chunk i.
+-- `points`: a mark says that the point is the same as the point of the cache.
+-- The second part says that the insertions have no other result.
+abbrev pub Replays : Type 0
+Replays =
+    (b : Block) (order : List ℕ) (same : List Bool) (g h : Cdt) (w after : Trace) (used left : Budget)
+    → Clean g w → Row traces jots g order w used h after left → Records b g used after h left → left.used < WORD_MAX
+    → (g' : Cdt) (used' : Budget) → used'.used ≤ WORD_MAX
+    → Fits b g' order same used'
+    → (size : length g'.tris ≡ length g.tris) → (places : length g'.at ≡ length g.at)
+    → (points : (v : ℕ) → Stable same v → point g.p v ≡ point g'.p v)
+    → Row blind mute g' order tt used' (replayed b g') tt (spent b.work used')
+      × ((h' : Cdt) (left' : Budget) → Row blind mute g' order tt used' h' tt left'
+        → (h' ≡ replayed b g') × (left' ≡ spent b.work used'))

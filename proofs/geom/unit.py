@@ -167,4 +167,8 @@ UNIT = Unit(
         "num_line": ("fn in_range", "fn segment_point_angle_to_perp"),
     },
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
+    not_proved=(
+        # False in rare cases: the rounding can give a wrong support.
+        "That `Ball::enclosing` gives the smallest ball, or a ball that holds every finite point.",
+    ),
 )

@@ -45,6 +45,16 @@ UNIT = Unit(
         ("lib", "Places"): "loop_flatten",
         ("lib", "Flat"): "loop_flatten",
     },
-    partial=(("lib", "flatten_closed_loops"),),
     complete=("loop_flatten",),
+    not_proved=(
+        "`flatten_closed_loops`: that the index which the map gives for the key of a point is the corner that"
+        " `Places::add` gave for this same point. Rattle says nothing about the state that a closure captured by"
+        " `&mut` has after `collect`. Thus the contract says: a changed point has the settled place of some corner of a"
+        " kept loop, and two points with one key at such a corner stay equal",
+        "`flatten_closed_loops`: that the residual at the end says something about the exact distance to the plane. It is"
+        " the rounded height of the settled places. `f64::max` drops a NaN height, so a loop with only NaN heights passes",
+        "`settle`: what the places are after the call (only their number is proved)",
+        "`LoopPlane::of`: that the plane is the plane of the ring. It is false if the square of the normal overflows",
+        "`flatten_closed_loops`: that a line which `left` counts is not flat within `tol`, or did not settle",
+    ),
 )

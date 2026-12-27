@@ -1,16 +1,23 @@
 -- The tickets of a counter: the ghost name of the counter has one key for each number.
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleAssertions.Shares use half, whole
+from RattleGenerated.Prelude use ThisTarget, usize_bits
 from Rattle.core.specs.Threads.Atomic use definition_under, only_latest
 from Rattle.core.specs.Threads.AtomicWord use Kind, only_updates, unsigned
 from RattleLanguage.Target use unsigned_word
 from RattleLanguage.Types use Concrete, Declarations
 from RattleLanguage.Value use width
-from RattleOwnership.Formula use Definition, Formula, ftrue
+from RattleOwnership.Formula use Definition, Formula, fatom, ftrue, ◌⋆◌
+from RattleOwnership.Atom use has_cells
 from RattleOwnership.Formula.Binders use fsome
-from RattleOwnership.Model use Model, left_of, number_of, right_of
+from RattleOwnership.Model use Model, left_of, model_at, nil, number, number_of, pair, right_of, unlisted
 from RattleSpecs.Ambient use fkey, fkeys_except
+from RattleSpecs.Thread use in_row
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
-from std.Option use none
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 pub record Turn : Type 0 where
@@ -37,11 +44,168 @@ abbrev pub numbers_below : ℕ → List ℕ
 numbers_below zero = []
 numbers_below (suc n) = n ∷ numbers_below n
 
+-- ---- The logs: each worker has a list of the turns that it took.
+
+pub record Log : Type 0 where
+  -- The ghost name of the counter.
+  pub name : ℕ
+  -- The number of the worker.
+  pub lane : ℕ
+  -- The turns that the worker took, the last one first.
+  pub turns : Model
+
+abbrev pub log_of : Model → Log
+log_of m = record {
+  name = number_of (left_of m);
+  lane = number_of (left_of (right_of m));
+  turns = right_of (right_of m);
+}
+
+-- `turn` is in the list.
+abbrev pub took : Model → ℕ → Type 0
+took (number _) _ = ⊥
+took (pair first rest) turn = (turn ≡ number_of first) ⊎ took rest turn
+
+-- A log is in two halves. The worker has one, and the counter has the other.
+abbrev pub log_cell {𝓁} : (name lane : ℕ) (turns : Model) → Formula {𝓁}
+log_cell name lane turns =
+    fatom (has_cells name (in_row {𝓁} 1 λ k. cond (eqb k lane) (some (half whole, turns)) none))
+
+abbrev pub log_cells {𝓁} : (name : ℕ) (logs : ℕ → Model) → Formula {𝓁}
+log_cells name logs = fatom (has_cells name (in_row {𝓁} 1 λ k. some (half whole, logs k)))
+
+abbrev pub log_definition {𝓁} : Definition {𝓁}
+log_definition = record {
+  owned = λ m _. log_cell (log_of m).name (log_of m).lane (log_of m).turns;
+  lent = λ _ _ _. ftrue;
+  pinned = none;
+}
+
+-- The logs that no worker has. They are empty.
+pub record Logs : Type 0 where
+  pub name : ℕ
+  -- The logs from this number are here.
+  pub given : ℕ
+
+abbrev pub logs_of : Model → Logs
+logs_of m = record { name = number_of (left_of m); given = number_of (right_of m) }
+
+abbrev pub spare_cells {𝓁} : (name given : ℕ) → Formula {𝓁}
+spare_cells name given =
+    fatom (has_cells name (in_row {𝓁} 1 λ k. cond (leb given k) (some (half whole, nil)) none))
+
+abbrev pub logs_definition {𝓁} : Definition {𝓁}
+logs_definition = record {
+  owned = λ m _. spare_cells (logs_of m).name (logs_of m).given;
+  lent = λ _ _ _. ftrue;
+  pinned = none;
+}
+
+-- ---- The counter
+
+pub record Counter : Type 0 where
+  pub name : ℕ
+  -- A turn below this number is an item. A worker takes at most one turn that is not.
+  pub items : ℕ
+  -- How many workers there can be.
+  pub lanes : ℕ
+
+abbrev pub counter_of : Model → Counter
+counter_of m = record {
+  name = number_of (left_of m);
+  items = number_of (left_of (right_of m));
+  lanes = number_of (right_of (right_of m));
+}
+
+-- What is always true of the logs, after `turns` tickets. `Fits` says that the counter does not go round.
+pub record Fair (Fits : Type 0) (items lanes turns : ℕ) (logs : ℕ → Model) : Type 0 where
+  -- Each turn is in the log of some worker.
+  pub taken : (turn : ℕ) → turn < turns → (lane : ℕ) × took (logs lane) turn
+  pub is_worker : (lane turn : ℕ) → took (logs lane) turn → lane < lanes
+  pub is_past : (lane turn : ℕ) → took (logs lane) turn → turn < turns
+  -- A worker stops after its first turn that is not an item.
+  pub one_last : Fits → (lane a b : ℕ) → took (logs lane) a → took (logs lane) b → items ≤ a → items ≤ b → a ≡ b
+
+abbrev pub Past : (word : ℕ) (counter : Counter) (count : ℕ) → Type 0
+Past word counter count =
+    (turns : ℕ) × (logs : ℕ → Model) × (count ≡ turns % 2 ^ word) 
+    × Fair (counter.items + counter.lanes ≤ 2 ^ word) counter.items counter.lanes turns logs
+
 -- The counter gave `turns` tickets, and it has the keys of all the others.
-abbrev pub gave {𝓁} : ⦃D : Declarations⦄ (name count : ℕ) → Formula {𝓁}
-gave ⦃D⦄ name count =
-    fsome ((turns : ℕ) × (count ≡ turns % 2 ^ width (unsigned_word D.target)))
-      λ z. fkeys_except name 0 (numbers_below z.0)
+abbrev pub gave {𝓁} : ⦃D : Declarations⦄ (counter : Counter) (count : ℕ) → Formula {𝓁}
+gave ⦃D⦄ counter count =
+    fsome (Past (width (unsigned_word D.target)) counter count)
+      λ z. fkeys_except counter.name 0 (numbers_below z.0) ⋆ log_cells counter.name z.1
 
 abbrev pub tickets_definition {𝓁} : ⦃D : Declarations⦄ (self : Concrete) → Definition {𝓁}
-tickets_definition self = definition_under self λ m. only_latest only_updates (gave (number_of m))
+tickets_definition self = definition_under self λ m. only_latest only_updates (gave (counter_of m))
+
+-- The counter gave `ticket` for the item `i`. The item is the turn itself, unless the counter went round.
+abbrev pub IsFor : ⦃this_target : ThisTarget⦄ → Counter → ℕ → Turn → Type 0
+IsFor counter i ticket =
+    (ticket.name ≡ counter.name)
+    × (i ≡ ticket.turn % 2 ^ usize_bits)
+    × (counter.items + counter.lanes ≤ 2 ^ usize_bits → i ≡ ticket.turn)
+
+-- ---- A counter that gives no more tickets
+
+pub record Closed : Type 0 where
+  pub name : ℕ
+  pub lanes : ℕ
+  -- How many tickets the counter gave.
+  pub count : ℕ
+  -- The logs of all workers.
+  pub logs : Model
+
+abbrev pub closed_of : Model → Closed
+closed_of m = record {
+  name = number_of (left_of m);
+  lanes = number_of (left_of (right_of m));
+  count = number_of (left_of (right_of (right_of m)));
+  logs = right_of (right_of (right_of m));
+}
+
+abbrev pub log_at : (logs : Model) (lane : ℕ) → Model
+log_at logs lane = model_at (unlisted logs) lane
+
+abbrev pub closed_definition {𝓁} : Definition {𝓁}
+closed_definition = record {
+  owned = λ m _.
+      let it = closed_of m in
+      fsome ((logs : ℕ → Model)
+          × ((lane : ℕ) → lane < it.lanes → log_at it.logs lane ≡ logs lane))
+        λ z. log_cells it.name z.0;
+  lent = λ _ _ _. ftrue;
+  pinned = none;
+}
+
+-- A worker that did no turn has this log.
+abbrev pub Ready : Counter → Option Log → Type 0
+Ready counter log =
+    (it : Log)
+    × (log ≡ some it)
+    × (it.name ≡ counter.name)
+    × it.lane < counter.lanes
+    × (it.turns ≡ number 0)
+
+-- The name and the number of the worker of a log, if there is a log.
+pub record LogKey : Type 0 where
+  pub name : ℕ
+  pub lane : ℕ
+  pub there : Bool
+
+abbrev pub log_key : Option Log → LogKey
+log_key none = record { name = 0; lane = 0; there = false }
+log_key (some it) = record { name = it.name; lane = it.lane; there = true }
+
+-- A worker with this log can start, if `may` says which calls of the function are correct.
+abbrev pub CanStart {ℓ} : ⦃this_target : ThisTarget⦄ (may : ℕ × Turn → Type ℓ) (counter : Counter) (items : ℕ) (log : Option Log) → Type ℓ
+CanStart may counter items log =
+    ((i : ℕ) (ticket : Turn) → i < items → IsFor counter i ticket → may (i, ticket))
+    × (counter.items ≡ items)
+    × Ready counter log
+
+-- The worker `lane` of the counter `name`: its function, its number of items, and its log.
+abbrev pub IsLane : {F : Type 0} (f : F) (n name lane : ℕ) (its : F) (items : ℕ) (log : Option Log) → Type 0
+IsLane f n name lane its items log =
+    (its ≡ f) × (items ≡ n) × (log_key log ≡ record { name = name; lane = lane; there = true })

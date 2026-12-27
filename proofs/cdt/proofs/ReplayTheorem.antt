@@ -1,0 +1,239 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ReplayTheorem ⦃this_target : ThisTarget⦄ where
+
+-- The replay of a block that fits gives the state that the insertions give.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.Repoints use low?, same?
+from Rattle.cdt.crate.proofs.ReplayLockstep use Both, Given, row_run
+from Rattle.cdt.crate.proofs.ReplayOne use row_one
+from Rattle.cdt.crate.proofs.ReplayTwins use Touched, every_in
+from Rattle.cdt.specs.Mesh use point, slot
+from Rattle.cdt.specs.Replay use Every, Fits, Kept, Stable, replayed, rewritten
+from Rattle.cdt.specs.ReplayRuns use
+    Changes, Clean, Finds, In, Records, Replays, Row, blind, charges, jots, mute, traces
+from Rattle.cdt.specs.Steps use written
+from Rattle.cdt.types use Cdt, Tri, replay-Block as Block, replay-Trace as Trace
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set_other, at_set_same, has_some, same_elements
+from Rattle.predicates.specs.Points use Point2
+from native.List use drop, get_elem?, get_elem?-eq-none, length, length-set, set
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+at_drop_more : {B : Type 0} (l : List B) (n j : ℕ) → get_elem? (drop n l) j ≡ get_elem? l (n + j)
+at_drop_more l zero j = ap (get_elem? l) (let e : j ≡ 0 + j = omega in e)
+at_drop_more [] (suc n) j = refl
+at_drop_more (x ∷ l) (suc n) j = at_drop_more l n j ∙ ap (get_elem? (x ∷ l)) (let e : suc (n + j) ≡ suc n + j = omega in e)
+
+-- ---- The triangles that a block writes
+rewritten_size : (ws : List (ℕ × Tri)) (l : List Tri) → length (rewritten ws l) ≡ length l
+rewritten_size [] l = refl
+rewritten_size (x ∷ ws) l = rewritten_size ws (set l x.0 x.1) ∙ length-set l x.0 x.1
+
+-- Each noted name has its first value or its end value.
+abbrev Open : List (ℕ × Tri) → (l tris : List Tri) → Type 0
+Open es l tris = (j : ℕ) (x : Tri) → In (j, x) es → (get_elem? l j ≡ some x) ⊎ (get_elem? l j ≡ get_elem? tris j)
+
+rest_of : (e : ℕ × Tri) (es : List (ℕ × Tri)) (l tris : List Tri) → Open (e ∷ es) l tris → Open es l tris
+rest_of e es l tris still j x (n, is) = still j x (suc n, is)
+
+changes_in : (es : List (ℕ × Tri)) (tris : List Tri) (ws : List (ℕ × Tri)) (l : List Tri) → Changes es tris ws → Open es l tris
+    → (i : ℕ) → ((x : Tri) × In (i, x) es) ⊎ (get_elem? l i ≡ get_elem? tris i)
+    → get_elem? (rewritten ws l) i ≡ get_elem? tris i
+changes_in [] tris ws l is still i (inl (x, (n, at))) = absurd (grind only (at))
+changes_in [] tris ws l is still i (inr done) = subst (λ ws. get_elem? (rewritten ws l) i ≡ get_elem? tris i) (sym is) done
+changes_in (e ∷ es) tris ws l (now, at, inl (same, rest)) still i which =
+    let here : get_elem? l e.0 ≡ get_elem? tris e.0 = elim (still e.0 e.1 (0, refl)) [
+        | inl old ↦ old ∙ ap some (sym same) ∙ sym at
+        | inr is ↦ is
+      ] in
+    changes_in es tris ws l rest (rest_of e es l tris still) i (elim which [
+      | inr done ↦ inr done
+      | inl (x, (zero, is)) ↦
+        let i_is : e.0 ≡ i = ap (λ (o : Option (ℕ × Tri)). elim o [ some e ↦ e.0 | none ↦ 0 ]) is in
+        inr (subst (λ i. get_elem? l i ≡ get_elem? tris i) i_is here)
+      | inl (x, (suc n, is)) ↦ inl (x, (n, is))
+    ])
+changes_in (e ∷ es) tris ws l (now, at, inr (ws', ws_is, rest)) still i which =
+    let l' = set l e.0 now in
+    let bound : e.0 < length l = elim (still e.0 e.1 (0, refl)) [
+        | inl old ↦ at_bound l e.0 old
+        | inr is ↦ at_bound l e.0 (is ∙ at)
+      ] in
+    let here : get_elem? l' e.0 ≡ get_elem? tris e.0 = at_set_same l e.0 now bound ∙ sym at in
+    let still' : Open es l' tris = λ j x has. elim (same? j e.0) [
+        | inl is ↦ inr (subst (λ j. get_elem? l' j ≡ get_elem? tris j) (sym is) here)
+        | inr other ↦ elim (rest_of e es l tris still j x has) [
+          | inl old ↦ inl (at_set_other l e.0 j now other ∙ old)
+          | inr is ↦ inr (at_set_other l e.0 j now other ∙ is)
+        ]
+      ] in
+    let which' : ((x : Tri) × In (i, x) es) ⊎ (get_elem? l' i ≡ get_elem? tris i) = elim (same? i e.0) [
+        | inl is ↦ inr (subst (λ j. get_elem? l' j ≡ get_elem? tris j) (sym is) here)
+        | inr other ↦ elim which [
+          | inr done ↦ inr (at_set_other l e.0 i now other ∙ done)
+          | inl (x, (zero, is)) ↦
+            absurd (other (sym (ap (λ (o : Option (ℕ × Tri)). elim o [ some e ↦ e.0 | none ↦ 0 ]) is)))
+          | inl (x, (suc n, is)) ↦ inl (x, (n, is))
+        ]
+      ] in
+    subst (λ ws. get_elem? (rewritten ws l) i ≡ get_elem? tris i) (sym ws_is) (changes_in es tris ws' l' rest still' i which')
+
+changes_out : (es : List (ℕ × Tri)) (tris : List Tri) (ws : List (ℕ × Tri)) (l : List Tri) → Changes es tris ws
+    → (i : ℕ) → ((x : Tri) → In (i, x) es → ⊥) → get_elem? (rewritten ws l) i ≡ get_elem? l i
+changes_out [] tris ws l is i never = subst (λ ws. get_elem? (rewritten ws l) i ≡ get_elem? l i) (sym is) refl
+changes_out (e ∷ es) tris ws l (now, at, inl (same, rest)) i never = changes_out es tris ws l rest i (λ x (n, is). never x (suc n, is))
+changes_out (e ∷ es) tris ws l (now, at, inr (ws', ws_is, rest)) i never =
+    let other : i ≢ e.0 = λ is. never e.1 (0, ap (λ j. some (j, e.1)) (sym is)) in
+    subst (λ ws. get_elem? (rewritten ws l) i ≡ get_elem? l i) (sym ws_is)
+      (changes_out es tris ws' (set l e.0 now) rest i (λ x (n, is). never x (suc n, is)) ∙ at_set_other l e.0 i now other)
+
+-- ---- The anchors that a block writes
+written_size : (ws : List (ℕ × ℕ)) (l : List ℕ) → length (written ws l) ≡ length l
+written_size [] l = refl
+written_size (x ∷ ws) l = written_size ws (set l (slot x.0) x.1) ∙ length-set l (slot x.0) x.1
+
+finds_in : (vs at : List ℕ) (ws : List (ℕ × ℕ)) (l : List ℕ) → Finds vs at ws → length l ≡ length at
+    → (j : ℕ) → ((v : ℕ) × In v vs × (slot v ≡ j)) ⊎ (get_elem? l j ≡ get_elem? at j)
+    → get_elem? (written ws l) j ≡ get_elem? at j
+finds_in [] at ws l is size j (inl (v, (n, has), _)) = absurd (grind only (has))
+finds_in [] at ws l is size j (inr done) = subst (λ ws. get_elem? (written ws l) j ≡ get_elem? at j) (sym is) done
+finds_in (v ∷ vs) at ws l (t, there, ws', ws_is, rest) size j which =
+    let l' = set l (slot v) t in
+    let here : get_elem? l' (slot v) ≡ get_elem? at (slot v) =
+      at_set_same l (slot v) t (omega only (at_bound at (slot v) there, size)) ∙ sym there in
+    let which' : ((v : ℕ) × In v vs × (slot v ≡ j)) ⊎ (get_elem? l' j ≡ get_elem? at j) = elim (same? j (slot v)) [
+        | inl is ↦ inr (subst (λ j. get_elem? l' j ≡ get_elem? at j) (sym is) here)
+        | inr other ↦ elim which [
+          | inr done ↦ inr (at_set_other l (slot v) j t other ∙ done)
+          | inl (x, (zero, is), eq) ↦
+            absurd (other (sym eq ∙ ap slot (sym (ap (λ (o : Option ℕ). elim o [ some e ↦ e | none ↦ 0 ]) is))))
+          | inl (x, (suc n, is), eq) ↦ inl (x, (n, is), eq)
+        ]
+      ] in
+    subst (λ ws. get_elem? (written ws l) j ≡ get_elem? at j) (sym ws_is)
+      (finds_in vs at ws' l' rest (length-set l (slot v) t ∙ size) j which')
+
+finds_out : (vs at : List ℕ) (ws : List (ℕ × ℕ)) (l : List ℕ) → Finds vs at ws
+    → (j : ℕ) → ((v : ℕ) → In v vs → slot v ≢ j) → get_elem? (written ws l) j ≡ get_elem? l j
+finds_out [] at ws l is j never = subst (λ ws. get_elem? (written ws l) j ≡ get_elem? l j) (sym is) refl
+finds_out (v ∷ vs) at ws l (t, there, ws', ws_is, rest) j never =
+    subst (λ ws. get_elem? (written ws l) j ≡ get_elem? l j) (sym ws_is)
+      (finds_out vs at ws' (set l (slot v) t) rest j (λ x (n, is). never x (suc n, is))
+        ∙ at_set_other l (slot v) j t (λ is. never v (0, refl) (sym is)))
+
+-- ---- The work
+charges_are : (k : ℕ) (b : Budget) → b.used ≤ WORD_MAX → charges k b ≡ spent k b
+charges_are zero b low = λ i. record { limit = b.limit; used = (let e : b.used ≡ min (b.used + 0) WORD_MAX = omega only (low) in e) i }
+charges_are (suc k) b low =
+    charges_are k (spent 1 b) (omega)
+    ∙ λ i. record { limit = b.limit;
+        used = (let e : min (min (b.used + 1) WORD_MAX + k) WORD_MAX ≡ min (b.used + suc k) WORD_MAX = omega in e) i }
+
+low_start : (k : ℕ) (b : Budget) → (charges k b).used < WORD_MAX → b.used < WORD_MAX
+low_start zero b low = low
+low_start (suc k) b low = omega only (low_start k (spent 1 b) low)
+
+mark? : (marks : List ℕ) (i base : ℕ) → i < length marks
+    → (get_elem? marks i ≡ some base) ⊎ (get_elem? marks i ≡ some base → ⊥)
+mark? marks i base low =
+    let (mark, is) = has_some marks i low in
+    elim (same? mark base) [ inl same ↦ inl (is ∙ ap some same) | inr other ↦ inr λ has. other (grind only (has, is)) ]
+
+pub replays : Replays
+replays b order same g h w after used left clean row records calm g' used' small fits size places points =
+    let base = length g.tris in
+    let fresh_ : (i : ℕ) → get_elem? w.seen i ≡ some base → ⊥ = λ i has. clean.seen i base has (sym clean.base) in
+    let fresh_at : (i : ℕ) → get_elem? w.anchored i ≡ some base → ⊥ = λ i has. clean.anchored i base has (sym clean.base) in
+    let none_before : (i : ℕ) (x : Tri) → In (i, x) w.before → ⊥ = λ i x (n, is).
+      absurd (grind only (ap (λ l. get_elem? l n) clean.before, is)) in
+    let none_vertices : (v : ℕ) → In v w.vertices → ⊥ = λ v (n, is).
+      absurd (grind only (ap (λ l. get_elem? l n) clean.vertices, is)) in
+    let past : (i : ℕ) → base ≤ i → (get_elem? g.tris i ≡ none) × (get_elem? g'.tris i ≡ none) = λ i high.
+      (get_elem?-eq-none g.tris high, get_elem?-eq-none g'.tris (omega only (high, size))) in
+    let start : Both base g.p g'.p g'.n g.tris g'.tris g.at g'.at w g g' = record {
+        twins = record {
+          mark = clean.base; room = clean.room; more = omega; size = sym size;
+          same = λ i yet. elim yet [ inl high ↦ (past i high).0 ∙ sym (past i high).1 | inr has ↦ absurd (fresh_ i has) ];
+          fine = λ i x yet eq. elim yet [ inl high ↦ absurd (grind only ((past i high).0, eq)) | inr has ↦ absurd (fresh_ i has) ];
+          kept = λ i _. (refl, refl);
+          noted = λ i x has. absurd (none_before i x has);
+          every = λ i _ has. absurd (fresh_ i has);
+        };
+        ends = record {
+          mark = clean.base; room = clean.places; size = sym places; span = refl;
+          same = λ j has. absurd (fresh_at j has);
+          kept = λ j _. (refl, refl);
+          noted = λ v has. absurd (none_vertices v has);
+          every = λ j has. absurd (fresh_at j has);
+        };
+        last = sym records.start ∙ sym fits.start;
+        points = refl; points' = refl; count = refl;
+      } in
+    let given : Given base g.p g'.p g'.n g.tris g'.tris g.at g'.at after = λ i x has.
+      let (at, corners) = every_in (Kept g'.tris same) b.before fits.before (i, x) (subst (In (i, x)) (sym records.before) has) in
+      (at, stable_good x.v corners) in
+    let (h', k, both, paid, run) = row_run base g.p g'.p g'.n g.tris g'.tris g.at g'.at g g' order w used used' h after left
+      start (stable_good order fits.points) row given in
+    let twins = both.twins in
+    let ends = both.ends in
+    let long : length (rewritten b.changed g'.tris) ≡ base = rewritten_size b.changed g'.tris ∙ size in
+    let tris_is : (i : ℕ) → get_elem? h'.tris i ≡ get_elem? (rewritten b.changed g'.tris ++ b.added) i = λ i. elim (low? i base) [
+        | inr high ↦
+          let there = at_back (rewritten b.changed g'.tris) b.added i (i - base) (omega only (long, high)) in
+          let added = ap (λ l. get_elem? l (i - base)) records.added ∙ at_drop_more h.tris base (i - base)
+            ∙ ap (get_elem? h.tris) (let e : base + (i - base) ≡ i = omega only (high) in e) in
+          sym (twins.same i (inl high)) ∙ sym added ∙ sym there
+        | inl low ↦
+          let there = at_front (rewritten b.changed g'.tris) b.added i (omega only (long, low)) in
+          let still : (j : ℕ) (x : Tri) → In (j, x) after.before
+                → (get_elem? g'.tris j ≡ some x) ⊎ (get_elem? g'.tris j ≡ get_elem? h.tris j) = λ j x has. inl (given j x has).0 in
+          elim (mark? after.seen i base (omega only (low, twins.room))) [
+          | inl has ↦
+            let (x, is) = twins.every i low has in
+            sym (twins.same i (inr has))
+              ∙ sym (changes_in after.before h.tris b.changed g'.tris records.changed still i (inl (x, is))) ∙ sym there
+          | inr never ↦
+            let quiet : Touched base after.seen i → ⊥ = λ yet. elim yet [ inl high ↦ omega only (high, low) | inr has ↦ never has ] in
+            (twins.kept i quiet).1
+              ∙ sym (changes_out after.before h.tris b.changed g'.tris records.changed i (λ x is. let (_, has, _) = twins.noted i x is in never has)) ∙ sym there
+        ]
+      ] in
+    let at_is : (j : ℕ) → get_elem? h'.at j ≡ get_elem? (written b.anchors g'.at) j = λ j. elim (low? j (length after.anchored)) [
+        | inr high ↦
+          get_elem?-eq-none h'.at (omega only (high, ends.room, ends.size))
+          ∙ sym (get_elem?-eq-none (written b.anchors g'.at)
+            (omega only (high, ends.room, ends.size, written_size b.anchors g'.at, places, ends.span)))
+        | inl low ↦ elim (mark? after.anchored j base low) [
+          | inl has ↦
+            sym (ends.same j has) ∙ sym (finds_in after.vertices h.at b.anchors g'.at records.anchors (omega only (places, ends.span)) j (inl (ends.every j has)))
+          | inr never ↦
+            (ends.kept j never).1 ∙ sym (finds_out after.vertices h.at b.anchors g'.at records.anchors j
+              (λ v is eq. never (subst (λ j. get_elem? after.anchored j ≡ some base) eq (ends.noted v is))))
+        ]
+      ] in
+    let state : h' ≡ replayed b g' = λ i. record {
+        p = both.points' i;
+        n = both.count i;
+        tris = same_elements h'.tris (rewritten b.changed g'.tris ++ b.added) tris_is i;
+        at = same_elements h'.at (written b.anchors g'.at) at_is i;
+        last = (sym both.last ∙ sym records.end) i;
+      } in
+    let begun : used.used < WORD_MAX = low_start k used (subst (λ (b : Budget). b.used < WORD_MAX) paid calm) in
+    let k_is : k ≡ b.work =
+      let sum : left.used ≡ min (used.used + k) WORD_MAX = ap (λ (b : Budget). b.used) (paid ∙ charges_are k used (omega only (begun))) in
+      omega only (sum, calm, records.work) in
+    let end : Row blind mute g' order tt used' (replayed b g') tt (spent b.work used') =
+      subst (λ left'. Row blind mute g' order tt used' (replayed b g') tt left')
+        (charges_are k used' small ∙ ap (λ k. spent k used') k_is)
+        (subst (λ h. Row blind mute g' order tt used' h tt (charges k used')) state run) in
+    (end, λ h' left' run'. row_one g' order tt tt used' h' (replayed b g') left' (spent b.work used') run' end)
+  where
+  stable_good : (l : List ℕ) → Every (Stable same) l → Every (λ v. point g.p v ≡ point g'.p v) l
+  stable_good [] _ = tt
+  stable_good (v ∷ l) (one, rest) = (points v one, stable_good l rest)

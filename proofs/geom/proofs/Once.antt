@@ -1,0 +1,387 @@
+-- `RunsInside` has one answer for each path. So `runs` tells when `path_runs_inside` gives `true`, and when it gives `false`.
+from Prim.Native.Nat use suc, zero as nothing, ℕ, ◌%◌, ◌/◌ as ◌part◌, ◌<◌
+from Rattle.core.specs.Lemmas.Lists use moves_to
+from Rattle.core.specs.Numbers.Elementary use Nearest64, Outcome, a_nan, exactly, near
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌, ◌-◌, ◌*◌, ◌/◌, lit
+from Rattle.core.specs.Numbers.F64.Methods use rank
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use Greater, IsSorted
+from Rattle.core.specs.Traits.Iterator.Drained use kept
+from Rattle.geom.specs use
+    Adds, Along, Crosses, Edge, Finishes, Free, IsClear, IsClosed, IsCuts, IsDeep, IsLeast, IsShallow, Reads, RunCrosses, RunsInside,
+    Stretch, Traces, crossed_at, first_outside, halved, inside, least_clearance, middle, on_piece, order_of, plain, region_edges, spread
+from Rattle.geom.specs.Polygon use two
+from Rattle.geom.specs.Polyline use infinity
+from Rattle.vectors.specs use dot2, gap2, length_squared2, one, zero
+from Rattle.vectors.types use Point2, Vec2
+from RattleFloats.Ieee use Float, binary64, eq, fin, fits, hid, inf, is_nan, is_sign_negative, le, lt, nan, neg, of_bits, of_fields, to_bits, top, with_sign
+from RattleFloats.Proofs.Rounds use Float-discrete, Rounds-unique
+from RattleGenerated.Prelude use None, Option, Some
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits, to_bits-lt
+from RattleSep.Proofs.Ieee.Class use is_sign_negative-with_sign
+from RattleSep.Proofs.Ieee.Fits use div-fits
+from RattleTriples.Tests use T
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌, ◌||◌
+from std.HLevel use hedberg
+from std.List use List, List-discrete, Perm, Permᴰ, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ∥∥₁_elim, ◌⊎◌, ◌≢◌
+use std.List.Permᴰ
+use std.List.Perm
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev Regions : Type 0
+Regions = List (List (List (Point2 Float)))
+
+-- ---- Floats that are the same, or that are both a NaN
+
+abbrev Alike : Float → Float → Type 0
+Alike a b = (a ≡ b) ⊎ ((is_nan a ≡ true) × (is_nan b ≡ true))
+
+one_nearest : (o : Outcome) (r s : Float) → Nearest64 o r → Nearest64 o s → Alike r s
+one_nearest a_nan r s p q = inr (p, q)
+one_nearest (exactly it) r s p q = inl (p ∙ sym q)
+one_nearest (near v) r s p q = inl (Rounds-unique binary64 v r s p q)
+
+le_nan : (a b : Float) → (is_nan a ≡ true) ⊎ (is_nan b ≡ true) → le a b ≡ false
+le_nan (nan _ _ _) b _ = refl
+le_nan (inf _) (nan _ _ _) _ = refl
+le_nan (fin _ _ _) (nan _ _ _) _ = refl
+le_nan (inf _) (inf _) h = absurd (grind only h)
+le_nan (inf _) (fin _ _ _) h = absurd (grind only h)
+le_nan (fin _ _ _) (inf _) h = absurd (grind only h)
+le_nan (fin _ _ _) (fin _ _ _) h = absurd (grind only h)
+
+lt_nan : (a b : Float) → (is_nan a ≡ true) ⊎ (is_nan b ≡ true) → lt a b ≡ false
+lt_nan (nan _ _ _) b _ = refl
+lt_nan (inf _) (nan _ _ _) _ = refl
+lt_nan (fin _ _ _) (nan _ _ _) _ = refl
+lt_nan (inf _) (inf _) h = absurd (grind only h)
+lt_nan (inf _) (fin _ _ _) h = absurd (grind only h)
+lt_nan (fin _ _ _) (inf _) h = absurd (grind only h)
+lt_nan (fin _ _ _) (fin _ _ _) h = absurd (grind only h)
+
+le_alike : (a b c d : Float) → Alike a b → Alike c d → le a c ≡ le b d
+le_alike a b c d (inl h) (inl k) = ap₂ le h k
+le_alike a b c d (inr h) _ = le_nan a c (inl h.0) ∙ sym (le_nan b d (inl h.1))
+le_alike a b c d (inl _) (inr k) = le_nan a c (inr k.0) ∙ sym (le_nan b d (inr k.1))
+
+lt_alike : (a b c d : Float) → Alike a b → Alike c d → lt a c ≡ lt b d
+lt_alike a b c d (inl h) (inl k) = ap₂ lt h k
+lt_alike a b c d (inr h) _ = lt_nan a c (inl h.0) ∙ sym (lt_nan b d (inl h.1))
+lt_alike a b c d (inl _) (inr k) = lt_nan a c (inr k.0) ∙ sym (lt_nan b d (inr k.1))
+
+nan_alike : (a b : Float) → Alike a b → is_nan a ≡ is_nan b
+nan_alike a b (inl h) = ap is_nan h
+nan_alike a b (inr h) = h.0 ∙ sym h.1
+
+number : (x : Float) → (is_nan x ≡ true) ⊎ (is_nan x ≡ false)
+number (nan _ _ _) = inl refl
+number (inf _) = inr refl
+number (fin _ _ _) = inr refl
+
+plus_nan : (a b : Float) → (is_nan a ≡ true) ⊎ (is_nan b ≡ true) → is_nan (a + b) ≡ true
+plus_nan (nan _ _ _) b _ = refl
+plus_nan (inf _) (nan _ _ _) _ = refl
+plus_nan (fin _ _ _) (nan _ _ _) _ = refl
+plus_nan (inf _) (inf _) h = absurd (grind only h)
+plus_nan (inf _) (fin _ _ _) h = absurd (grind only h)
+plus_nan (fin _ _ _) (inf _) h = absurd (grind only h)
+plus_nan (fin _ _ _) (fin _ _ _) h = absurd (grind only h)
+
+neg_nan : (a : Float) → is_nan (neg a) ≡ is_nan a
+neg_nan (nan _ _ _) = refl
+neg_nan (inf _) = refl
+neg_nan (fin _ _ _) = refl
+
+over_nan : (a b : Float) → is_nan a ≡ true → is_nan (a / b) ≡ true
+over_nan (nan _ _ _) b _ = refl
+over_nan (inf _) b h = absurd (grind only h)
+over_nan (fin _ _ _) b h = absurd (grind only h)
+
+plus_alike : (a b c d : Float) → Alike a b → Alike c d → Alike (a + c) (b + d)
+plus_alike a b c d (inl h) (inl k) = inl (ap₂ ◌+◌ h k)
+plus_alike a b c d (inr h) _ = inr (plus_nan a c (inl h.0), plus_nan b d (inl h.1))
+plus_alike a b c d (inl _) (inr k) = inr (plus_nan a c (inr k.0), plus_nan b d (inr k.1))
+
+less_alike : (a b c d : Float) → Alike a b → Alike c d → Alike (a - c) (b - d)
+less_alike a b c d h (inl k) = plus_alike a b (neg c) (neg d) h (inl (ap neg k))
+less_alike a b c d h (inr k) = plus_alike a b (neg c) (neg d) h (inr (neg_nan c ∙ k.0, neg_nan d ∙ k.1))
+
+over_alike : (a b c : Float) → Alike a b → Alike (a / c) (b / c)
+over_alike a b c (inl h) = inl (ap (λ x. x / c) h)
+over_alike a b c (inr h) = inr (over_nan a c h.0, over_nan b c h.1)
+
+choice : (p q : Bool) (a b c d : Float) → p ≡ q → Alike a b → Alike c d → Alike (cond p a c) (cond q b d)
+choice p true a b c d is h k = subst (λ p. Alike (cond p a c) b) (sym is) h
+choice p false a b c d is h k = subst (λ p. Alike (cond p a c) d) (sym is) k
+
+least_alike : (a b c d : Float) → Alike a b → Alike c d → Alike (least a c) (least b d)
+least_alike a b c d h k = choice _ _ a b c d (ap₂ (λ p q. p || q) (lt_alike a b c d h k) (nan_alike c d k)) h k
+
+greatest_alike : (a b c d : Float) → Alike a b → Alike c d → Alike (greatest a c) (greatest b d)
+greatest_alike a b c d h k = choice _ _ a b c d (ap₂ (λ p q. p || q) (lt_alike c d a b k h) (nan_alike c d k)) h k
+
+-- ---- The distances
+
+one_least : (q : Point2 Float) (edges : List Edge) (start start' far far' : Float) → Alike start start'
+    → IsLeast q start edges far → IsLeast q start' edges far' → Alike far far'
+one_least q [] start start' far far' same p r = subst₂ Alike (sym p) (sym r) same
+one_least q (e ∷ edges) start start' far far' same (h, h_is, p) (k, k_is, r) =
+    one_least q edges (least start h) (least start' k) far far' (least_alike start start' h k same (one_nearest _ h k h_is k_is)) p r
+
+one_clear : (regions : Regions) (q : Point2 Float) (far far' : Float) → IsClear regions q far → IsClear regions q far' → Alike far far'
+one_clear regions q far far' p r = one_least q (region_edges regions) infinity infinity far far' (inl refl) p r
+
+one_length : (run : List Edge) (sum sum' total total' : Float) → Alike sum sum'
+    → Adds sum run total → Adds sum' run total' → Alike total total'
+one_length [] sum sum' total total' same p r = subst₂ Alike (sym p) (sym r) same
+one_length (e ∷ run) sum sum' total total' same (h, h_is, p) (k, k_is, r) =
+    one_length run (sum + h) (sum' + k) total total' (plus_alike sum sum' h k same (one_nearest _ h k h_is k_is)) p r
+
+clash : {A : Type 0} (b : Bool) → b ≡ true → b ≡ false → A
+clash b h k = absurd (true≢false (sym h ∙ k))
+
+-- ---- One run
+
+mod _ (regions : Regions) where
+  abbrev Tested : Float → Point2 Float → Bool → Type 0
+  Tested bound m result = Free (λ m r. r ≡ inside regions m) (IsClear regions) bound m result
+
+  one_free : (bound bound' : Float) (m : Point2 Float) (r r' : Bool) → Alike bound bound' → Tested bound m r → Tested bound' m r' → r ≡ r'
+  one_free bound bound' m r r' same (inl (_, p)) (inl (_, q)) = p ∙ sym q
+  one_free bound bound' m r r' same (inl (h, _)) (inr (k, _, _, _)) = clash (inside regions m) (sym k) (sym h)
+  one_free bound bound' m r r' same (inr (k, _, _, _)) (inl (h, _)) = clash (inside regions m) (sym k) (sym h)
+  one_free bound bound' m r r' same (inr (_, far, far_is, p)) (inr (_, far', far_is', q)) =
+      p ∙ lt_alike bound bound' far far' same (one_clear regions m far far' far_is far_is') ∙ sym q
+
+  number_first : (a b : Float) → le a b ≡ true → (is_nan a ≡ true) ⊎ (is_nan b ≡ true) → ⊥
+  number_first a b h k = clash (le a b) h (le_nan a b k)
+
+  one_crossing : (bound bound' : Float) → Alike bound bound' → (run : List Edge) (left left' : Float) (r r' : Bool) → Alike left left'
+      → Crosses (λ m r. r ≡ inside regions m) (IsClear regions) bound left run r
+      → Crosses (λ m r. r ≡ inside regions m) (IsClear regions) bound' left' run r' → r ≡ r'
+  one_crossing bound bound' same [] left left' r r' alike p q = p.lower ∙ sym q.lower
+  one_crossing bound bound' same (e ∷ run) left left' r r' alike (s, s_is, p) (t, t_is, q) =
+      let steps = one_nearest _ s t s_is t_is in
+      let test : le left s ≡ le left' t = le_alike left left' s t alike steps in
+      cases alike steps test (λ h k p q. one_crossing bound bound' same run (left - s) (left' - t) r r' (less_alike left left' s t h k) p q) p q
+    where
+      Held : Point2 Float → Bool → Type 0
+      Held m r = r ≡ inside regions m
+      Way : Float → Float → Float → Bool → Type 0
+      Way bound left s r =
+          ((le left s ≡ true) × Tested bound (middle e left s) r) ⊎ ((le left s ≡ false) × Crosses Held (IsClear regions) bound (left - s) run r)
+      cases : Alike left left' → Alike s t → le left s ≡ le left' t
+          → (Alike left left' → Alike s t → Crosses Held (IsClear regions) bound (left - s) run r
+            → Crosses Held (IsClear regions) bound' (left' - t) run r' → r ≡ r')
+          → Way bound left s r → Way bound' left' t r' → r ≡ r'
+      cases (inl h) (inl k) _ _ (inl (_, p)) (inl (_, q)) =
+          one_free bound bound' _ r r' same (subst₂ (λ l s. Tested bound (middle e l s) r) h k p) q
+      cases (inr h) _ _ _ (inl (on, _)) (inl _) = absurd (number_first left s on (inl h.0))
+      cases (inl _) (inr k) _ _ (inl (on, _)) (inl _) = absurd (number_first left s on (inr k.0))
+      cases _ _ test _ (inl (on, _)) (inr (off, _)) = clash (le left s) on (test ∙ off)
+      cases _ _ test _ (inr (off, _)) (inl (on, _)) = clash (le left s) (test ∙ on) off
+      cases h k _ rest (inr (_, p)) (inr (_, q)) = rest h k p q
+
+  one_run : (run : List Edge) (r r' : Bool) → RunCrosses regions run r → RunCrosses regions run r' → r ≡ r'
+  one_run run r r' (l, l_is, p) (m, m_is, q) =
+      let same = one_length run _ _ l m (inl refl) l_is m_is in
+      one_crossing (least_clearance l) (least_clearance m)
+        (greatest_alike (l / lit 4616189618054758400) (m / lit 4616189618054758400) (lit 4472406533629990549) (lit 4472406533629990549)
+          (over_alike l m (lit 4616189618054758400) same) (inl refl))
+        run (halved l) (halved m) r r' (over_alike l m two same) p q
+
+  one_reading : (closed : Bool) (pieces : List Stretch) (run : List Edge) (crossed r r' : Bool)
+      → Reads regions closed pieces run crossed r → Reads regions closed pieces run crossed r' → r ≡ r'
+  one_reading closed [] run crossed r r' (inl (_, p)) (inl (_, q)) = one_run run r r' p q
+  one_reading closed [] run crossed r r' (inl (h, _)) (inr (k, _)) = clash closed h k
+  one_reading closed [] run crossed r r' (inr (k, _)) (inl (h, _)) = clash closed h k
+  one_reading closed [] run crossed r r' (inr (_, p)) (inr (_, q)) = p ∙ sym q
+  one_reading closed ((a, b, true) ∷ pieces) run crossed r r' p q = one_reading closed pieces (run ++ (a, b) ∷ []) crossed r r' p q
+  one_reading closed ((a, b, false) ∷ pieces) run crossed r r' (inl (_, _, p)) (inl (_, _, q)) = p ∙ sym q
+  one_reading closed ((a, b, false) ∷ pieces) run crossed r r' (inl (h, _, _)) (inr (inl k, _)) = clash crossed h k
+  one_reading closed ((a, b, false) ∷ pieces) run crossed r r' (inl (_, h, _)) (inr (inr k, _)) = absurd (true≢false (one_run run true false h k))
+  one_reading closed ((a, b, false) ∷ pieces) run crossed r r' (inr (inl k, _)) (inl (h, _, _)) = clash crossed h k
+  one_reading closed ((a, b, false) ∷ pieces) run crossed r r' (inr (inr k, _)) (inl (_, h, _)) = absurd (true≢false (one_run run true false h k))
+  one_reading closed ((a, b, false) ∷ pieces) run crossed r r' (inr (_, p)) (inr (_, q)) = one_reading closed pieces [] true r r' p q
+
+-- ---- The cuts
+
+-- A float of the format that is not a NaN.
+abbrev Good : Float → Type 0
+Good x = T (fits binary64 x) × (is_nan x ≡ false)
+
+sign_of_fields : (s : Bool) (x y : ℕ) → is_sign_negative (of_fields binary64 s x y) ≡ s
+sign_of_fields s x y = subst (λ v. is_sign_negative v ≡ s) (same s s x y) (is_sign_negative-with_sign s (of_fields binary64 s x y))
+  where
+    same : (t s : Bool) (x y : ℕ) → with_sign t (of_fields binary64 s x y) ≡ of_fields binary64 t x y
+    same _ _ _ _ = grind_qf only
+
+sign_is : (x : Float) → T (fits binary64 x) → is_sign_negative x ≡ leb (top binary64) (to_bits binary64 x)
+sign_is x h = ap is_sign_negative (sym (of_bits-to_bits binary64 x h)) ∙ sign_of_fields _ (◌part◌ (to_bits binary64 x % top binary64) (hid binary64)) (to_bits binary64 x % hid binary64)
+
+one_rank : (x y : Float) → Good x → Good y → order_of x y ≢ Greater → order_of y x ≢ Greater → x ≡ y
+one_rank x y (hx, nx) (hy, ny) p q =
+    let xs = to_bits binary64 x in
+    let ys = to_bits binary64 y in
+    let ranks : rank binary64 x ≡ rank binary64 y = grind only (p, q, nx, ny) in
+    let sign : is_sign_negative x ≡ is_sign_negative y = signs _ _ _ _ ranks in
+    let size : xs % top binary64 ≡ ys % top binary64 = sizes _ _ _ _ ranks in
+    let bits : xs ≡ ys = grind only (sign_is x hx, sign_is y hy, sign, size, to_bits-lt binary64 x hx, to_bits-lt binary64 y hy) in
+    sym (of_bits-to_bits binary64 x hx) ∙ ap (of_bits binary64) bits ∙ of_bits-to_bits binary64 y hy
+  where
+    signs : (s t : Bool) (m n : ℕ) → cond s (negsuc m) (pos m) ≡ cond t (negsuc n) (pos n) → s ≡ t
+    signs true true _ _ _ = refl
+    signs false false _ _ _ = refl
+    signs true false _ _ h = absurd (grind only h)
+    signs false true _ _ h = absurd (grind only h)
+    sizes : (s t : Bool) (m n : ℕ) → cond s (negsuc m) (pos m) ≡ cond t (negsuc n) (pos n) → m ≡ n
+    sizes true true _ _ h = grind only h
+    sizes false false _ _ h = grind only h
+    sizes true false _ _ h = absurd (grind only h)
+    sizes false true _ _ h = absurd (grind only h)
+
+abbrev AllGood : List Float → Type 0
+AllGood l = (i : ℕ) (x : Float) → HasAt l i x → Good x
+
+later : (x : Float) (l : List Float) → IsSorted order_of (x ∷ l) → IsSorted order_of l
+later x l sorted i j a b below at_i at_j = sorted (suc i) (suc j) a b (omega only below) at_i at_j
+
+one_order : (a b : List Float) → Perm a b → AllGood a → IsSorted order_of a → IsSorted order_of b → a ≡ b
+one_order [] b moves _ _ _ = Perm.nil-eq moves
+one_order (x ∷ a) [] moves _ _ _ = Perm.eq-nil moves
+one_order (x ∷ a) (y ∷ b) moves good up up' =
+    let same : x ≡ y = ∥∥₁_elim moves (hedberg Float-discrete x y) heads in
+    ap₂ (λ x l. x ∷ l) same
+      (one_order a b (Perm.cons_inv (subst (λ y. Perm (x ∷ a) (y ∷ b)) (sym same) moves)) (λ i z at. good (suc i) z at) (later x a up) (later y b up'))
+  where
+    heads : Permᴰ (x ∷ a) (y ∷ b) → x ≡ y
+    heads moves = found (moves_to moves 0 x refl) (moves_to (Permᴰ.symm moves) 0 y refl)
+      where
+        found : ((j : ℕ) × HasAt (y ∷ b) j x) → ((k : ℕ) × HasAt (x ∷ a) k y) → x ≡ y
+        found (nothing, at) _ = sym (grind only at)
+        found (suc j, _) (nothing, at) = grind only at
+        found (suc j, at) (suc k, at') =
+            one_rank x y (good 0 x refl) (good (suc k) y at')
+              (up 0 (suc k) x y omega refl at') (up' 0 (suc j) y x omega refl at)
+
+abbrev Fitting : List Float → Type 0
+Fitting [] = Unit {0}
+Fitting (x ∷ l) = T (fits binary64 x) × Fitting l
+
+both_fit : (l m : List Float) → Fitting l → Fitting m → Fitting (l ++ m)
+both_fit [] m _ k = k
+both_fit (x ∷ l) m (h, t) k = (h, both_fit l m t k)
+
+one_fits : (b : Bool) (x y : Float) → Fitting (cond b [] (x / y ∷ []))
+one_fits true x y = tt
+one_fits false x y = (div-fits binary64 x y, tt)
+
+some_fits : (b : Bool) (x y : Float) → Fitting (cond b (x / y ∷ []) [])
+some_fits true x y = (div-fits binary64 x y, tt)
+some_fits false x y = tt
+
+cuts_fit : (p : Point2 Float) (r : Vec2 Float) (edges : List Edge) → Fitting (spread (crossed_at p r) edges)
+cuts_fit p r [] = tt
+cuts_fit p r ((a, b) ∷ edges) =
+    let s = gap2 b a in
+    let o = gap2 a p in
+    let den = r.x * s.y - r.y * s.x in
+    let num = o.x * s.y - o.y * s.x in
+    let size = length_squared2 r in
+    both_fit (crossed_at p r (a, b)) (spread (crossed_at p r) edges)
+      (both_fit (cond (eq den zero) [] (num / den ∷ [])) (cond (lt zero size) (dot2 o r / size ∷ []) [])
+        (one_fits (eq den zero) num den) (some_fits (lt zero size) (dot2 o r) size))
+      (cuts_fit p r edges)
+
+kept_good : (l : List Float) → Fitting l → AllGood (kept on_piece l)
+kept_good [] _ = λ i x at. absurd (grind only at)
+kept_good (y ∷ l) (h, t) = pick (on_piece y) refl (kept_good l t)
+  where
+    pick : (b : Bool) → on_piece y ≡ b → AllGood (kept on_piece l) → AllGood (cond b (y ∷ kept on_piece l) (kept on_piece l))
+    pick false _ rest i x at = rest i x at
+    pick true on rest nothing x at =
+        subst Good (grind only at) (h, elim (number y) [ | inl is ↦ clash (le zero y) (grind only on) (le_nan zero y (inr is)) | inr is ↦ is ])
+    pick true on rest (suc i) x at = rest i x at
+
+all_good : (a b : List Float) → Permᴰ a b → AllGood a → AllGood b
+all_good a b moves good i x at = let (j, at') = moves_to (Permᴰ.symm moves) i x at in good j x at'
+
+zero_fits : T (fits binary64 zero)
+unfolding fits
+zero_fits = tt
+
+one_fit : T (fits binary64 one)
+unfolding fits
+one_fit = tt
+
+one_cutting : (p : Point2 Float) (r : Vec2 Float) (edges : List Edge) (ts ts' : List Float) → IsCuts p r edges ts → IsCuts p r edges ts' → ts ≡ ts'
+one_cutting p r edges ts ts' (moves, up) (moves', up') =
+    ∥∥₁_elim moves (hedberg (List-discrete Float-discrete) ts ts') λ d.
+      one_order ts ts' (Perm.trans (Perm.symm moves) moves')
+        (all_good _ ts d (kept_good (zero ∷ one ∷ spread (crossed_at p r) edges) (zero_fits, (one_fit, cuts_fit p r edges)))) up up'
+
+-- ---- The path
+
+mod _ (regions : Regions) (margin : Float) where
+  deep_and_shallow : (q : Point2 Float) → IsDeep regions margin q → IsShallow regions margin q → ⊥
+  deep_and_shallow q (h, _, _, _) (inl k) = clash (inside regions q) h k
+  deep_and_shallow q (_, far, far_is, h) (inr (far', far_is', k)) =
+      clash (lt margin far) h (lt_alike margin margin far far' (inl refl) (one_clear regions q far far' far_is far_is') ∙ k)
+
+  one_along : (p : Point2 Float) (v : Vec2 Float) (r r' : Bool) (Next Next' : List Stretch → Type 0)
+      → ((all : List Stretch) → Next all → Next' all → r ≡ r')
+      → (ts : List Float) (pieces : List Stretch) → Along regions margin p v r Next ts pieces → Along regions margin p v r' Next' ts pieces → r ≡ r'
+  one_along p v r r' Next Next' then [] pieces h k = then pieces h k
+  one_along p v r r' Next Next' then (t0 ∷ []) pieces h k = then pieces h k
+  one_along p v r r' Next Next' then (t0 ∷ t1 ∷ ts) pieces (inl (_, h)) (inl (_, k)) = h ∙ sym k
+  one_along p v r r' Next Next' then (t0 ∷ t1 ∷ ts) pieces (inl (h, _)) (inr (k, _)) = absurd (deep_and_shallow _ h k)
+  one_along p v r r' Next Next' then (t0 ∷ t1 ∷ ts) pieces (inr (k, _)) (inl (h, _)) = absurd (deep_and_shallow _ h k)
+  one_along p v r r' Next Next' then (t0 ∷ t1 ∷ ts) pieces (inr (_, h)) (inr (_, k)) = one_along p v r r' Next Next' then (t1 ∷ ts) _ h k
+
+  one_closing : (path : List (Point2 Float)) (c c' : Bool) → IsClosed margin path c → IsClosed margin path c' → c ≡ c'
+  one_closing [] c c' h k = h ∙ sym k
+  one_closing (p ∷ path) c c' (d, d_is, h) (e, e_is, k) = h ∙ le_alike d e margin margin (one_nearest _ d e d_is e_is) (inl refl) ∙ sym k
+
+  one_finish : (path : List (Point2 Float)) (pieces : List Stretch) (r r' : Bool)
+      → Finishes regions margin path pieces r → Finishes regions margin path pieces r' → r ≡ r'
+  one_finish path pieces r r' (c, c_is, h) (c', c_is', k) = ends (one_closing path c c' c_is c_is') h k
+    where
+      Ends : Bool → Bool → Type 0
+      Ends c r =
+          ((c ≡ false) × Reads regions false pieces [] false r)
+          ⊎ ((c ≡ true) × (((first_outside pieces ≡ None) × (r ≡ false))
+            ⊎ ((i : ℕ) × (first_outside pieces ≡ Some i) × Reads regions true (drop i pieces ++ take i pieces) [] true r)))
+      ends : c ≡ c' → Ends c r → Ends c' r' → r ≡ r'
+      ends _ (inl (_, h)) (inl (_, k)) = one_reading regions false pieces [] false r r' h k
+      ends same (inl (h, _)) (inr (k, _)) = clash c (same ∙ k) h
+      ends same (inr (k, _)) (inl (h, _)) = clash c k (same ∙ h)
+      ends _ (inr (_, inl (_, h))) (inr (_, inl (_, k))) = h ∙ sym k
+      ends _ (inr (_, inl (h, _))) (inr (_, inr (_, k, _))) = absurd (grind only (sym h ∙ k))
+      ends _ (inr (_, inr (_, k, _))) (inr (_, inl (h, _))) = absurd (grind only (sym h ∙ k))
+      ends _ (inr (_, inr (i, i_is, h))) (inr (_, inr (j, j_is, k))) =
+          let same : j ≡ i = grind only (sym j_is ∙ i_is) in
+          one_reading regions true (drop i pieces ++ take i pieces) [] true r r' h
+            (subst (λ n. Reads regions true (drop n pieces ++ take n pieces) [] true r') same k)
+
+  one_trace : (path left : List (Point2 Float)) (pieces : List Stretch) (r r' : Bool)
+      → Traces regions margin path left pieces r → Traces regions margin path left pieces r' → r ≡ r'
+  one_trace path [] pieces r r' h k = one_finish path pieces r r' h k
+  one_trace path (p ∷ []) pieces r r' h k = one_finish path pieces r r' h k
+  one_trace path (p ∷ q ∷ left) pieces r r' (ts, ts_is, h) (ts', ts_is', k) =
+      let same = one_cutting p (gap2 q p) (region_edges regions) ts' ts ts_is' ts_is in
+      one_along p (gap2 q p) r r' _ _ (λ all h k. one_trace path (q ∷ left) all r r' h k) ts pieces h
+        (subst (λ ts. Along regions margin p (gap2 q p) r' (λ all. Traces regions margin path (q ∷ left) all r') ts pieces) same k)
+
+  pub one_answer : (path : List (Point2 Float)) (r r' : Bool)
+      → RunsInside path regions margin r → RunsInside path regions margin r' → r ≡ r'
+  one_answer [] r r' h k = one_trace [] [] [] r r' h k
+  one_answer (q ∷ []) r r' (inl (_, h)) (inl (_, k)) = h ∙ sym k
+  one_answer (q ∷ []) r r' (inl (h, _)) (inr (k, _)) = absurd (deep_and_shallow q h k)
+  one_answer (q ∷ []) r r' (inr (k, _)) (inl (h, _)) = absurd (deep_and_shallow q h k)
+  one_answer (q ∷ []) r r' (inr (_, h)) (inr (_, k)) = h ∙ sym k
+  one_answer (p ∷ q ∷ path) r r' h k = one_trace (p ∷ q ∷ path) (p ∷ q ∷ path) [] r r' h k

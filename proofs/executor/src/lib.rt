@@ -2,16 +2,20 @@
 //!
 //! The types and the functions follow the Rust file line by line.
 
+#![never_panics]
 #![targets("x86_64-linux")]
 
 ghost { from native.List use get_elem? };
+ghost { from std.List use map };
 
+mod kept;
 mod tickets;
 
-pub use tickets::{Ticket, Tickets};
+pub use kept::{Entry, Kept};
+pub use tickets::{Closed, Log, Logs, Ticket, Tickets};
 
 use core::num::NonZeroUsize;
-use std::cell::HasKey;
+use std::cell::{HasKey, Seen};
 use std::sync::KeyedMutex;
 
 pub trait Executor: Sync {
@@ -22,7 +26,9 @@ pub trait Executor: Sync {
 pub struct Serial;
 
 impl Executor for Serial {
-    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync))
+        panics_only_if { Unit {0} }
+    {
         Self::each(n, &mut &*f);
     }
 }
@@ -30,7 +36,7 @@ impl Executor for Serial {
 impl Serial {
     /// The body of `Serial::scope`. A contract cannot see the calls of a `dyn Fn`, thus this one has a
     /// function type, and `FnMut` lets a caller count the calls.
-    fn each<F: FnMut(usize)>(n: usize, f: &mut F)
+    fn each<level l, F: FnMut<l>(usize)>(n: usize, f: &mut F)
         requires {
             (i : ℕ) (state : F) → i < n → specs.Calls F-FnMut.post f.old 0 i state → F-FnMut.pre state i
         }
@@ -66,15 +72,19 @@ impl Scoped {
 }
 
 impl Executor for Scoped {
-    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync)) {
-        self.run(n, &f);
+    fn scope(&self, n: usize, f: &(dyn Fn(usize) + Unconditional + Drop + Sync))
+        panics_only_if { Unit {0} }
+    {
+        self.run(n, &|i| panics_only_if { Unit {0} } { f(i) });
     }
 }
 
 impl Scoped {
-    /// The body of `Scoped::scope`: no call is outside `0..n`.
-    fn run<F: Fn(usize) + Sync>(&self, n: usize, f: &F)
+    /// The body of `Scoped::scope`: each item is called, no call is outside `0..n`, and all calls are complete.
+    #[partial]
+    fn run<F: Fn<0>(usize) + Sync>(&self, n: usize, f: &F)
         requires { (i : ℕ) → i < n → F-Fn.pre f.now i }
+        ensures { (i : ℕ) → i < n → F-Fn.post f.now i tt }
         panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
     {
         let threads = self.workers.get().min(n);
@@ -82,9 +92,10 @@ impl Scoped {
             Serial::each(n, &mut &*f);
             return;
         }
-        let next = Tickets::new();
-        Self::share(threads, n, &next, &|i, _ticket: Ticket|
+        let (next, logs) = Tickets::new(n, threads);
+        Self::share(threads, n, next, logs, &|i, _ticket: Ticket|
             requires { F-Fn.pre f.now i }
+            ensures { F-Fn.post f.now i tt }
             panics_only_if { (g : _) × (i : _) × F-Fn.call-allows this-call g i panic }
         {
             f(i)
@@ -92,43 +103,163 @@ impl Scoped {
     }
 
     /// The threads of `Scoped::scope`. Each call of `f` takes a ticket, and no two tickets are the same. Thus
-    /// two calls cannot have the same `i`, unless the counter goes all the way round.
-    fn share<F: Fn(usize, Ticket) + Sync>(threads: usize, n: usize, next: &Tickets, f: &F)
-        requires {
-            (i : ℕ) (ticket : _) → i < n → ticket.name ≡ next.now → i ≡ ticket.turn % 2 ^ usize_bits →
-              F-Fn.pre f.now (i, ticket)
-        }
+    /// two calls cannot have the same `i`, unless the counter goes all the way round. It does not go round if
+    /// `n + threads <= 2^64`: a worker stops after its first ticket that is not an item.
+    #[partial]
+    fn share<F: Fn<0>(usize, Ticket) + Sync>(threads: usize, n: usize, next: Tickets, logs: Logs, f: &F)
+        requires { (i : ℕ) (ticket : _) → i < n → specs.IsFor next i ticket → F-Fn.pre f.now (i, ticket) }
+        requires counter { (next.items ≡ n) × (next.lanes ≡ threads) × 0 < threads }
+        requires logs { logs ≡ record { name = next.name; given = 0 } }
+        ensures { (i : ℕ) → i < n → (ticket : _) × F-Fn.post f.now (i, ticket) tt }
         panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
     {
-        let work = ||
-            requires {
-                (i : ℕ) (ticket : _) → i < n.now → ticket.name ≡ next.now → i ≡ ticket.turn % 2 ^ usize_bits →
-                  F-Fn.pre f.now (i, ticket)
+        let (log, mut spare) = logs.give();
+        let mut lanes: Vec<Entry<Lane<'_, F>>> = Vec::new();
+        for _ in 1..threads {
+            let (log, rest) = spare.give();
+            spare = rest;
+            lanes.push(Entry::new(Lane { f, items: n, log: Some(log) }));
+        }
+        let own = Self::start(&mut lanes, Lane { f, items: n, log: Some(log) }, &next);
+        let mut closed = next.close();
+        if let Some(log) = own.log {
+            let (same, _) = closed.agree(log);
+            closed = same;
+        }
+        while let Some(entry) = lanes.pop() {
+            if let Some(log) = entry.value.log {
+                let (same, _) = closed.agree(log);
+                closed = same;
             }
-            panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
-        {
-            loop {
-                let (i, ticket) = next.next();
-                if i >= n {
-                    break;
-                }
-                f(i, ticket);
-            }
-        };
+        }
+    }
+
+    /// The scope: one thread for each lane, and this thread for `own`.
+    #[partial]
+    fn start<'a, F: Fn<0>(usize, Ticket) + Sync>(
+        lanes: &mut [Entry<Lane<'a, F>>],
+        own: Lane<'a, F>,
+        next: &Tickets,
+    ) -> Lane<'a, F>
+        requires ready { specs.CanStart (F-Fn.pre own.f.now) next.now own.items own.log }
+        requires all_ready { (k : ℕ) (entry : _) → get_elem? lanes.old k ≡ Some entry → specs.CanStart (F-Fn.pre entry.value.f.now) next.now entry.value.items entry.value.log }
+        ensures firsts { map (λ entry. entry.first) lanes.new ≡ map (λ entry. entry.first) lanes.old }
+        ensures same { (result.f.now ≡ own.f.now) × (result.items ≡ own.items) × (specs.log_key result.log ≡ specs.log_key own.log) }
+        ensures past { (log : _) → result.log ≡ Some log → (turn : ℕ) × specs.took log.turns turn × result.items ≤ turn }
+        panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+    {
         std::thread::scope(|s|
-            requires {
-                (i : ℕ) (ticket : _) → i < work.now.n.now → ticket.name ≡ work.now.next.now →
-                  i ≡ ticket.turn % 2 ^ usize_bits → F-Fn.pre work.now.f.now (i, ticket)
-            }
+            requires ready { specs.CanStart (F-Fn.pre own.f.now) next.now own.items own.log }
+            requires all_ready { (k : ℕ) (entry : _) → get_elem? lanes.old k ≡ Some entry → specs.CanStart (F-Fn.pre entry.value.f.now) next.now entry.value.items entry.value.log }
+            ensures firsts { map (λ entry. entry.first) lanes.new ≡ map (λ entry. entry.first) lanes.old }
+            ensures same { (result.f.now ≡ own.f.now) × (result.items ≡ own.items) × (specs.log_key result.log ≡ specs.log_key own.log) }
+            ensures past { (log : _) → result.log ≡ Some log → (turn : ℕ) × specs.took log.turns turn × result.items ≤ turn }
             panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
         {
-            for _ in 1..threads {
-                if std::thread::Builder::new().spawn_scoped(s, work).is_err() {
-                    break;
-                }
+            Self::spawn(s, lanes, next);
+            let mut own = own;
+            own.work(next);
+            own
+        })
+    }
+
+    /// `for _ in 1..threads`: one thread for each lane, and no more threads after the first refusal.
+    #[partial]
+    fn spawn<'env, 'a: 'env, F: Fn<0>(usize, Ticket) + Sync>(
+        s: &std::thread::Scope<'env>,
+        lanes: &'env mut [Entry<Lane<'a, F>>],
+        next: &'env Tickets,
+    )
+        requires all_ready { (k : ℕ) (entry : _) → get_elem? lanes.old k ≡ Some entry → specs.CanStart (F-Fn.pre entry.value.f.now) next.now entry.value.items entry.value.log }
+        ensures firsts { map (λ entry. entry.first) lanes.new ≡ map (λ entry. entry.first) lanes.old }
+        panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+    {
+        let Some((entry, rest)) = lanes.split_first_mut() else { return };
+        let lane = Kept::new(entry);
+        if std::thread::Builder::new().spawn_scoped(s, move ||
+            requires { specs.CanStart (F-Fn.pre lane.value.f.now) next.now lane.value.items lane.value.log }
+            panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+        {
+            lane.with(|lane|
+                requires { specs.CanStart (F-Fn.pre lane.old.f.now) next.now lane.old.items lane.old.log }
+                ensures { (lane.new.f.now ≡ lane.old.f.now) × (lane.new.items ≡ lane.old.items) × (specs.log_key lane.new.log ≡ specs.log_key lane.old.log) }
+                panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+            {
+                lane.work(next)
+            })
+        }).is_err() {
+            return;
+        }
+        Self::spawn(s, rest, next)
+    }
+}
+
+/// The contract of the function of `Scoped::share`, for the invariant of `Lane`.
+trait Did {
+    ghost did: { Self → ℕ → Type 0 };
+}
+
+impl<F: Fn<0>(usize, Ticket)> Did for F {
+    ghost did = { λ f i. (ticket : _) × F-Fn.post f (i, ticket) tt };
+}
+
+/// What one worker has: the function, and the log of its turns. Each turn in the log that is an item is done.
+#[derive_where(Drop)]
+#[keyed_by(Did)]
+pub struct Lane<'a, F: Did> {
+    f: &'a F,
+    items: usize,
+    log: Option<Log>,
+    ghost done: { (it : _) → log ≡ Some it → (turn : ℕ) → specs.took it.turns turn → turn < items → F-Did.did f.now turn },
+}
+
+impl<'a, F: Did> HasKey for Lane<'a, F> {
+    ghost Key = { F × ℕ × specs.LogKey };
+    ghost key = { λ lane. (lane.f.now, lane.items, specs.log_key lane.log) };
+}
+
+impl<'a, F: Fn<0>(usize, Ticket)> Lane<'a, F> {
+    /// The loop of one worker.
+    #[partial]
+    fn work(&mut self, next: &Tickets)
+        requires { specs.CanStart (F-Fn.pre self.old.f.now) next.now self.old.items self.old.log }
+        ensures same { (self.new.f.now ≡ self.old.f.now) × (self.new.items ≡ self.old.items) × (specs.log_key self.new.log ≡ specs.log_key self.old.log) }
+        ensures past { (log : _) → self.new.log ≡ Some log → (turn : ℕ) × specs.took log.turns turn × self.new.items ≤ turn }
+        panics_only_if { (g : _) × (i : _) × (t : _) × F-Fn.call-allows this-call g (i, t) panic }
+    {
+        let Some(mut log) = self.log.take() else { return };
+        loop {
+            let (i, ticket, longer) = next.next(log);
+            if i >= self.items {
+                self.log = Some(longer);
+                break;
             }
-            work();
-        });
+            (self.f)(i, ticket);
+            log = longer;
+        }
+    }
+}
+
+/// An executor whose type is known (`Known` or `Pool`), or `Any`. `Executor::scope` takes a `dyn Fn`, and the contract of a
+/// `dyn Fn` does not show what a call did. Thus `Executor::scope` cannot promise that it calls each item.
+#[derive(Drop)]
+enum Runner<'a> {
+    Known(&'a Serial),
+    Pool(&'a Scoped),
+    Any(&'a dyn Executor),
+}
+
+impl Runner<'_> {
+    /// `executor.scope(n, f)`. Each item is called, and each call is complete at the return.
+    fn scope<F: Fn<0>(usize) + Unconditional + Drop + Sync>(&self, n: usize, f: &F)
+        ensures { specs.calls_all self.now → (i : ℕ) → i < n → F-Fn.post f.now i tt }
+        panics_only_if { Unit {0} }
+    {
+        match self {
+            Runner::Known(_) => Serial::each(n, &mut &*f),
+            Runner::Pool(executor) => executor.run(n, f),
+            Runner::Any(executor) => executor.scope(n, &|i| panics_only_if { Unit {0} } { f(i) }),
+        }
     }
 }
 
@@ -143,9 +274,27 @@ pub fn map<T: Send + Sync + Drop, F: Fn<0>(usize) -> T + Sync + Drop>(
 ) -> Option<Vec<T>>
     requires accepts { (i : ℕ) → i < n → F-Fn.pre f i }
     ensures { (items : _) → result ≡ Some items → specs.Gives (F-Fn.post f) n items }
+    panics_only_if { Unit {0} }
+{
+    map_on(Runner::Any(executor), n, f)
+}
+
+/// The body of `map`, for an executor with a type. The result is not `None` if the executor calls each item.
+fn map_on<T: Send + Sync + Drop, F: Fn<0>(usize) -> T + Sync + Drop>(
+    executor: Runner<'_>,
+    n: usize,
+    f: F,
+) -> Option<Vec<T>>
+    requires accepts { (i : ℕ) → i < n → F-Fn.pre f i }
+    ensures gives { (items : _) → result ≡ Some items → specs.Gives (F-Fn.post f) n items }
+    ensures complete { specs.calls_all executor → result ≡ None → ⊥ }
+    panics_only_if { Unit {0} }
 {
     let slots: Slots<'_, T, F> = Slots { f: &f, all: (0..n).map(|i| Slot::new(i, &f)).collect() };
-    executor.scope(n, &|i| {
+    executor.scope(n, &|i|
+        ensures { (slot : _) → get_elem? slots.now.all i ≡ Some slot → slot.cell.first.filled.1.new.1 ≡ true }
+        panics_only_if { Unit {0} }
+    {
         if let Some(slot) = slots.get(i) {
             slot.set(slots.call(i)).ok();
         }
@@ -179,6 +328,8 @@ impl<'a, T: Drop, F: Fn<0>(usize) -> T> Slots<'a, T, F> {
     #[total]
     fn get(&self, i: usize) -> Option<&Slot<'a, T, F>>
         ensures inside { (slot : _) → result ≡ Some slot → i < length self.now.all }
+        ensures found { (slot : _) → result ≡ Some slot → get_elem? self.now.all i ≡ Some slot.now }
+        ensures finds { i < length self.now.all → result ≡ None → ⊥ }
         ensures keyed {
             (slot : _) → result ≡ Some slot →
               (slot.now.cell.first.index ≡ i) × (slot.now.cell.first.f.now ≡ self.now.f.now)
@@ -191,6 +342,7 @@ impl<'a, T: Drop, F: Fn<0>(usize) -> T> Slots<'a, T, F> {
     fn call(&self, i: usize) -> T
         requires { i < length self.now.all }
         ensures { F-Fn.post self.now.f.now i result }
+        panics_only_if { Unit {0} }
     {
         (self.f)(i)
     }
@@ -203,37 +355,68 @@ struct Slot<'a, T, F: Gives<T>> {
     cell: KeyedMutex<Held<'a, T, F>>,
 }
 
+/// A fact that a proof knows before it is true: `.new` is the last value. It takes no memory on the heap.
+type Flag<'a> = &'a mut Seen<bool>;
+
+/// `filled` becomes true when `set` puts a value here. Before that, `unset` has the right to write it.
 #[derive(Drop)]
 #[keyed_by(Gives)]
 struct Held<'a, T, F: Gives<T>> {
     index: usize,
     f: &'a F,
     value: Option<T>,
+    unset: Option<Flag<'a>>,
+    filled: Seen<Flag<'a>>,
     ghost is_right: { (it : T) → value ≡ Some it → F-Gives.gives f.now index it },
+    ghost is_full: { (it : T) → value ≡ Some it → filled.1.new.1 ≡ true },
+    ghost is_unset: { (flag : _) → unset ≡ Some flag → (flag.old.1 ≡ false) × (flag.new ≡ filled.1.new) },
 }
 
 impl<'a, T, F: Gives<T>> HasKey for Held<'a, T, F> {
-    ghost Key = { ℕ × F };
-    ghost key = { λ held. (held.index, held.f.now) };
+    ghost Key = { ℕ × F × Bool };
+    ghost key = { λ held. (held.index, held.f.now, held.filled.1.new.1) };
+}
+
+/// A flag that is false now, and a name for its last value.
+fn flag<'a>() -> (Option<Flag<'a>>, Seen<Flag<'a>>)
+    ensures starts { result.0 ≡ None → ⊥ }
+    ensures named { (flag : _) → result.0 ≡ Some flag → (flag.old.1 ≡ false) × (flag.new ≡ result.1.1.new) }
+{
+    let unset = Some(Box::leak(Box::new(Seen::of(&false))));
+    let filled = match &unset {
+        Some(flag) => Seen::of(flag),
+        None => unreachable!(),
+    };
+    (unset, filled)
 }
 
 impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
     fn new(index: usize, f: &'a F) -> Self
         ensures { (result.cell.first.index ≡ index) × (result.cell.first.f.now ≡ f.now) }
     {
-        Slot { cell: KeyedMutex::new(Held { index, f, value: None }) }
+        let (unset, filled) = flag();
+        Slot { cell: KeyedMutex::new(Held { index, f, value: None, unset: unset, filled }) }
     }
 
     /// The value comes back if there is one already.
     fn set(&self, value: T) -> Result<(), T>
         requires { F-Gives.gives self.now.cell.first.f.now self.now.cell.first.index value }
+        ensures { self.now.cell.first.filled.1.new.1 ≡ true }
+        panics_only_if { Unit {0} }
     {
         self.cell.with(|held|
             requires { F-Gives.gives held.old.f.now held.old.index value }
-            ensures { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+            ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+            ensures flags { held.new.filled ≡ held.old.filled }
+            ensures filled { held.old.filled.1.new.1 ≡ true }
+            panics_only_if { Unit {0} }
         {
             if held.value.is_some() {
                 return Err(value);
+            }
+            match held.unset.take() {
+                Some(unset) => *unset = Seen::of(&true),
+                None => unreachable!(), // `into_inner` was here, and it takes the slot
             }
             held.value = Some(value);
             Ok(())
@@ -241,13 +424,25 @@ impl<'a, T: Drop, F: Gives<T> + Drop> Slot<'a, T, F> {
     }
 
     fn into_inner(self) -> Option<T>
-        ensures { (it : T) → result ≡ Some it → F-Gives.gives self.cell.first.f.now self.cell.first.index it }
+        ensures right { (it : T) → result ≡ Some it → F-Gives.gives self.cell.first.f.now self.cell.first.index it }
+        ensures filled { self.cell.first.filled.1.new.1 ≡ true → result ≡ None → ⊥ }
+        panics_only_if { Unit {0} }
     {
         self.cell.with(|held|
             ensures same { (held.new.index ≡ held.old.index) × (held.new.f.now ≡ held.old.f.now) }
+            ensures flags { held.new.filled ≡ held.old.filled }
             ensures right { (it : T) → result ≡ Some it → F-Gives.gives held.old.f.now held.old.index it }
+            ensures filled { held.old.filled.1.new.1 ≡ true → result ≡ None → ⊥ }
+            panics_only_if { Unit {0} }
         {
-            held.value.take()
+            let value = held.value.take();
+            if value.is_none() {
+                match held.unset.take() {
+                    Some(_) => {}
+                    None => unreachable!(), // `into_inner` was here, and it takes the slot
+                }
+            }
+            value
         })
     }
 }
