@@ -1,0 +1,525 @@
+-- When `norm3_upper` is finite: each size is at most 2^1019. The quotients are at most 1, the largest is exactly 1,
+-- thus the sum of the squares is near 1 to 3 and the root is at most 2.
+from Prim.Native.Nat use ℕ, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌, ◌*◌ as ◌*ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.fmath_dd.specs.Products use rounding
+from Rattle.fmath_shared.specs.Steps use to_abs
+from Rattle.interval.crate.proofs.NormBase use tops
+from Rattle.interval.crate.proofs.OperationsBase use total
+from Rattle.interval.crate.proofs.ShapesBase use inv_nonneg, one_val, zero_val
+from Rattle.interval.specs.Contracts use sqrt
+from Rattle.interval.specs.Holding use AtLeastQ, HoldsQ
+from Rattle.interval.specs.Neighbours use IsAbove, IsUnder, Ordered
+from Rattle.interval.specs.Ulps use AddsSteps, DividesSteps, InOrder, MulsSteps, OneStep, OnlyHolds, RootsSteps, SamePoint, greatest4, least4, point
+from Rattle.interval.types use Ivl
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, root_below, root_twice, size, fin, fits, inf, le, lt, nan
+from RattleFloats.Proofs.ErrorFree use Good, add_good, in_range, mul_good
+from RattleFloats.Proofs.FloatOps use div_val, le_iff, lt_iff, root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.Root use Root, whole_part as whole_root
+use native.Nat as Nat
+from RattleFloats.Proofs.Rounding use fl_mono, fl_nonneg
+from RattleSep.Proofs.Ieee.Fits use sqrt-fits
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, eqb, pow_pos
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, root, root_to_round, val
+from reals.Rational.Rat use abs, inv, nat, neg, whole_part, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌/◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use //_nonneg, <-whole_part, mul-inv, mul_nonneg, nat_mono, whole_part-≤, ≤_antisymm, ≤_dec, ℚ_algebra
+from reals.Solver.Order use ≤_refl, ≤_of_squares
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- Boxes for the ends
+
+-- The two ends are doubles in order, from `a` to `b`.
+abbrev pub Box : Ivl → ℚ → ℚ → Type 0
+Box r a b = Good r.lo × Good r.hi × (val r.lo ≤ val r.hi) × (a ≤ val r.lo) × (val r.hi ≤ b)
+
+abbrev Is : Float → ℚ → Type 0
+Is c q = Good c × (val c ≡ q)
+
+pub order : (r : Ivl) (a b : ℚ) → Box r a b → InOrder r
+order r a b (L, H, o, _, _) = (L.0, H.0, o)
+
+pub wider : (r : Ivl) (a b c d : ℚ) → Box r a b → c ≤ a → b ≤ d → Box r c d
+wider r a b c d (L, H, o, l, h) p q = (L, H, o, lin (l & p) (reify atom) unfold follows in tt, lin (h & q) (reify atom) unfold follows in tt)
+
+-- One step from two rounded ends does not pass a double that is outside them.
+stepped : (lo hi : Float) (r : Ivl) (A B : Float) (a b : ℚ) → OneStep lo hi r → Ordered lo hi → Is A a → Is B b
+    → a < val lo → val hi < b → Box r a b
+stepped lo hi r A B a b step o (A_good, a_is) (B_good, b_is) under over =
+    let (down, up) = step.0 o in
+    let (L, l) = down.greatest A A_good (lin (under & a_is) (reify atom) unfold follows in tt) in
+    let (H, h) = up.least B B_good (lin (over & b_is) (reify atom) unfold follows in tt) in
+    ( (L, down.held), (H, up.held)
+    , lin (down.under L & up.above H & o.2) (reify atom) unfold follows in tt
+    , lin (l & a_is) (reify atom) unfold follows in tt
+    , lin (h & b_is) (reify atom) unfold follows in tt )
+
+pub cond_in : (P : Float → Type 0) (c : Bool) (x y : Float) → P x → P y → P (cond c x y)
+cond_in _ true _ _ p _ = p
+cond_in _ false _ _ _ q = q
+
+-- The least of four finite numbers is one of them, and it is not above the last. The same for the largest.
+bottom : (a b : Float) → IsFinite a → IsFinite b → IsFinite (least a b) × (val (least a b) ≤ val b)
+bottom (fin s m e) (fin t n d) _ _ = chosen (lt (fin s m e) (fin t n d)) refl
+  where
+    chosen : (test : Bool) → lt (fin s m e) (fin t n d) ≡ test
+        → IsFinite (cond (test || false) (fin s m e) (fin t n d)) × (val (cond (test || false) (fin s m e) (fin t n d)) ≤ val (fin t n d))
+    chosen true is = (tt, total _ _ ((lt_iff (fin s m e) (fin t n d) tt tt).0 (subst T (sym is) tt)))
+    chosen false is = (tt, ≤_refl ℚ_algebra _)
+bottom (inf _) _ never _ = absurd never
+bottom (nan _ _ _) _ never _ = absurd never
+bottom (fin _ _ _) (inf _) _ never = absurd never
+bottom (fin _ _ _) (nan _ _ _) _ never = absurd never
+
+first_least : (p : Float) → IsFinite p → least (inf false) p ≡ p
+first_least (fin _ _ _) _ = refl
+first_least (inf _) never = absurd never
+first_least (nan _ _ _) never = absurd never
+
+first_greatest : (p : Float) → IsFinite p → greatest (inf true) p ≡ p
+first_greatest (fin _ _ _) _ = refl
+first_greatest (inf _) never = absurd never
+first_greatest (nan _ _ _) never = absurd never
+
+-- A number from `a` to `b`
+abbrev In : ℚ → ℚ → Float → Type 0
+In a b x = IsFinite x × (a ≤ val x) × (val x ≤ b)
+
+four : (p q r s : Float) (a b : ℚ) → In a b p → In a b q → In a b r → In a b s
+    → Ordered (least4 p q r s) (greatest4 p q r s) × (a ≤ val (least4 p q r s)) × (val (greatest4 p q r s) ≤ b)
+four p q r s a b P Q R S =
+    let pick_l = λ (x y : Float) (X : In a b x) (Y : In a b y). cond_in (In a b) (lt x y || F.is_nan y) x y X Y in
+    let pick_g = λ (x y : Float) (X : In a b x) (Y : In a b y). cond_in (In a b) (lt y x || F.is_nan y) x y X Y in
+    let l1 = subst⁻¹ (In a b) (first_least p P.0) P in
+    let l3 = pick_l _ r (pick_l _ q l1 Q) R in
+    let l4 = pick_l _ s l3 S in
+    let g1 = subst⁻¹ (In a b) (first_greatest p P.0) P in
+    let g3 = pick_g _ r (pick_g _ q g1 Q) R in
+    let g4 = pick_g _ s g3 S in
+    let low = (bottom _ s l3.0 S.0).1 in
+    let high = (tops _ s g3.0 S.0).2 in
+    ((l4.0, g4.0, lin (low & high) (reify atom) unfold follows in tt), l4.1, g4.2)
+
+-- ---- Points
+
+decide : (x y : ℚ) → (x ≡ y) ⊎ ¬ (x ≡ y)
+decide x y = pick (≤_dec x y) (≤_dec y x)
+  where
+    pick : (x ≤ y) ⊎ (y < x) → (y ≤ x) ⊎ (x < y) → (x ≡ y) ⊎ ¬ (x ≡ y)
+    pick (inl below) (inl above) = inl (≤_antisymm _ _ below above)
+    pick (inr past) _ = inr (λ is. past (subst (λ z. x ≤ z) is (≤_refl ℚ_algebra x)))
+    pick (inl _) (inr past) = inr (λ is. past (subst (λ z. z ≤ x) is (≤_refl ℚ_algebra x)))
+
+holds_only : (i : Ivl) (q : ℚ) → InOrder i → OnlyHolds i q ⊎ ¬ OnlyHolds i q
+holds_only i q (L, H, _) = pick (decide (val i.lo) q) (decide (val i.hi) q)
+  where
+    pick : (val i.lo ≡ q) ⊎ ¬ (val i.lo ≡ q) → (val i.hi ≡ q) ⊎ ¬ (val i.hi ≡ q) → OnlyHolds i q ⊎ ¬ OnlyHolds i q
+    pick (inl l) (inl h) = inl (L, H, l, h)
+    pick (inr isnt) _ = inr (λ only. isnt only.2)
+    pick (inl _) (inr isnt) = inr (λ only. isnt only.3)
+
+same_point : (x y : Float) → IsFinite x → IsFinite y → SamePoint (point x) (point y) ⊎ ¬ (val x ≡ val y)
+same_point x y X Y = elim (decide (val x) (val y)) [
+    | inl is ↦ inl (val y, ((X, X, is, is), (Y, Y, refl, refl)))
+    | inr isnt ↦ inr isnt
+  ]
+
+-- ---- The roots of two numbers are in the order of the numbers
+
+nat_order : (a b : ℕ) → nat a < nat (N.suc b) → N.◌≤◌ a b
+nat_order a b under =
+    let strict : N.◌<◌ a (N.suc b) = Nat.lt_of_not-le (λ over. under (nat_mono _ _ over)) in
+    omega only strict
+
+whole_order : (x y : ℚ) → 𝟘 ≤ x → x ≤ y → N.◌≤◌ (whole_part x) (whole_part y)
+whole_order x y up under =
+    nat_order _ _ (λ over. <-whole_part y (lin (over & whole_part-≤ x up & under) (reify atom) unfold follows in tt))
+
+twice_order : (n k : ℕ) → N.◌≤◌ n k → N.◌≤◌ (root_twice n) (root_twice k)
+twice_order n k under =
+    let a = whole_root n in
+    let b = whole_root k in
+    go (root_below (size n) n) (root_below (size k) k) a b
+  where
+    go : (r s : ℕ) → Root r n → Root s k
+        → N.◌≤◌ (N.◌+◌ (N.◌*◌ 2 r) (cond (eqb (N.◌*◌ r r) n) 0 1)) (N.◌+◌ (N.◌*◌ 2 s) (cond (eqb (N.◌*◌ s s) k) 0 1))
+    go r s A B = grind only (A, B, under)
+
+round_order : (x y : ℚ) → 𝟘 ≤ x → x ≤ y → root_to_round x ≤ root_to_round y
+unfolding root_to_round
+round_order x y up under =
+    (//_le_iff _ _ _ _ (pow_pos 2272) (pow_pos 2272)).1
+      (Nat.mul-le-mul_right _ (twice_order _ _ (whole_order (x * nat (2 ^ 4542)) (y * nat (2 ^ 4542))
+        (mul_nonneg x _ up (//_nonneg _ _)) (lin (under ✕ //_nonneg (2 ^ 4542) 1) (reify atom) unfold follows in tt))))
+
+-- ---- The doubles that bound the steps
+
+m64 : Is (lit 0xbf90000000000000) (neg (1 // 64))
+unfolding tests val
+m64 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+m32 : Is (lit 0xbfa0000000000000) (neg (1 // 32))
+unfolding tests val
+m32 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+m8 : Is (lit 0xbfc0000000000000) (neg (1 // 8))
+unfolding tests val
+m8 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+p34 : Is (lit 0x3fe8000000000000) (3 // 4)
+unfolding tests val
+p34 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+p78 : Is (lit 0x3fec000000000000) (7 // 8)
+unfolding tests val
+p78 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+p65 : Is (lit 0x3ff0400000000000) (65 // 64)
+unfolding tests val
+p65 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+p17 : Is (lit 0x3ff1000000000000) (17 // 16)
+unfolding tests val
+p17 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+p2 : Is (lit 0x4000000000000000) (nat 2)
+unfolding tests val
+p2 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+p94 : Is (lit 0x4002000000000000) (9 // 4)
+unfolding tests val
+p94 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+p72 : Is (lit 0x400c000000000000) (7 // 2)
+unfolding tests val
+p72 = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+huge : Is (lit 0x7fc0000000000000) (nat (2 ^ 1021))
+unfolding tests val
+huge = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+minus_huge : Is (lit 0xffc0000000000000) (neg (nat (2 ^ 1021)))
+unfolding tests val
+minus_huge = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+one_good : Good (lit 0x3ff0000000000000)
+unfolding tests
+one_good = (tt, tt)
+
+zero_good : Good (lit 0)
+unfolding tests
+zero_good = (tt, tt)
+
+-- ---- The operations
+
+-- The sum of two boxes with a margin of 1/64 on each side
+added : (x y r : Ivl) (a b c d : ℚ) (A B : Float) (k h : ℚ) → AddsSteps x y r → Box x a b → Box y c d → Is A k → Is B h
+    → a ≤ 𝟙 → 𝟘 ≤ b → c ≤ 𝟙 → 𝟘 ≤ d → neg 𝟙 ≤ a → neg 𝟙 ≤ c → b ≤ nat 3 → d ≤ nat 3
+    → k + 1 // 64 ≤ a + c → b + d + 1 // 64 ≤ h → Box r k h
+added x y r a b c d A B k h steps X Y low high a1 b0 c1 d0 am cm b3 d3 under over =
+    let (xl, xh, xo, xa, xb) = X in
+    let (yl, yh, yo, yc, yd) = Y in
+    let (zero_x, zero_y, else) = steps.1 (order x a b X) (order y c d Y) in
+    pick zero_x zero_y else (holds_only x 𝟘 (order x a b X)) (holds_only y 𝟘 (order y c d Y))
+  where
+    pick : (OnlyHolds x 𝟘 → r ≡ y) → (¬ OnlyHolds x 𝟘 → OnlyHolds y 𝟘 → r ≡ x)
+        → (¬ OnlyHolds x 𝟘 → ¬ OnlyHolds y 𝟘 → OneStep (x.lo +ᶠ y.lo) (x.hi +ᶠ y.hi) r)
+        → OnlyHolds x 𝟘 ⊎ ¬ OnlyHolds x 𝟘 → OnlyHolds y 𝟘 ⊎ ¬ OnlyHolds y 𝟘 → Box r k h
+    pick is _ _ (inl nothing) _ =
+        let (_, _, _, xa, xb) = X in
+        subst⁻¹ (λ i. Box i k h) (is nothing) (wider y c d k h Y
+          (lin (under & xa & nothing.2) (reify atom) unfold follows in tt) (lin (over & b0) (reify atom) unfold follows in tt))
+    pick _ is _ (inr some) (inl nothing) =
+        let (_, _, _, yc, yd) = Y in
+        subst⁻¹ (λ i. Box i k h) (is some nothing) (wider x a b k h X
+          (lin (under & yc & nothing.2) (reify atom) unfold follows in tt) (lin (over & d0) (reify atom) unfold follows in tt))
+    pick _ _ step (inr some) (inr other) =
+        let (xl, xh, xo, xa, xb) = X in
+        let (yl, yh, yo, yc, yd) = Y in
+        let p = val x.lo + val y.lo in
+        let q = val x.hi + val y.hi in
+        let sp : abs p ≤ nat 6 = to_abs _ _ (lin (xa & yc & am & cm & xo & yo & xb & yd & b3 & d3) (reify atom) unfold follows in tt) in
+        let sq : abs q ≤ nat 6 = to_abs _ _ (lin (xa & yc & am & cm & xo & yo & xb & yd & b3 & d3) (reify atom) unfold follows in tt) in
+        let (P, p_is) = add_good x.lo y.lo xl yl (lin sp (reify atom) unfold follows in tt) in
+        let (Q, q_is) = add_good x.hi y.hi xh yh (lin sq (reify atom) unfold follows in tt) in
+        let mono = fl_mono binary64 p q (lin (xo & yo) (reify atom) unfold follows in tt) in
+        stepped _ _ r A B k h (step some other) (P.0, Q.0, lin (mono & p_is & q_is) (reify atom) unfold follows in tt) low high
+          (lin (rounding p & p_is & sp & under & xa & yc) (reify atom) unfold follows in tt)
+          (lin (rounding q & q_is & sq & over & xb & yd) (reify atom) unfold follows in tt)
+
+-- The product: four products from `a` to `b`, with a margin for the rounding
+multiplied : (x y r : Ivl) (A B : Float) (a b k h : ℚ) → MulsSteps x y r → InOrder x → InOrder y → T (fits binary64 x.lo) × T (fits binary64 x.hi)
+    → T (fits binary64 y.lo) × T (fits binary64 y.hi) → Is A k → Is B h → k ≤ 𝟘 → 𝟘 ≤ h
+    → neg (nat (2 ^ 1020)) ≤ a → b ≤ nat (2 ^ 1020)
+    → ((q : ℚ) → a ≤ q → q ≤ b → (k < fl binary64 q) × (fl binary64 q < h))
+    → (a ≤ val x.lo * val y.lo) × (val x.lo * val y.lo ≤ b) → (a ≤ val x.lo * val y.hi) × (val x.lo * val y.hi ≤ b)
+    → (a ≤ val x.hi * val y.lo) × (val x.hi * val y.lo ≤ b) → (a ≤ val x.hi * val y.hi) × (val x.hi * val y.hi ≤ b)
+    → (OnlyHolds x 𝟙 → Box y k h) → (OnlyHolds y 𝟙 → Box x k h) → Box r k h
+multiplied x y r A B a b k h steps X Y fx fy low high k0 h0 most_a most_b near ll lh hl hh one_x one_y =
+    let (zeros, else) = steps.1 X Y in
+    pick zeros else (holds_only x 𝟘 X) (holds_only y 𝟘 Y) (holds_only x 𝟙 X) (holds_only y 𝟙 Y)
+  where
+    each : (p q : Float) → Good p → Good q → (a ≤ val p * val q) × (val p * val q ≤ b) → In (fl binary64 a) (fl binary64 b) (p *ᶠ q)
+    each p q P Q (l, u) =
+        let (G, is) = mul_good p q P Q (to_abs _ _ (lin (l & u & most_a & most_b) (reify atom) unfold follows in tt)) in
+        (G.0, lin (fl_mono binary64 _ _ l & is) (reify atom) unfold follows in tt, lin (fl_mono binary64 _ _ u & is) (reify atom) unfold follows in tt)
+
+    nothing : r ≡ point (lit 0) → Box r k h
+    nothing is = subst⁻¹ (λ i. Box i k h) is
+      (zero_good, zero_good, ≤_refl ℚ_algebra _, lin (k0 & zero_val) (reify atom) unfold follows in tt, lin (h0 & zero_val) (reify atom) unfold follows in tt)
+
+    pick : (OnlyHolds x 𝟘 ⊎ OnlyHolds y 𝟘 → r ≡ point (lit 0))
+        → (¬ OnlyHolds x 𝟘 → ¬ OnlyHolds y 𝟘 →
+            (OnlyHolds x 𝟙 → r ≡ y)
+            × (¬ OnlyHolds x 𝟙 → OnlyHolds y 𝟙 → r ≡ x)
+            × (¬ OnlyHolds x 𝟙 → ¬ OnlyHolds y 𝟙 →
+                OneStep (least4 (x.lo *ᶠ y.lo) (x.lo *ᶠ y.hi) (x.hi *ᶠ y.lo) (x.hi *ᶠ y.hi))
+                  (greatest4 (x.lo *ᶠ y.lo) (x.lo *ᶠ y.hi) (x.hi *ᶠ y.lo) (x.hi *ᶠ y.hi)) r))
+        → OnlyHolds x 𝟘 ⊎ ¬ OnlyHolds x 𝟘 → OnlyHolds y 𝟘 ⊎ ¬ OnlyHolds y 𝟘
+        → OnlyHolds x 𝟙 ⊎ ¬ OnlyHolds x 𝟙 → OnlyHolds y 𝟙 ⊎ ¬ OnlyHolds y 𝟙 → Box r k h
+    pick zeros _ (inl z) _ _ _ = nothing (zeros (inl z))
+    pick zeros _ (inr _) (inl z) _ _ = nothing (zeros (inr z))
+    pick _ else (inr p) (inr q) (inl one) _ = subst⁻¹ (λ i. Box i k h) ((else p q).0 one) (one_x one)
+    pick _ else (inr p) (inr q) (inr s) (inl one) = subst⁻¹ (λ i. Box i k h) ((else p q).1 s one) (one_y one)
+    pick _ else (inr p) (inr q) (inr s) (inr t) =
+        let xl : Good x.lo = (X.0, fx.0) in
+        let xh : Good x.hi = (X.1, fx.1) in
+        let yl : Good y.lo = (Y.0, fy.0) in
+        let yh : Good y.hi = (Y.1, fy.1) in
+        let (o, l, u) = four _ _ _ _ _ _ (each _ _ xl yl ll) (each _ _ xl yh lh) (each _ _ xh yl hl) (each _ _ xh yh hh) in
+        let ab : a ≤ b = lin (ll.0 & ll.1) (reify atom) unfold follows in tt in
+        stepped _ _ r A B k h ((else p q).2 s t) o low high
+          (lin ((near a (≤_refl ℚ_algebra a) ab).0 & l) (reify atom) unfold follows in tt)
+          (lin ((near b ab (≤_refl ℚ_algebra b)).1 & u) (reify atom) unfold follows in tt)
+
+not_zero : (y : Float) → IsFinite y → 𝟘 < val y → ¬ HoldsQ (point y) 𝟘
+unfolding AtLeastQ
+not_zero (fin s m e) _ up holds = up holds.0
+not_zero (inf _) never _ _ = absurd never
+not_zero (nan _ _ _) never _ _ = absurd never
+
+-- A quotient of a size and the largest size: near 0 to 1, and exactly 1 for the largest size
+divided : (x y : Float) (r : Ivl) → DividesSteps (point x) (point y) r → Good x → Good y → 𝟘 ≤ val x → val x ≤ val y → 𝟘 < val y
+    → Box r (neg (1 // 64)) (65 // 64) × (val x ≡ val y → Box r 𝟙 𝟙)
+divided x y r steps X Y x0 xy y0 =
+    let (direct, else) = steps.2 X_in Y_in (not_zero y Y.0 y0) in
+    pick direct else (decide (val x) 𝟘) (decide (val y) 𝟙) (same_point x y X.0 Y.0)
+  where
+    X_in : InOrder (point x)
+    X_in = (X.0, X.0, ≤_refl ℚ_algebra _)
+
+    Y_in : InOrder (point y)
+    Y_in = (Y.0, Y.0, ≤_refl ℚ_algebra _)
+
+    Answer : Type 0
+    Answer = Box r (neg (1 // 64)) (65 // 64) × (val x ≡ val y → Box r 𝟙 𝟙)
+
+    itself : val x ≤ 𝟙 → (val x ≡ val y → val x ≡ 𝟙) → r ≡ point x → Answer
+    itself top equal is =
+        ( subst⁻¹ (λ i. Box i (neg (1 // 64)) (65 // 64)) is
+            (X, X, ≤_refl ℚ_algebra _, lin x0 (reify atom) unfold follows in tt, lin top (reify atom) unfold follows in tt)
+        , λ same. subst⁻¹ (λ i. Box i 𝟙 𝟙) is
+            (X, X, ≤_refl ℚ_algebra _, lin (equal same) (reify atom) unfold follows in tt, lin (equal same) (reify atom) unfold follows in tt) )
+
+    pick : (OnlyHolds (point x) 𝟘 ⊎ OnlyHolds (point y) 𝟙 → r ≡ point x)
+        → (¬ OnlyHolds (point x) 𝟘 → ¬ OnlyHolds (point y) 𝟙 →
+            (SamePoint (point x) (point y) → r ≡ point (lit 0x3ff0000000000000))
+            × (¬ SamePoint (point x) (point y) →
+                OneStep (least4 (x /ᶠ y) (x /ᶠ y) (x /ᶠ y) (x /ᶠ y)) (greatest4 (x /ᶠ y) (x /ᶠ y) (x /ᶠ y) (x /ᶠ y)) r))
+        → (val x ≡ 𝟘) ⊎ ¬ (val x ≡ 𝟘) → (val y ≡ 𝟙) ⊎ ¬ (val y ≡ 𝟙) → SamePoint (point x) (point y) ⊎ ¬ (val x ≡ val y) → Answer
+    pick direct _ (inl z) _ _ =
+        itself (lin z (reify atom) unfold follows in tt) (λ same. absurd (lin (z & same & y0) (reify atom) unfold follows in tt))
+          (direct (inl (X.0, X.0, z, z)))
+    pick direct _ (inr _) (inl one) _ =
+        itself (lin (xy & one) (reify atom) unfold follows in tt) (λ same. same ∙ one) (direct (inr (Y.0, Y.0, one, one)))
+    pick _ else (inr p) (inr q) (inl same) =
+        let is = (else (λ o. p o.2) (λ o. q o.2)).0 same in
+        let one : Box r 𝟙 𝟙 = subst⁻¹ (λ i. Box i 𝟙 𝟙) is
+          (one_good, one_good, ≤_refl ℚ_algebra _, lin one_val (reify atom) unfold follows in tt, lin one_val (reify atom) unfold follows in tt) in
+        (wider r 𝟙 𝟙 (neg (1 // 64)) (65 // 64) one (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt), λ _. one)
+    pick _ else (inr p) (inr q) (inr apart) =
+        let step = (else (λ o. p o.2) (λ o. q o.2)).1 (λ s. apart (s.1.0.2 ∙ sym s.1.1.2)) in
+        let w = inv (val y) in
+        let some : ¬ (val y ≡ 𝟘) = λ z. y0 (subst (λ v. v ≤ 𝟘) (sym z) (≤_refl ℚ_algebra 𝟘)) in
+        let one : val y * w ≡ 𝟙 = mul-inv (val y) some in
+        let w0 = inv_nonneg (val y) w one (lin y0 (reify atom) unfold follows in tt) in
+        let g : ℚ = val x * w in
+        let g0 : 𝟘 ≤ g = mul_nonneg _ _ x0 w0 in
+        let g1 : g ≤ 𝟙 = lin (xy ✕ w0 & one) (reify atom) unfold follows in tt in
+        let size : abs g ≤ 𝟙 = to_abs _ _ (lin (g0 & g1) (reify atom) unfold follows in tt) in
+        let (F, is) = div_val binary64 x y X.0 Y.0 some (in_range g (lin size (reify atom) unfold follows in tt)) in
+        let near = rounding g in
+        let each : In (neg (1 // 128)) (129 // 128) (x /ᶠ y) =
+          (F, lin (is & near & size & g0) (reify atom) unfold follows in tt, lin (is & near & size & g1) (reify atom) unfold follows in tt) in
+        let (o, l, u) = four _ _ _ _ _ _ each each each each in
+        ( stepped _ _ r _ _ _ _ step o m64 p65 (lin l (reify atom) unfold follows in tt) (lin u (reify atom) unfold follows in tt)
+        , λ same. absurd (apart same) )
+
+-- The square of such a quotient
+squared : (t r : Ivl) → MulsSteps t t r → Box t (neg (1 // 64)) (65 // 64) → Box r (neg (1 // 32)) (17 // 16) × (Box t 𝟙 𝟙 → Box r 𝟙 𝟙)
+squared t r steps T_in =
+    let (L, H, o, l, h) = T_in in
+    let i = order t _ _ T_in in
+    let u : val t.lo ≤ 65 // 64 = lin (o & h) (reify atom) unfold follows in tt in
+    let v : neg (1 // 64) ≤ val t.hi = lin (o & l) (reify atom) unfold follows in tt in
+    let wide : Box t (neg (1 // 32)) (17 // 16) = wider t (neg (1 // 64)) (65 // 64) (neg (1 // 32)) (17 // 16) T_in
+        (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+    ( multiplied t t r _ _ (neg (3 // 128)) (133 // 128) (neg (1 // 32)) (17 // 16) steps i i (L.1, H.1) (L.1, H.1) m32 p17
+        (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+        (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+        near (corner _ _ l u l u) (corner _ _ l u v h) (corner _ _ v h l u) (corner _ _ v h v h) (λ _. wide) (λ _. wide)
+    , λ one. subst⁻¹ (λ z. Box z 𝟙 𝟙) (exactly one) one )
+  where
+    corner : (p q : ℚ) → neg (1 // 64) ≤ p → p ≤ 65 // 64 → neg (1 // 64) ≤ q → q ≤ 65 // 64
+        → (neg (3 // 128) ≤ p * q) × (p * q ≤ 133 // 128)
+    corner p q a b c d = (lin (a ✕ d & b ✕ c & a ✕ c & b ✕ d & a & b & c & d) (reify atom) unfold follows in tt, lin (a ✕ d & b ✕ c & a ✕ c & b ✕ d & a & b & c & d) (reify atom) unfold follows in tt)
+
+    near : (q : ℚ) → neg (3 // 128) ≤ q → q ≤ 133 // 128 → (neg (1 // 32) < fl binary64 q) × (fl binary64 q < 17 // 16)
+    near q a b =
+        let size : abs q ≤ nat 2 = to_abs _ _ (lin (a & b) (reify atom) unfold follows in tt) in
+        (lin (rounding q & size & a) (reify atom) unfold follows in tt, lin (rounding q & size & b) (reify atom) unfold follows in tt)
+
+    exactly : Box t 𝟙 𝟙 → r ≡ t
+    exactly (L, H, o, l, h) =
+        let i : InOrder t = (L.0, H.0, o) in
+        let some : ¬ OnlyHolds t 𝟘 = λ z. absurd (lin (z.2 & l) (reify atom) unfold follows in tt) in
+        ((steps.1 i i).1 some some).0
+          (L.0, H.0, ≤_antisymm _ _ (lin (o & h) (reify atom) unfold follows in tt) l, ≤_antisymm _ _ h (lin (o & l) (reify atom) unfold follows in tt))
+
+-- The float root of a number from 3/4 to 7/2
+root_value : (x : Float) → IsFinite x → 3 // 4 ≤ val x → val x ≤ 7 // 2
+    → Good (sqrt x) × (val (sqrt x) ≡ fl binary64 (root_to_round (val x))) × (𝟘 ≤ val (sqrt x)) × (val (sqrt x) ≤ 61 // 32)
+root_value x X low high = split (le x (lit 0)) refl
+  where
+    G : ℚ
+    G = val x
+
+    up : 𝟘 ≤ G
+    up = lin low (reify atom) unfold follows in tt
+
+    o : ℚ
+    o = root_to_round G
+
+    split : (b : Bool) → le x (lit 0) ≡ b → let r = cond b (lit 0) (F.sqrt binary64 x) in
+        Good r × (val r ≡ fl binary64 o) × (𝟘 ≤ val r) × (val r ≤ 61 // 32)
+    split true is = absurd (lin ((le_iff x (lit 0) X tt).0 (subst⁻¹ T is tt) & zero_val & low) (reify atom) unfold follows in tt)
+    split false _ =
+        let (small, _) = root_squares G up in
+        let (above, below) = root_to_round_near G in
+        let r0 = root_nonneg G in
+        let most : root G ≤ 15 // 8 = ≤_of_squares ℚ_algebra (root G) (15 // 8) (//_nonneg 15 8)
+          (lin (small & high) (reify atom) unfold follows in tt) in
+        let o0 : 𝟘 ≤ o = lin (r0 & above) (reify atom) unfold follows in tt in
+        let size : abs o ≤ 121 // 64 = to_abs _ _ (lin (most & below & o0) (reify atom) unfold follows in tt) in
+        let (F, is) = sqrt_val binary64 x X up (in_range o (lin size (reify atom) unfold follows in tt)) in
+        ( (F, sqrt-fits binary64 x), is, subst⁻¹ (λ z. 𝟘 ≤ z) is (fl_nonneg binary64 o o0)
+        , lin (rounding o & is & size & most & below) (reify atom) unfold follows in tt )
+
+rooted : (s r : Ivl) → RootsSteps s r → Box s (3 // 4) (7 // 2) → Box r (neg (1 // 64)) (nat 2)
+rooted s r steps S =
+    let (L, H, o, l, h) = S in
+    let (A, a_is, a0, a1) = root_value s.lo L.0 l (lin (o & h) (reify atom) unfold follows in tt) in
+    let (B, b_is, b0, b1) = root_value s.hi H.0 (lin (o & l) (reify atom) unfold follows in tt) h in
+    let mono = fl_mono binary64 _ _ (round_order (val s.lo) (val s.hi) (lin l (reify atom) unfold follows in tt) o) in
+    let ordered : Ordered (sqrt s.lo) (sqrt s.hi) = (A.0, B.0, lin (mono & a_is & b_is) (reify atom) unfold follows in tt) in
+    let (t, step, lo_is, hi_is) = (steps.1 (order s _ _ S)).2 (λ none. absurd (lin (none & o & l) (reify atom) unfold follows in tt)) in
+    let (TL, TH, t_o, tl, th) = stepped _ _ t _ _ _ _ step ordered m64 p2
+      (lin a0 (reify atom) unfold follows in tt) (lin b1 (reify atom) unfold follows in tt) in
+    let up : 𝟘 ≤ val t.hi = lin (b0 & (step.0 ordered).1.above TH.0) (reify atom) unfold follows in tt in
+    let chosen = cond_in (λ z. Good z × (val z ≤ val t.hi) × (neg (1 // 64) ≤ val z)) (lt (lit 0) t.lo || F.is_nan (lit 0)) t.lo (lit 0)
+      (TL, t_o, tl) (zero_good, lin (up & zero_val) (reify atom) unfold follows in tt, lin zero_val (reify atom) unfold follows in tt) in
+    let (R, r_o, rl) = subst⁻¹ (λ z. Good z × (val z ≤ val t.hi) × (neg (1 // 64) ≤ val z)) lo_is chosen in
+    (R, subst⁻¹ Good hi_is TH, subst⁻¹ (λ z. val r.lo ≤ val z) hi_is r_o, rl, subst⁻¹ (λ z. val z ≤ nat 2) hi_is th)
+
+-- The root times the largest size
+scaled : (x : Ivl) (m : Float) (r : Ivl) → MulsSteps x (point m) r → Box x (neg (1 // 64)) (nat 2) → Good m → 𝟘 < val m → val m ≤ nat (2 ^ 1019)
+    → IsFinite r.hi
+scaled x m r steps X M up top =
+    let (L, H, o, l, h) = X in
+    let m0 : 𝟘 ≤ val m = lin up (reify atom) unfold follows in tt in
+    let low = corner (val x.lo) m0 l (lin (o & h) (reify atom) unfold follows in tt) in
+    let high = corner (val x.hi) m0 (lin (o & l) (reify atom) unfold follows in tt) h in
+    let result = multiplied x (point m) r _ _ (neg (nat (2 ^ 1020))) (nat (2 ^ 1020)) (neg (nat (2 ^ 1021))) (nat (2 ^ 1021)) steps
+        (order x _ _ X) (M.0, M.0, ≤_refl ℚ_algebra _) (L.1, H.1) (M.1, M.1) minus_huge huge
+        (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+        (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+        near low low high high
+        (λ _. (M, M, ≤_refl ℚ_algebra _, lin m0 (reify atom) unfold follows in tt, lin top (reify atom) unfold follows in tt))
+        (λ _. wider x (neg (1 // 64)) (nat 2) _ _ X (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)) in
+    result.1.0
+  where
+    corner : (p : ℚ) → 𝟘 ≤ val m → neg (1 // 64) ≤ p → p ≤ nat 2 → (neg (nat (2 ^ 1020)) ≤ p * val m) × (p * val m ≤ nat (2 ^ 1020))
+    corner p m0 a b = (lin (a ✕ m0 & top) (reify atom) unfold follows in tt, lin (b ✕ m0 & top) (reify atom) unfold follows in tt)
+
+    near : (q : ℚ) → neg (nat (2 ^ 1020)) ≤ q → q ≤ nat (2 ^ 1020) → (neg (nat (2 ^ 1021)) < fl binary64 q) × (fl binary64 q < nat (2 ^ 1021))
+    near q a b =
+        let size : abs q ≤ nat (2 ^ 1020) = to_abs _ _ (lin (a & b) (reify atom) unfold follows in tt) in
+        (lin (rounding q & size & a) (reify atom) unfold follows in tt, lin (rounding q & size & b) (reify atom) unfold follows in tt)
+
+-- ---- The sum of the three squares
+
+-- A square is from -1/32 to 17/16, and exactly 1 when `top` holds.
+abbrev pub Square : Ivl → Type 0 → Type 0
+Square s top = Box s (neg (1 // 32)) (17 // 16) × (top → Box s 𝟙 𝟙)
+
+pub one_square : (x y : Float) (from scale t s : Ivl) → from ≡ point x → scale ≡ point y → DividesSteps from scale t → MulsSteps t t s
+    → Good x → Good y → 𝟘 ≤ val x → val x ≤ val y → 𝟘 < val y → Square s (val x ≡ val y)
+one_square x y from scale t s from_is scale_is divides multiplies X Y x0 xy y0 =
+    let steps = subst₂ (λ i j. DividesSteps i j t) from_is scale_is divides in
+    let (T_box, T_one) = divided x y t steps X Y x0 xy y0 in
+    let (S_box, S_one) = squared t s multiplies T_box in
+    (S_box, λ same. S_one (T_one same))
+
+pub three_sum : (P Q R : Type 0) (a b c s r : Ivl) → Square a P → Square b Q → Square c R → P ⊎ Q ⊎ R
+    → AddsSteps a b s → AddsSteps s c r → Box r (3 // 4) (7 // 2)
+three_sum P Q R a b c s r (A, A1) (B, B1) (C, C1) which first second = pick which
+  where
+    tail : Box s (7 // 8) (9 // 4) → Box r (3 // 4) (7 // 2)
+    tail S = added s c r (7 // 8) (9 // 4) (neg (1 // 32)) (17 // 16) _ _ (3 // 4) (7 // 2) second S C p34 p72
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt)
+
+    pick : P ⊎ Q ⊎ R → Box r (3 // 4) (7 // 2)
+    pick (inl p) = tail (added a b s 𝟙 𝟙 (neg (1 // 32)) (17 // 16) _ _ (7 // 8) (9 // 4) first (A1 p) B p78 p94
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt))
+    pick (inr (inl q)) = tail (added a b s (neg (1 // 32)) (17 // 16) 𝟙 𝟙 _ _ (7 // 8) (9 // 4) first A (B1 q) p78 p94
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt))
+    pick (inr (inr z)) =
+      let S = added a b s (neg (1 // 32)) (17 // 16) (neg (1 // 32)) (17 // 16) _ _ (neg (1 // 8)) (9 // 4) first A B m8 p94
+            (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+            (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+            (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+            (lin tt (reify atom) unfold follows in tt) in
+      added s c r (neg (1 // 8)) (9 // 4) 𝟙 𝟙 _ _ (3 // 4) (7 // 2) second S (C1 z) p34 p72
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+      (lin tt (reify atom) unfold follows in tt)
+
+pub finite_result : (sum root scale result : Ivl) (m : Float) → Box sum (3 // 4) (7 // 2) → RootsSteps sum root → scale ≡ point m → MulsSteps root scale result
+    → Good m → 𝟘 < val m → val m ≤ nat (2 ^ 1019) → IsFinite result.hi
+finite_result sum root scale result m S roots scale_is multiplies M up top =
+    scaled root m result (subst (λ i. MulsSteps root i result) scale_is multiplies) (rooted sum root roots S) M up top
+
+-- One of the three sizes is the largest size.
+pub which_top : (x y z : Float) → let m = greatest (greatest x y) z in (val x ≡ val m) ⊎ (val y ≡ val m) ⊎ (val z ≡ val m)
+which_top x y z =
+    cond_in Top _ (greatest x y) z (cond_in Top _ x y (inl refl) (inr (inl refl))) (inr (inr refl))
+  where
+    Top : Float → Type 0
+    Top m = (val x ≡ val m) ⊎ (val y ≡ val m) ⊎ (val z ≡ val m)
