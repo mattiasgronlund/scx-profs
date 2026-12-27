@@ -44,6 +44,11 @@ These promises also hold on wasm32, which has no fused multiply-add. The proofs 
 The Rust files here are the version that the proofs are about. SCX does not have all of it: the changes go there
 in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd`.
 
+SCX `main` at `b135c540ef` has the parts `slow-roots` and `slow-last` of the table below. In `fmath/`, all files here are
+the files of that commit, but for these: `accurate.rs`, `degrees.rs`, `erf.rs`, `exp.rs`, `gamma.rs`, `hyper.rs`,
+`inverse.rs`, `log.rs`, `pow.rs`, `tables.rs` and `trig.rs`. They have the proved text of changes that SCX does not have
+yet. In `accurate.rs`, only `erfc` and `ln_gamma` with their helpers differ.
+
 ## Run the checks
 
 1. Compare the texts. You need only Python 3.9 or later:
