@@ -15,7 +15,7 @@ BOUNDED = (
     "mul", "mul_wide", "add_scaled", "plus_scaled", "sub", "add", "det3", "det4_minors", "det4_along",
 )  # fmt: skip
 ALGEBRA = (
-    "mul", "add_scaled", "constant", "add", "sub", "deriv_u", "deriv_v", "scale", "transpose_uv", "flip_v", "div_v1",
+    "mul", "add", "sub", "add_scaled", "constant", "deriv_u", "deriv_v", "scale", "transpose_uv", "flip_v", "div_v1",
 )  # fmt: skip
 PLAIN = (
     "pascal_rows", "pascal", "pascal_wide", "binomial", "tabled", "binomials", "product_rounding", "rounded_up",
@@ -45,6 +45,7 @@ UNIT = Unit(
     structs={("lib", "Bernstein2"): "bernstein", ("lib", "Bounded"): "bernstein",
              ("lib", "RootLimits"): "bernstein", ("lib", "Roots"): "bernstein"},
     enums={("lib", "Half"): "bernstein"},
+    traits={("lib", "Algebra"): ("bernstein", ALGEBRA, ())},
     imports={},
     fixed={},
     heads={
