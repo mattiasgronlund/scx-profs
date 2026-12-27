@@ -1,0 +1,22 @@
+"""The unit of `proofs/regularized` for `compare.py`."""
+from units import Unit
+
+UNIT = Unit(
+    name="regularized",
+    generic=True,
+    rust={"regularized": "crates/scx-num/src/regularized.rs"},
+    rattle={"lib": "proofs/regularized/src/lib.rt"},
+    functions={("lib", n): "regularized" for n in ("damped_least_squares", "dot", "RegularizedError::kind", "RegularizedError::name")},
+    enums={("lib", "RegularizedError"): "regularized"},
+    imports={"regularized": {"fmt": "core", "ErrorKind": "crate::error"}},
+    fixed={},
+    heads={
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use errors::ErrorKind; type Real = MaybeNan<f64>;',
+    },
+    rattle_only={
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
+    },
+    left_out={"regularized": ("<RegularizedError as fmt::Display>", "<RegularizedError as std::error::Error>")},
+    complete=("regularized",),
+)
