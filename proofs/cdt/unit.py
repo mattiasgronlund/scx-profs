@@ -149,10 +149,11 @@ UNIT = Unit(
         ("watch", "BLOCK"): "replay",
     },
     different={
-        ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..NONE` stands for `0..`, the struct `Takes` stands for the closure of `visit_fan`, `HALF` stands for `0.5`, and it calls `Cdt::takes`"),
+        ("refine", "Triangulation::refine_kept_observing"): ("cdt", "the range `0..NONE` stands for `0..`. With 2^32 - 1 triangles, which a mesh of 2^31 - 1 points has, `0..` of Rust adds 1 to `u32::MAX`: it panics where the overflow checks are on. The other text is the same"),
         ("refine", "Triangulation::refine_kept"): ("cdt", "it is the same, and it calls `Triangulation::refine_kept_observing`"),
     },
     helpers={
+        ("lib", "fn has_room"): "its `requires` shows that `0..NONE` and `n..NONE` have an item for each point (rule 204)",
         ("constrain", "impl for <Pushes<'a> as Drop>"): "`Cdt::fan` uses it in place of a closure",
         ("constrain", "impl for <Pushes<'a> as FnMut<(Round,)>>"): "`Cdt::fan` uses it in place of a closure",
         ("constrain", "impl for <Leaves<'a> as Drop>"): "`Cdt::side` uses it in place of a closure",

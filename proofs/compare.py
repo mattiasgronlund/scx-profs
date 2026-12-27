@@ -191,7 +191,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 85. `fn g<I: Iterator<Item = T>>(v: I)` is `fn g(v: impl Iterator<Item = T>)`, also for `IntoIterator`, with the limits of rule 64.
 86. A function `f` of Rattle whose fixed text only gives its arguments to `fmath_x::f`, and gives back the same bits, stands for
     `fmath::f` of Rust. Its text can also be `S::new(x, y).m()`, where `vectors` in `units.py` names the Rust file of `S`,
-    `new` only makes `S { x, y }`, and `m` only gives `self.x` and `self.y` to `fmath::f`.
+    `new` only makes `S { x, y }`, and `m` only gives `self.x` and `self.y` to `fmath::f`. The body binds the name `f` nowhere, or
+    only in `let f = f(..)`: then `f` is the function in the value of this `let`, and it stands for `fmath::f` only there.
 87. A parameter `impl IntoIterator<Item = T>` of Rust can be `[T; n]` in Rattle. The proof is then only for that type, and the
     `into_iter` of an array gives its items in turn.
 88. A body that a trait of Rust gives to `f`, and that no `impl` of Rattle shows (rule 75), is `the body of f` in the third part
@@ -467,11 +468,11 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     is `iter_mut`.
 203. `let n = E;` gives `n` its meaning in the rest of its block, and not the function `n` of the file. The body has no other binding of `n`, and each other `n` comes after this `let` in the same block. It is not a call, a path
     or a macro. The two bodies have the same tokens, so this is true in the two texts.
-204. `debug_assert!(x.len() < N as usize); for (i, p) in (0..N).zip(&x)` is `for (i, p) in (0..).zip(&x)`, and `debug_assert!(n as usize + x.len() < N as usize); for (i, p) in (n..N).zip(&x)` is `for (i, p) in (n..).zip(&x)`.
-    The assertion comes directly before the statement, which can also start with `let` or `if let`, and it is not in the Rust text. Rattle refuses an `assert` that can be false in a function that does not panic, so the function is
-    `#[total]`, or its contract has `panics_only_if { ⊥ }`. Then `zip` ends before the range does, and Rust adds 1 to a number below `N` only. `N` is a compared constant with the type `u32`, `u64` or `usize`, and nothing in the body binds this name. `x` is a parameter `&[T]`, or the only `let` of `x` gives it
+204. `has_room(0, x.len(), N); for (i, p) in (0..N).zip(&x)` is `for (i, p) in (0..).zip(&x)`, and `has_room(n, x.len(), N); for (i, p) in (n..N).zip(&x)` is `for (i, p) in (n..).zip(&x)`. The Rattle file has `HAS_ROOM`:
+    an empty function that requires `n + x.len() < N`, and Rattle proves the `requires` of each call. The call comes directly before the statement, which can also start with `let` or `if let`. Then `zip` ends before the range does,
+    and Rust adds 1 to a number below `N` only. `N` is a compared constant with the type `u32`, and nothing in the body binds this name. `x` is a parameter `&[T]`, or the only `let` of `x` gives it
     the value of a compared function of the Rust file: `g(..)` with a result `Vec<T>`, or `self.a.g(..)?` with a result `Result<Vec<T>, E>`, where the `struct` shows the type of `a`. So `x.len()` is the number of the items.
-    The Rust text shows the type of the range, which is the type of `N`: the known type of `n`, a closure `.map(|(i, p): (u32, T)|`, `.filter_map(..)` or `.find_map(..)` directly after the `zip`,
+    The Rust text shows that the range has the type `u32`, which is the type of `N`: the known type of `n`, a closure `.map(|(i, p): (u32, T)|`, `.filter_map(..)` or `.find_map(..)` directly after the `zip`,
     or `if let Some(s) = v.get_mut(E) { *s = i; }` in the loop, with `let mut v = vec![0_u32; E];`.
 205. `T::f` is the same function in the two texts if a unit compares the type `T`, and the function `T::f`. The `impl T` of Rattle can be in another file than `T`: the name `T` of this file, and of the Rust file with the function, is the compared type.
     A type has only one function `f` that is not from a trait, and it comes before a function of a trait.
@@ -3647,14 +3648,14 @@ def of_f64(unit, file, ts, i):  # rule 57
     return [*call[:4], *given, P[")"]], j
 
 
-def of_fmath(unit, file, paths, ts, i):  # rule 86
+def of_fmath(unit, file, paths, own, ts, i):  # rule 86
     """`f(..)` is `fmath_x::f(..)`, where the text of `f` in `fixed` only gives its arguments to `fmath_x::f`."""
     if starts(ts, i, "crate::fmath::") and "fmath" in unit.rattle and ts_at(ts, i - 1) != P["::"]:  # The module of this crate.
         file, i = "fmath", i + 4
     f = ts_at(ts, i)
     if not f or f[0] != "id" or ts_at(ts, i + 1) != P["("] or f not in paths:
         return None
-    if file != "fmath" and ts_at(ts, i - 1) in (P["."], P["::"], word("fn")):
+    if file != "fmath" and ts_at(ts, i - 1) in (P["."], P["::"], word("fn")) or f in own and ts[max(i - 3, 0) : i] != [word("let"), f, P["="]]:
         return None
     text = toks(unit.fixed.get((file, f[1]), ""))
     text = [t for n, t in enumerate(text) if n not in last_commas(text)]
@@ -6044,37 +6045,44 @@ def gives_list(unit, rust_file, name, f, ts, i, x):  # rule 204
     return starts(Generic(one(unit, rust_file, "fn", g[1]), False).result, 0, want)
 
 
-def no_panic(item):  # rule 204
-    """Whether the contract of a Rattle function says that it does not panic."""
-    return item.total or any(starts(item.ts, k, "panics_only_if { ⊥ }") for k in range(len(item.ts)))
+# The function of rule 204. Rattle proves its `requires` at each call, also in a function that can panic.
+HAS_ROOM = "fn has_room(_first: u32, _count: usize, _most: u32) requires { _first + _count < _most } { }"
 
 
-UNSIGNED = {"u32", "u64", "usize"}  # rule 204
+def has_room(unit, file, f):  # rule 204
+    """Whether the name `has_room` in the body `f` of the Rattle file is the function with the text `HAS_ROOM`."""
+    full, name = found_in(unit, file).get("has_room"), word("has_room")
+    homes = [r for r, path in unit.rattle.items() if full == f"{module(path)}::has_room"]
+    if len(homes) != 1 or bound_times(f, name):
+        return False
+    made = one(unit, homes[0], "fn", "has_room")
+    return made.total and made.ts == toks(HAS_ROOM)
 
 
-def without_end(unit, rust_file, name, f, rust, ts, i):  # rule 204
-    """`debug_assert!(x.len() < N as usize); for p in (0..N).zip(x) {` is `for p in (0..).zip(x) {`, also with `n as usize + x.len()` and `n..N`."""
-    if ts[i] != word("debug_assert") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+def without_end(unit, file, rust_file, name, f, rust, ts, i):  # rule 204
+    """`has_room(n, x.len(), N); for p in (n..N).zip(x) {` is `for p in (n..).zip(x) {`."""
+    if not starts(ts, i, "has_room(") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]) or ts_at(ts, i + 2)[:2] != ("i", 0) and ts[i + 2][0] != "id":
         return None
-    first, x, last = next(((n, *y) for n, y in ((None, holes(ts, i, "debug_assert!(_1.len() < _2 as usize);")),) if y), None) or holes(
-        ts, i, "debug_assert!(_1 as usize + _2.len() < _3 as usize);"
-    ) or (None, None, None)
-    homes = [q for (_, n), q in unit.consts.items() if x and n == last[1]]
-    if len(homes) != 1 or bound_times(f, last) or one(unit, homes[0], "const", last[1]).ts[2:4] not in [[P[":"], word(n)] for n in UNSIGNED] or not gives_list(unit, rust_file, name, f, ts, i, x):
+    first, found = ts[i + 2], holes(ts, i + 3, ", _1.len(), _2);")
+    if not found or not has_room(unit, file, f):
         return None
-    j = end(ts, i + 2) + 1
+    x, last = found
+    homes = [q for (_, n), q in unit.consts.items() if n == last[1]]
+    if len(homes) != 1 or bound_times(f, last) or one(unit, homes[0], "const", last[1]).ts[2:4] != toks(": u32") or not gives_list(unit, rust_file, name, f, ts, i, x):
+        return None
+    j = i + 3 + len(toks(", _1.len(), _2);"))
     loop = ts_at(ts, j) == word("for")
     if not loop and not starts(ts, j, "let") and not starts(ts, j, "if let"):
         return None
     k = find(ts, (word("in") if loop else P["="],), j) + 1
-    start, m = first or ("i", 0), k + 8
-    if ts[k:m] != [P["("], start, ("p", ".."), last, *toks(").zip(")]:
+    m = k + 8
+    if ts[k:m] != [P["("], first, ("p", ".."), last, *toks(").zip(")]:
         return None
     m += ts_at(ts, m) == P["&"]
     if ts[m : m + 2] != [x, P[")"]]:
         return None
     m += 2
-    if first:
+    if first[0] == "id":
         typed, stop = f.known_type(first, (), ts), m
     elif loop:
         typed, stop = placed_number(f, rust, ts, j, k, m), m + 1
@@ -6082,13 +6090,13 @@ def without_end(unit, rust_file, name, f, rust, ts, i):  # rule 204
         of = ts_at(ts, m + 1)
         typed = of in map(word, ("map", "filter_map", "find_map")) and starts(ts, m, f".{of[1]}(|(") and end(ts, m + 4) == m + 9 + (ts_at(ts, m + 7) == P["&"])
         stop = end(ts, m + 4) + 4
-        typed = typed and starts(ts, stop - 4, ": (") and ts[stop - 2][0] == "id" and ts[stop - 2][1] in UNSIGNED and ts[stop - 1] == P[","]
-    out = [*ts[j:k], P["("], start, ("p", ".."), *toks(").zip(")]
+        typed = typed and starts(ts, stop - 4, ": (u32,")
+    out = [*ts[j:k], P["("], first, ("p", ".."), *toks(").zip(")]
     return (out, k + 8) if typed and has_part(rust, [*out, *ts[k + 8 : stop]]) else None
 
 
 def placed_number(f, rust, ts, j, k, m):  # rule 204
-    """Whether the block of `for (r, p) in .. {` at `j` has `if let Some(s) = v.get_mut(E) { *s = r; }`, where `let mut v = vec![0_T; E];` shows the type of `r`."""
+    """Whether the block of `for (r, p) in .. {` at `j` has `if let Some(s) = v.get_mut(E) { *s = r; }`, where `let mut v = vec![0_u32; E];` shows the type of `r`."""
     r = ts_at(ts, j + 2)
     if ts_at(ts, j + 1) != P["("] or r[0] != "id" or ts_at(ts, j + 3) != P[","] or ts_at(ts, m) != P["{"] or bound_times(f, r) != 1:
         return False
@@ -6100,7 +6108,7 @@ def placed_number(f, rust, ts, j, k, m):  # rule 204
         if ts[a : a + 7] != [P["{"], ("p", "*"), s, P["="], r, P[";"], P["}"]] or of is None:
             continue
         made = ts[of : of + 9]
-        if made[:3] == [*toks("let mut"), v] and made[3:7] == toks("= vec![") and ts[of + 7][0] == "k" and ts[of + 7][2] in UNSIGNED and ts[of + 8] == P[";"] and has_part(rust, made):
+        if made == [*toks("let mut"), v, *toks("= vec![0_u32;")] and has_part(rust, made):
             return True
     return False
 
@@ -6234,7 +6242,9 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     if a.body and b.body:
         b.body = scan(b.body, functools.partial(of_twin, unit, file, name, ()))
         paths = {t for n, t in enumerate(a.body) if a.body[n - 2 : n] == toks("fmath::")}
-        b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - {*b.bound(), *sum(bindings(b.body), [])}))
+        bound = {*b.bound(), *sum(bindings(b.body), [])}
+        own = {f for f in paths & bound if bound_times(b, f) == 1 and has_part(b.body, [word("let"), f, P["="], f])}
+        b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - (bound - own), own))
         if toks(unit.fixed.get((file, "call_failed"), "")) == CALL_FAILED:
             b.body = scan(b.body, failed_call)
         b.body = of_visit(unit, file, of_low_half(unit, file, of_signs(unit, file, rust_file, b)))
@@ -6280,8 +6290,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_all_numbers, unit, rust_file, b, a.body))
             b.body = scan(b.body, functools.partial(of_lent_list, a.body))
             b.body = scan(b.body, functools.partial(emptied, unit, rust_file, b, a.body))
-            if no_panic(item):
-                b.body = scan(b.body, functools.partial(without_end, unit, rust_file, name, b, a.body))
+            b.body = scan(b.body, functools.partial(without_end, unit, file, rust_file, name, b, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
         b.body = scan(b.body, functools.partial(same_variant, unit, rust_file, a.body))
         b.body = scan(b.body, functools.partial(of_closure, unit, file))
