@@ -303,4 +303,65 @@ impl Cdt {
         }
         Err(CdtError::Lost)
     }
+
+    // With a watcher `()` whose methods are `#[total]`, this function is `#[total]` also.
+    fn clear(
+        &mut self,
+        a: u32,
+        b: u32,
+        sides: Vec<(u32, u32)>,
+        budget: &mut Budget,
+    ) -> Result<Vec<(u32, u32)>, CdtError>
+        requires valid { specs.Valid self.old }
+        requires crossing { specs.AllParted self.old.p a b sides }
+        requires small { 16 * length sides * length sides + 64 < 18446744073709551616 }
+        ensures valid { specs.Valid self.new }
+        ensures same { (self.new.p ≡ self.old.p) × (self.new.n ≡ self.old.n) × (length self.new.tris ≡ length self.old.tris) }
+        ensures ends { (made : List (ℕ × ℕ)) → result ≡ Ok made → specs.Clears self.old a b self.new made × (length made ≡ length sides) }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → ((made : List (ℕ × ℕ)) × specs.Clears self.old a b self.new made)
+              × ((e ≡ types.Lost) ⊎ (e ≡ types.Exhausted (record { limit = budget.old.limit })))
+        }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+    {
+        let cap = 16 * sides.len() * sides.len() + 64;
+        let mut queue: VecDeque<(u32, u32)> = sides.into();
+        let mut made = Vec::new();
+        let mut turns = 0;
+        while let Some((x, y)) = queue.pop_front() {
+            turns += 1;
+            if turns > cap {
+                return Err(CdtError::Lost);
+            }
+            let (t, k) = match self.side(x, y)? {
+                Some(s) => s,
+                None => self.side(y, x)?.ok_or(CdtError::Lost)?,
+            };
+            let Tri {
+                v: [p, x, y],
+                n: [u, ..],
+                ..
+            } = self.tri(t)?.turned(k);
+            let [q, ..] = self.facing(t, u)?.0.v;
+            // The quadrilateral (p, x, q, y), counter-clockwise; strictly convex when both
+            // new triangles are.
+            let convex = self.orient(p, x, q)? == Ordering::Greater
+                && self.orient(q, y, p)? == Ordering::Greater;
+            if !convex {
+                queue.push_back((x, y));
+                continue;
+            }
+            self.flip(t, k, budget, &mut ())?;
+            let (sp, sq) = (self.orient(a, b, p)?, self.orient(a, b, q)?);
+            let crosses = (sp == Ordering::Less && sq == Ordering::Greater)
+                || (sp == Ordering::Greater && sq == Ordering::Less);
+            if crosses {
+                queue.push_back((p, q));
+            } else {
+                made.push((p, q));
+            }
+        }
+        Ok(made)
+    }
 }
