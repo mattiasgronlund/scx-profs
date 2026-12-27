@@ -120,6 +120,7 @@ UNIT = Unit(
             " not say what is in `end` after it. Rattle has a `for` loop with the same body",
         ),
         ("lib", "Chain::effects"): ("chain", "it is the same, and it calls `Chain::read`"),
+        ("lib", "Chain::verdict"): ("chain", "it is the same, and it calls `Ask::run` and `Found::verdict`"),
         ("search_rt", "Work::read"): ("search", "it is the same, and it calls `Chain::read`"),
         ("search_rt", "Hunt::bound"): ("search", PART),
         ("search_rt", "Hunt::is_kept"): ("search", "it is the same, and it calls `Hunt::bound`"),
@@ -147,10 +148,11 @@ UNIT = Unit(
             "<ChainError as fmt::Display>",
             "<ChainError as core::error::Error>",
             "fn Chain::range",
-            "fn Chain::verdict",
         ),
     },
     helpers={
+        ("lib", "fn Chain::range"): "it has the text of Rust, and it calls `Ask::run`. In `different`, it must also be in `NOT_CALLED` of `units.py`"
+        " for `krawczyk.rs`, which has a call `self.range()`",
         ("search_rt", "const ZERO"): "a name for `0.0`: only a function of `different` uses it",
     },
     complete=("chain", "search"),

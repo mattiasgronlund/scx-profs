@@ -687,6 +687,7 @@ impl Chain {
         ensures { elim result [ Ok c ↦ specs.IsChainOf links inputs c | Err _ ↦ Unit {0} ] }
         ensures ready { elim result [ Ok c ↦ specs.ArePrepared inputs links c.ready | Err _ ↦ Unit {0} ] }
         ensures exact { elim result [ Ok c ↦ specs.Paired (specs.Prepares inputs) links c.ready | Err _ ↦ Unit {1} ] }
+        ensures well { elim result [ Ok c ↦ specs.IsWell c | Err _ ↦ Unit {1} ] }
     {
         if links.len() > MAX_LINKS {
             return Err(ChainError::TooManyLinks { links: links.len() });
@@ -759,6 +760,95 @@ impl Chain {
             return Err(ChainError::TooLarge);
         }
         Ok(Effects { value, by_input })
+    }
+
+    #[total]
+    pub fn range<level l>(
+        &self,
+        measure: Measure,
+        inputs: &[Ivl],
+        gap: Real,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Range, ChainError>
+    where l >= 1, logic l,
+        // Without a limit on the work, the count of the parts must stay below 2^64.
+        requires { specs.Countable self.now.inputs inputs.now budget.old }
+        ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures checked {
+            elim result [ Ok _ ↦ specs.IsBox self.now.inputs inputs.now × (specs.checked_gap gap ≡ Ok gap) | Err _ ↦ Unit {0} ]
+        }
+        // For each exact chain and measure that the inputs stand for, the bounds hold the exact result on the box.
+        ensures exact {
+            specs.IsWell self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) → specs.IsExactOf self.now measure f → specs.IsRange f inputs.now it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // Why the search stopped
+        ensures ends { elim result [ Ok it ↦ specs.RangeEnds self.now gap budget.new it | Err _ ↦ Unit {0} ] }
+    {
+        let question = measure.question()?;
+        self.check_ranges(inputs)?;
+        search::Ask {
+            chain: self,
+            question,
+            limits: None,
+            gap: checked_gap(gap)?,
+            most_parts: MAX_PARTS,
+        }
+        .run(inputs, budget, stop)
+        .map(search::Found::range)
+    }
+
+    #[total]
+    pub fn verdict<level l>(
+        &self,
+        measure: Measure,
+        inputs: &[Ivl],
+        limits: Ivl,
+        gap: Real,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Verdict, ChainError>
+    where l >= 1, logic l,
+        // Without a limit on the work, the count of the parts must stay below 2^64.
+        requires { specs.Countable self.now.inputs inputs.now budget.old }
+        ensures spends { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures checked {
+            elim result [
+                | Ok _ ↦ specs.IsBox self.now.inputs inputs.now × (specs.checked_gap gap ≡ Ok gap) × (specs.le limits.lo limits.hi ≡ true)
+                | Err _ ↦ Unit {0}
+            ]
+        }
+        // `Within`: each exact result on the box keeps the limits. `Outside`: the exact result at the point breaks them.
+        ensures exact {
+            specs.IsWell self.now →
+            elim result [
+                | Ok it ↦ (f : specs.Points → specs.ℝ) → specs.IsExactOf self.now measure f → specs.IsVerdict f inputs.now (Some limits) it
+                | Err _ ↦ Unit {1}
+            ]
+        }
+        // Why the search stopped. This says which limit gives `Undecided`.
+        ensures ends { elim result [ Ok it ↦ specs.VerdictEnds self.now measure limits gap budget.new it | Err _ ↦ Unit {1} ] }
+    {
+        let question = measure.question()?;
+        self.check_ranges(inputs)?;
+        // `!(lo <= hi)`: a NaN end fails it too
+        let ordered = limits.lo <= limits.hi;
+        if !ordered {
+            return Err(ChainError::Limits);
+        }
+        search::Ask {
+            chain: self,
+            question,
+            limits: Some(limits),
+            gap: checked_gap(gap)?,
+            most_parts: MAX_PARTS,
+        }
+        .run(inputs, budget, stop)
+        .map(search::Found::verdict)
     }
 
     #[total]
