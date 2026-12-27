@@ -98,6 +98,15 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 - `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
   `scx-algo/src/hash_table.rs` calls it with a point and its voxel.
   `Extent2d` has the correct test. `Extent3d::contains_point` gives `true` for (NaN, NaN, NaN), and for each point with a NaN tolerance.
+- `Extent1d::intersect_periodic` loses common values, also for small numbers: [0, 1] and [-0.5, 3.6] with the period 2 give no interval, but [0, 1] is common.
+  [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
+  period 2, gives no [2.5, 3]). Only tests call it.
+- `Extent1d::contains_periodic_value`: 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-boolean` and `scx-local` call it with angles, where this cannot
+  occur. For an interval longer than the period, the distance to the maximum can be below -period.
+- `ParamDomain::negated`: "exact" is false by a rounding (the end is a rounded sum). `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
+  extreme periods. The report of the lane `ext1` has each case.
+- `Extent1d::snap_value` gives 5 for [0, 1], v = 5 and a tolerance that is negative or NaN, and with a tolerance above half of the length it can take the farther end.
+  `Extent1d::inversion` gives `None` for v = 1e13 in [0, 1]. `is_degenerate`, `t_left_eval` and `expanded_relative` are wrong only for extreme sizes or tolerances.
 - `Extent3d::meets_ray` and `ray_entry` can lose a hit at about 2^46 with the tolerance 0: "never skip a box prematurely" is false. A real case is a point box at 5e13,
   which the exact ray hits. `can_meet_ray` is proved to lose no hit. For a direction shorter than about 1e-162 or longer than 1e154, the entry of `ray_entry` is wrong.
   Outside `scx-num`, only tests call the two.
@@ -154,6 +163,9 @@ The SCX issue https://github.com/tangency-labs/scx/issues/878 asks the maintaine
 
 ## Open parts
 
+- `ranges`: each function of `extent1d.rs` has a copy, and `domain.rs` but for `Reach::covering` and `UvDomain::working` (in work in `extents`). Open: that `turned_back` and
+  `wrapped` hold each moved value, the distance after `turns`, and that the end of a negated period is finite. In `tol.rs`, the functions of `Length`, `Resolution`,
+  `Accuracy` and `ParamTol`, and `are_parallel` and `are_perpendicular` have no copy.
 - `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy, but for `expanded_relative` (2-D and 3-D) and `Extent2d::contains_periodic_point` (in work in
   `ranges`), `<Extent2d as ScaledZero>` (it needs `Point2::max_dimension`) and `Extent3d::cone_bound_to` (it needs `vector3d::asin`). Many contracts are formulas on doubles.
   A law on the numbers is proved for `separation_lower`, `can_meet_ray`, `intersect`, `contains_point`, `is_contained_by`, `overlaps` and `evaluate`.
