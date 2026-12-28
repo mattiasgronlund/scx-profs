@@ -23,9 +23,10 @@ UNIT = Unit(
         **{("lib", f"PointLoop::{n}"): "point_set" for n in LOOP},
     }
     | {("lib", n): "point_set" for n in ("PointSet::new",)}
-    | {("lib", n): "point_set" for n in ("least_area_direction", "PointSet::tighten", "PointSet::tight_pbox", "PointSet::tight_pbox_about",)},
+    | {("lib", n): "point_set" for n in ("least_area_direction", "rectangle_area", "PointSet::tighten", "PointSet::tight_pbox", "PointSet::tight_pbox_about",)},
     closures={
         ("lib", "least_area_direction"): ("at = |i: usize| -> [Real; 2]", "dot = |a: [Real; 2], d: [Real; 2]| -> Real", "edge = |i: usize| -> [Real; 2]"),
+        ("lib", "rectangle_area"): ("dot = |a: [Real; 2], d: [Real; 2]| -> Real",),
     },
     different={
     },
