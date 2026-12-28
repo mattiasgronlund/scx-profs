@@ -52,14 +52,6 @@ UNIT = Unit(
     },
     complete=("loop_flatten",),
     not_proved=(
-        "`flatten_closed_loops`: that the corners of a ring start at the points of its line. The contract says: a point that moves"
-        " goes to the settled place of a corner that starts at this same point. But the indices in the ring and the places of the"
-        " corners are open. Thus the contract accepts two wrong results: no point moves (with an empty map), or a point moves to"
-        " the plane of a loop of an other line. Rattle lacks two laws for"
-        " `ring.iter().map(|&p| corners.add(p)).collect()`. The contract of the closure gives each step: `corners.new` stays"
-        " the same, and `corners.old` becomes the state after `add`. But the `ensures` of `Iterator::collect` has only"
-        " `Collects`, and not `Self-Drop.dropped` of the last iterator. And the `dropped` of a closure is `Unit`, and not"
-        " `new ≡ old` for each capture by `&mut`. With both laws, the map after `collect` is the map after the last `add`",
         "`flatten_closed_loops`: which loop goes when a residual is a NaN. The contract says that a loop which did not settle"
         " goes. Rust takes a loop with a NaN first, because `abs` clears the sign of the NaN, and `total_cmp` puts it above"
         " infinity. Rattle keeps the bits of a NaN open, and thus its place in this order. If all residuals are numbers, the"

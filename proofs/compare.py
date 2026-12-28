@@ -466,6 +466,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     files without an own `iter`, `map`, `reduce` or `each_ref`, and without an own item `Vec`, `Option`, `Some` or `None`.
 209. The only argument `|x: A| f::<T>(x)` of a method is `f::<T>`, where `f` is the name of a function and not of a value in the body. The closure only gives its argument to `f`. Rattle cannot use a function that has a clause
     with a star as a closure.
+230. `S { v: { let mut w = Vec::new(); for p in I.iter() { w.push(E); } w }` is `S { v: I.iter().map(|p| E).collect()`, for the first field `v` of a compared struct `S` of the file, where the type of `v` in Rust is
+    `Vec<..>`. `collect` calls the closure for one item after the other, and keeps the values in this order. `I` is a name, or a field of one, and Rust has the same `I`, `p` and `E`. `p` is a name or `&` and a name. `E` is
+    one operand with no jump, no closure and no `;`. The name `w` has no other place in the function. The rule is only for two files without an own `iter`, `map`, `collect` or `push`, without an own `Vec`, and without `capacity`.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -5344,6 +5347,41 @@ def collected(ts, i):  # rule 147
     return [*out, v, *toks(".push("), body[-1], *toks("); }")], stop + 1
 
 
+OWN_GATHER = re.compile(r"\bfn\s+(iter|map|collect|push|from_iter)\b|\bcapacity\b")
+
+
+def gathered(unit, rust_file, f, rust, ts, i):  # rule 230
+    """`S { v: { let mut w = Vec::new(); for p in I.iter() { w.push(E); } w }` is `S { v: I.iter().map(|p| E).collect()`."""
+    if ts[i][0] != "id" or ts_at(ts, i + 1) != P["{"] or ts_at(ts, i - 1) == P["::"] or not (head := holes(ts, i + 2, "_1: { let mut _2 = Vec::new(); for")):
+        return None
+    (field, w), k = head, i + 2 + len(toks("v: { let mut w = Vec::new(); for"))
+    j = k + starts(ts, k, "&")
+    p, at = ts_at(ts, j), j + 2
+    if ts_at(ts, j + 1) != word("in") or p[0] != "id" or p in NO_CALL or p == w:
+        return None
+    over = ts[at : chain_end(ts, at)]
+    at += len(over)
+    if len(over) < 5 or over[-4:] != toks(".iter()") or any(t[0] != "id" if n % 2 == 0 else t != P["."] for n, t in enumerate(over[:-4])):
+        return None
+    if not starts(ts, at, "{") or ts_at(ts, at + 1) != w or not starts(ts, at + 2, ".push("):
+        return None
+    stop = end(ts, at + 4)
+    e, last = ts[at + 5 : stop - 1], end(ts, i + 3 + 1)
+    if ts[stop : stop + 4] != [P[";"], P["}"], w, P["}"]] or stop + 4 != last or not e or chain_end(e, 0) != len(e):
+        return None
+    if LEAVES & {*e} or {BAR, ("p", "||"), P[";"], P["{"], word("let")} & {*e} or w in NO_CALL or ts.count(w) != 3 or w in f.bound():
+        return None
+    every = [x.ts for x in items(unit.text[rust_file], False, True) if (x.kind, x.name) == ("struct", ts[i][1])]
+    if len(every) != 1 or P["{"] not in every[0] or ts[i][1] not in {m for _, m in unit.structs}:
+        return None
+    fields = [x[x[0] == word("pub") :] for x in split(every[0][find(every[0], (P["{"],), 0) + 1 : -1], P[","]) if x]
+    if [starts(x, 1, ": Vec<") for x in fields if x[0] == field] != [True]:
+        return None
+    start = [*ts[i : i + 2], field, P[":"], *over, *toks(".map(|"), *ts[k : j + 1], BAR]
+    want = ([*start, *body, *toks(").collect()")] for body in (e, [P["{"], *e, P["}"]]))
+    return next(((out, last) for out in want if has_part(rust, out)), None)
+
+
 def of_match_and_then(rust, ts, i):  # rule 148
     """`let h = match E { Ok(x) => F, Err(y) => Err(y) };` is `let h = E.and_then(|x| F);`."""
     if not starts(ts, i, "= match"):
@@ -6142,6 +6180,8 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if not {"Vec", "Ok", "Err"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec" and not {word("Vec"), word("Ok"), word("Err")} & {*a.bound()}:
             b.body = scan(b.body, functools.partial(of_match_and_then, a.body))
             a.body = scan(a.body, collected)
+        if not any(OWN_GATHER.search(unit.text[x]) for x in (rust_file, file)) and "Vec" not in found_in(unit, rust_file) and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec" and not word("Vec") in a.bound():
+            b.body = scan(b.body, functools.partial(gathered, unit, rust_file, b, a.body))
         if "Some" not in {*found_in(unit, rust_file), *found_in(unit, file)} and not own_steps(unit.text[rust_file]) and not own_steps(unit.text[file]):
             while (made := scan(b.body, functools.partial(of_zip, a.body))) != b.body:  # A loop can be in another one.
                 b.body = made
@@ -13194,6 +13234,69 @@ TAKING_WRONG = (
 )
 
 
+# The same for the rule 230.
+GATHERED_RUST = """
+pub struct Row { pub places: Vec<usize>, pub first: usize }
+pub struct Held { all: Vec<f64> }
+impl Held {
+    fn add(&mut self, x: f64) -> usize { self.all.push(x); self.all.len() }
+    pub fn row(&mut self, of: &[f64], first: usize) -> Row { Row { places: of.iter().map(|&x| self.add(x)).collect(), first } }
+}
+"""
+GATHERED_RATTLE = """
+pub struct Row { pub places: Vec<usize>, pub first: usize }
+pub struct Held { all: Vec<Real> }
+impl Held {
+    #[total]
+    fn add(&mut self, x: Real) -> usize { self.all.push(x); self.all.len() }
+    #[total]
+    pub fn row(&mut self, of: &[Real], first: usize) -> Row { Row { places: { let mut out = Vec::new(); for &x in of.iter() { out.push(self.add(x)); } out }, first } }
+}
+"""
+_GATHERED_USES = "use core::num::MaybeNan;\nuse std::vec::Vec;\ntype Real = MaybeNan<f64>;"
+GATHERED = Unit(
+    name="gathered",
+    generic=True,
+    rust={"gathered": "crates/scx-algo/src/gathered.rs"},
+    rattle={"lib": "proofs/gathered/src/lib.rt"},
+    functions={("lib", n): "gathered" for n in ("Held::add", "Held::row")},
+    structs={("lib", "Row"): "gathered", ("lib", "Held"): "gathered"},
+    imports={},
+    fixed={},
+    heads={"lib": _GATHERED_USES + " impl Held {}"},
+    text={"gathered": GATHERED_RUST, "lib": _GATHERED_USES + GATHERED_RATTLE},
+)
+GATHERED_FINE = (
+    (230, "gathered", ("|&x| self.add(x)", "|&x| { self.add(x) }")),
+    (230, "*", ("self.add(x)", "self.all.len()")),
+    (230, "gathered", ("|&x| self.add(x)", "|x| self.add(*x)")),
+    (230, "lib", ("let mut out", "let mut taken"), ("out.push", "taken.push"), ("out }", "taken }")),
+    (230, "gathered", ("of.iter().map(|&x| self.add(x)).collect()", "{ let mut out = Vec::new(); for &x in of.iter() { out.push(self.add(x)); } out }")),
+)
+GATHERED_WRONG = (
+    (230, "gathered", "of.iter().map(", "of.iter().rev().map(", "Held::row (gathered)"),
+    (230, "gathered", "of.iter().map(", "of.iter().skip(1).map(", "Held::row (gathered)"),
+    (230, "gathered", "of.iter().map(", "self.all.iter().map(", "Held::row (gathered)"),
+    (230, "gathered", "self.add(x)", "self.add(-x)", "Held::row (gathered)"),
+    (230, "gathered", "pub places: Vec<usize>", "pub places: Box<[usize]>", "Row"),
+    (230, "*", "pub places: Vec<usize>", "pub places: Box<[usize]>", "Held::row (gathered)"),
+    (230, "gathered", "pub struct Row", "pub struct Vec; pub struct Row", "Held::row (gathered)"),
+    (230, "gathered", "impl Held {", "pub trait Own { fn map(self); } impl Held {", "Held::row (gathered)"),
+    (230, "gathered", "|&x| self.add(x)", "|&x| self.add(first)", "Held::row (gathered)"),
+    (230, "lib", "for &x in of.iter()", "for &x in of.iter().rev()", "Held::row (gathered)"),
+    (230, "lib", "for &x in of.iter()", "for x in of.iter()", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "out.insert(0, self.add(x));", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "out.push(self.add(x)); out.push(self.add(x));", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "self.add(x);", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "out.push(self.add(x)); break;", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "if first == 0 { return Row { places: out, first }; } out.push(self.add(x));", "Held::row (gathered)"),
+    (230, "lib", " out }, first", " Vec::new() }, first", "Held::row (gathered)"),
+    (230, "lib", "let mut out = Vec::new();", "let mut out = Vec::new(); self.add(first);", "Held::row (gathered)"),
+    (230, "*", "self.add(x)", "self.add(out)", "Held::row (gathered)"),
+    (230, "*", "self.add(x)", "x.to_bits() as usize", "Held::row (gathered)"),
+)
+
+
 def examples():
     every = (
         ("22 to 34", EXAMPLE, FINE, WRONG),
@@ -13219,6 +13322,7 @@ def examples():
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
         ("169, 192 to 198, and 207 to 209", JOINED, JOINED_FINE, JOINED_WRONG),
+        ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
