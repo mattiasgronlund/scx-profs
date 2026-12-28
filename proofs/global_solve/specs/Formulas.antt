@@ -15,8 +15,7 @@ from Rattle.solution.types use Contact, End-Type, EndClass, Pairing, Prefer, Sol
 from Rattle.split_tree.specs.Contracts use Wired, is_leaf
 from Rattle.split_tree.types use Node, NodeId
 from Rattle.vectors.specs.Formulas use
-    cross, dot, gap, half, has_unit, larger, length_squared, moved, moved_back, perspective, perspective_point, reversed, root,
-    rotate_project_point, scaled, unit, unit_z
+    cross, dot, gap, half, larger, length_squared, moved, moved_back, perspective_point, root, rotate_project_point, scaled
 from Rattle.vectors.specs.Formulas use largest as largest_of, length as size
 from Rattle.vectors.types use Point3, Vec3
 from RattleFloats.Ieee use Float, finite, le, lt
@@ -447,23 +446,8 @@ mod _ {T : Type 0} where
 
 -- ---- The box tests
 
-abbrev pub unit_else_z : Vec3 Float → Vec3 Float
-unit_else_z v = cond (has_unit v) (unit v) unit_z
-
 abbrev pub between : Point3 Float → Point3 Float → Float
 between p q = root (length_squared (gap p q))
-
--- The two directions and their opposites, at the length of the radius.
-abbrev pub offsets : List (Vec3 Float) → Float → List (Vec3 Float)
-offsets (a ∷ b ∷ _) r = scaled a r ∷ scaled (reversed a) r ∷ scaled b r ∷ scaled (reversed b) r ∷ []
-offsets _ _ = []
-
--- The largest square of the projected offsets, or `most`. The view is a point of the plane, its normal and the eye.
-abbrev pub widest : Point3 Float → Point3 Float × Vec3 Float × Point3 Float → List (Vec3 Float) → (most : Float) → Float
-widest _ _ [] most = most
-widest c view (v ∷ rest) most =
-    let square = length_squared (perspective v c view.0 view.1 view.2) in
-    widest c view rest (cond (lt most square) square most)
 
 abbrev pub nearest_may_beat : (tol best : Float) → Extent3d → Extent3d → Bool
 nearest_may_beat tol best a b =
@@ -515,6 +499,10 @@ least_size = lit 2587109367699086492
 -- `LARGEST_SIZE`, 1e150
 abbrev pub largest_size : Float
 largest_size = lit 6850974717710472879
+
+-- `LARGEST_VIEW`, 1e138
+abbrev pub largest_view : Float
+largest_view = lit 6671378373375286140
 
 -- The largest size of a coordinate, and at least `least_size`
 abbrev pub rounding_size : Extent3d → Float
@@ -572,15 +560,29 @@ projected_extreme largest normal tol best a b =
 abbrev pub circles_meet : Point3 Float → Point3 Float → (r1 r2 : Float) → Bool
 circles_meet p q r1 r2 = not (lt nought ((between p q ⊖ r1) ⊖ r2))
 
--- The two directions across the view of a point: one across the normal, and one across the first.
-abbrev pub across : (eye : Point3 Float) (normal : Vec3 Float) → Point3 Float → List (Vec3 Float)
-across eye n c =
-    let first = unit_else_z (cross (gap c eye) n) in
-    first ∷ unit_else_z (cross first (gap c eye)) ∷ []
+-- The largest coordinate or the tolerance
+abbrev pub directed_size : (tol : Float) → Extent3d → Extent3d → Float
+directed_size tol a b = greatest (pair_size a b) tol
 
--- The radius of the largest projected offset of a sphere.
-abbrev pub seen_radius : Point3 Float × Vec3 Float × Point3 Float → Point3 Float → Float → Float
-seen_radius view c r = root (widest c view (offsets (across view.2 view.1 c) r) nought)
+-- The radius around the perspective image of the center `c` that holds the image of the sphere with the radius `r`, or none when
+-- the sphere comes to the plane through the eye. The view is a point of the plane, its normal and the eye.
+abbrev pub image_radius : Point3 Float × Vec3 Float × Point3 Float → (pad : Float) → (c : Point3 Float) → (r : Float) → Option Float
+image_radius (o, n, eye) pad c r =
+    let depth = abs (dot (gap c eye) n) in
+    let clear = depth ⊖ (r ⊕ pad) in
+    cond (lt pad clear)
+        (Some ((((abs (dot (gap o eye) n) ⊕ pad) ⊛ ((r ⊕ pad) / clear)) ⊕ pad) ⊛ (size (gap c eye) / depth)))
+        None
+
+-- The size of a view: the largest coordinate of the boxes, of the point of the plane and of the eye, or the tolerance
+abbrev pub view_size : (o eye : Point3 Float) → (tol : Float) → Extent3d → Extent3d → Float
+view_size o eye tol a b =
+    greatest (greatest (directed_size tol a b) (largest_of o.x o.y o.z)) (largest_of eye.x eye.y eye.z)
+
+-- The two images meet: the tolerance goes on the first radius. Without one of the radii, the test cannot decide.
+abbrev pub images_meet : Point3 Float → Point3 Float → (tol : Float) → Option Float → Option Float → Bool
+images_meet p q tol (Some r1) (Some r2) = circles_meet p q (r1 ⊕ tol) r2
+images_meet _ _ _ _ _ = true
 
 -- The margin of the tests around an axis through the point
 abbrev pub axis_margin : Point3 Float → Extent3d → Extent3d → Float
@@ -592,10 +594,13 @@ projected_intersect (Operation.RotatedProjectedIntersect p axis x_axis) tol a b 
         (rotate_project_point (enclosing b).center p axis.field-0 x_axis.field-0)
         (((enclosing a).radius ⊕ tol) ⊕ axis_margin p a b) (enclosing b).radius
 projected_intersect (Operation.PerspectiveIntersect p normal eye) tol a b =
-    let view : Point3 Float × Vec3 Float × Point3 Float = (p, normal.field-0, eye) in
-    circles_meet (perspective_point (enclosing a).center p normal.field-0 eye) (perspective_point (enclosing b).center p normal.field-0 eye)
-        (seen_radius view (enclosing a).center (((enclosing a).radius ⊕ tol) ⊖ tol) ⊕ tol)
-        (seen_radius view (enclosing b).center (enclosing b).radius)
+    let n = normal.field-0 in
+    let view : Point3 Float × Vec3 Float × Point3 Float = (p, n, eye) in
+    let pad = axis_pad ⊛ view_size p eye tol a b in
+    cond (lt (view_size p eye tol a b) largest_view)
+        (images_meet (perspective_point (enclosing a).center p n eye) (perspective_point (enclosing b).center p n eye) tol
+            (image_radius view pad (enclosing a).center (enclosing a).radius) (image_radius view pad (enclosing b).center (enclosing b).radius))
+        true
 projected_intersect (Operation.ProjectedIntersect normal) tol a b =
     elim (projected (enclosing b).center (enclosing a).center normal.field-0) [
       | Some q ↦ circles_meet (enclosing a).center q (((enclosing a).radius ⊕ tol) ⊕ (line_pad ⊛ pair_size a b)) (enclosing b).radius
@@ -618,10 +623,6 @@ directed_at _ _ _ _ _ _ = true
 -- One over the sine of the angle between the normal and the direction
 abbrev pub spread : (normal direction : Vec3 Float) → Float
 spread normal direction = root ((length_squared direction ⊛ length_squared normal) / length_squared (cross direction normal))
-
--- The largest coordinate or the tolerance
-abbrev pub directed_size : (tol : Float) → Extent3d → Extent3d → Float
-directed_size tol a b = greatest (pair_size a b) tol
 
 -- The radii, the tolerance and the margin
 abbrev pub reach_of : (normal direction : Vec3 Float) → (tol : Float) → Extent3d → Extent3d → Float

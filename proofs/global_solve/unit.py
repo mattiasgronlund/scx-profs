@@ -28,7 +28,7 @@ UNIT = Unit(
             ("lib", "max2"): "global_solve",
             ("lib", "by_all_parameters"): "global_solve",
             ("lib", "record_nodes"): "global_solve",
-            ("lib", "max_projected_radius_sq"): "global_solve",
+            ("lib", "image_radius"): "global_solve",
             ("lib", "rounding_size"): "global_solve",
             ("lib", "pair_size"): "global_solve",
             ("lib", "enclosing_sphere"): "global_solve",
@@ -41,7 +41,6 @@ UNIT = Unit(
         ("lib", "Accumulator::trim_to_best"): "global_solve",
         ("lib", "Branch::new"): "global_solve",
         ("lib", "Branch::boxes"): "global_solve",
-        ("lib", "unit_or_z"): "global_solve",
         ("lib", "projected_intersect"): "global_solve",
         ("lib", "Accumulator::join_ranges"): "global_solve",
         ("lib", "Accumulator::add_sorted"): "global_solve",
@@ -89,7 +88,7 @@ UNIT = Unit(
         ("lib", "EFF_ZERO"): "math",
         **{
             ("lib", n): "global_solve"
-            for n in ("RADIUS_PAD", "DIRECTED_PAD", "LINE_PAD", "AXIS_PAD", "LEAST_SIZE", "LARGEST_SIZE")
+            for n in ("RADIUS_PAD", "DIRECTED_PAD", "LINE_PAD", "AXIS_PAD", "LEAST_SIZE", "LARGEST_SIZE", "LARGEST_VIEW")
         },
     },
     traits={
@@ -101,7 +100,6 @@ UNIT = Unit(
     },
     impls={("lib", "<SolveError<E> as From<Unfinished<O, E>>>"): ("global_solve", ())},
     closures={
-        ("lib", "projected_intersect"): ("dirs = |c: Point3| -> [Vec3; 2]",),
         ("lib", "goes_before"): ("by_value = |held_v: Real, new_v: Real| -> bool",),
         ("lib", "Accumulator::add_sorted_by"): ("position(|held: &Solution<O>| -> bool",),
         ("lib", "combine"): ("ranged = |mut s: Solution<O>| -> Solution<O>",),
@@ -128,15 +126,14 @@ UNIT = Unit(
     complete=("global_solve",),
     not_proved=(
         "`global_solve`: what the hooks of the caller promise: `solve` and `search` take the promises of `BranchSolver` as true",
-        "`may_contain` with `PerspectiveIntersect`: the answer is that of the formula, and there is no promise that a pair is kept."
-        " The test can refuse two boxes with a common projected point: `proofs/Eye.antt` has an example, and Rust gives the same answer",
         "`may_contain` with `Rayfire` and a direction that is shorter than a unit vector: the test can refuse a box that holds the"
         " start of the ray: `proofs/Limits.antt` has an example, and Rust gives the same answer",
         "`may_contain` with `Signed3dDirectedMinimize` and a direction that is shorter than about 1.3e-12: the code reads a direction"
         " below 1e-12 as no direction, and then it can refuse a pair on one line along the direction. Rust gives `false` for 1e-13",
         "`may_contain` with `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize`, and a normal or a direction with a"
         " field above 2^124: there is no promise that a pair is kept",
-        "`may_contain` with the other sphere tests, and a coordinate or a tolerance above 2^508 (about 8e152), or a normal or a direction"
-        " with a field above 2^250: there is no promise that a pair is kept. The squares of such numbers can overflow",
+        "`may_contain` with the other sphere tests except `PerspectiveIntersect`, and a coordinate or a tolerance above 2^508"
+        " (about 8e152), or a normal or a direction with a field above 2^250: there is no promise that a pair is kept. The squares"
+        " of such numbers can overflow",
     ),
 )
