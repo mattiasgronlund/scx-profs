@@ -25,7 +25,7 @@ POLY3 = (
 BERNSTEIN3 = ("restrict", )
 BOUNDED3 = ("unbounded", )
 PLAIN = (
-    "pascal_rows", "product_rounding",
+    "product_rounding",
     "invalid", "push_new", "bernstein_halves",
     "polygon_crossing", "nonneg", "halve_rows", "halve_columns",
     "accumulate_any",
@@ -81,9 +81,7 @@ UNIT = Unit(
         ("lib", "Poly3::deriv_u"): "bernstein",
         ("lib", "Poly3::deriv_v"): "bernstein",
         ("lib", "Poly3::scale"): "bernstein",
-        ("lib", "pascal"): "bernstein",
         ("lib", "value_and_slope"): "bernstein",
-        ("lib", "binomial"): "bernstein",
         ("lib", "newton_root"): "bernstein",
         ("lib", "Bernstein2::mul_coefficient"): "bernstein",
         ("lib", "eval_1d"): "bernstein",
@@ -93,9 +91,6 @@ UNIT = Unit(
         ("lib", "roots_in"): "bernstein",
         ("lib", "Bernstein3::eval"): "bernstein",
         ("lib", "bernstein_roots"): "bernstein",
-        ("lib", "pascal_wide"): "bernstein",
-        ("lib", "tabled"): "bernstein",
-        ("lib", "binomials"): "bernstein",
         ("lib", "accumulate"): "bernstein",
         ("lib", "Bernstein2::mul_within"): "bernstein",
         ("lib", "Bernstein2::mul"): "bernstein",
@@ -154,7 +149,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use'
-        " std::borrow::Cow; use errors::{ Invalid, NumError, Result }; use vectors::Vec3; type Real ="
+        " std::borrow::Cow; use binomial::binomial; use binomial::{COMMON_MAX_ROW, MAX_ROW, binomials}; use errors::{ Invalid, NumError, Result }; use vectors::Vec3; type Real ="
         " MaybeNan<f64>; impl Bernstein2 {} impl Bernstein2 {} impl<P> Poly3<P> {} impl<P: Algebra + Drop>"
         " Poly3<P> {} impl Bernstein3 {} impl Bounded3 {} impl Half {} impl Bounded {} impl RootLimits {}",
     },
@@ -174,7 +169,7 @@ UNIT = Unit(
         ("lib", "RootLimits::DEFAULT"): "bernstein",
         ("lib", "NEWTON_STEPS"): "bernstein",
         ("lib", "CERTIFICATE_ULPS"): "bernstein",
-        ("lib", "LOW"): "bernstein",
+        ("lib", "_"): "bernstein",
     },
     helpers={
     },
