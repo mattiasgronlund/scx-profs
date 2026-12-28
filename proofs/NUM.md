@@ -31,7 +31,7 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 | `ordered_solve.rs` | 20 | 447 | proved for the first step of #899, which is on `main`: the refusals, the row lengths and the size check, without the scale of the columns; with a law on exact numbers for the full answer of `BlockNormal::solve` and a law for the mark `outside`; the text agrees (19 functions; `Display` has no copy) |
 | `dense.rs` | 8 | 168 | proved for the same first step of #899, with laws on exact numbers; the text of 6 functions agrees; `affine_solutions` and `triangular_factor` were compared by reading only |
 | `banded.rs` | 5 | 124 | proved; the text agrees |
-| `qp.rs` | 17 | 388 | proved, with laws on exact numbers for the start; no promise that the answer is the minimum; the text agrees |
+| `qp.rs` | 17 | 388 | proved, in the text of SCX #894 and #976, with laws on exact numbers for the start and for each step; the answer is the minimum only on exact numbers; the text agrees |
 | `jet/interval.rs` | 29 | 158 | proved, with laws of analysis; the text agrees |
 | `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | proved (crate `jet_surface`); the text agrees but for `SurfaceJet::iter` |
 | `union_find.rs` | 2 | 18 | proved; the text agrees |
@@ -43,12 +43,10 @@ The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but fo
 SCX #950 and #970 are on `main`, and the proofs here have their texts: `Affine::inverse` with the type `Wide`, `own_direction`, `square_range`,
 `square_and_even`, `Vec3::rotate_vec_about_axis` and `Matrix::sv_decompose` (#950), and `Matrix::jacobi` (#970).
 
-Proofs exist for the changes to `scx-num` in the open SCX PRs #976, #997, #1011 and #1026, but they are not in this repository yet. They are for the
-text of each PR, with limits that the unit files will name. The changes of these PRs in other crates have no proof, and a text that changes before it lands
-needs a new proof.
+SCX #894 and #976 (`dual_qp`), #997 (`Extent1d::periodic_wrap`) and #1011 (`ParamDomain::wrapped`) are on `main` too, and the proofs here have
+their texts. The changes of these PRs in other crates, for example in `scx-blend`, have no proof.
 
-The PRs change these functions: #976, on top of #894, `dual_qp`; #997 `Extent1d::periodic_wrap`; #1011 `ParamDomain::wrapped`; #1026 `Frame::transformed`.
-The proofs here are about the texts before these PRs.
+Two SCX PRs with a change to `scx-num` are open: #1026 (`Frame::transformed`) and #1070 (`ordered_solve`). The proofs here are about the texts before them.
 
 All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`, `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
@@ -186,10 +184,11 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   (`converges`, `always_solved`). There is no limit for the error of an eigenvalue.
 - `Matrix::eigen_system_jacobi` stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
   wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). `ALGO.md` has the cases for `geom/fit.rs`.
-- `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it.
-  - `Infeasible { proven: true }` is false for G=[1], g=[0] and the row 1e-15 y >= 1, which y = 1e15 meets. The relative limit `PROOF` ignores the small coefficient.
-  - `Solved` can hold NaN (g=[NaN]) or -inf (G=[1e-300], g=[1e200], y >= 0), or a finite y that does not meet its row (G=[1], g=[1e200], 1e200 y >= 0).
-    A slack of NaN counts as "not violated".
+- `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it. SCX #894 and #976 repaired the first two items or wrote them in the doc.
+  - `Infeasible { proven: true }` for G=[1], g=[0] and the row 1e-15 y >= 1, which y = 1e15 meets. The doc says now what `proven` means: no `y` whose `|y_k|` add up to
+    1 or less meets the rows exactly. This is proved without a condition on the roundings (`CertificateLaw`).
+  - `Solved` could hold NaN (g=[NaN]) or -inf (G=[1e-300], g=[1e200], y >= 0), or a finite y that does not meet its row (G=[1], g=[1e200], 1e200 y >= 0).
+    Now each number is finite, and each row passes the test of the code (`RowLaw`). The test adds a rounding limit to the slack, thus a row can miss by more than `tol`.
   - `Infeasible { proven: false }` for G=[1e14], g=[0], y >= 1, because the limit `NONE` is absolute. The rounding limit of `violation` ignores underflow.
 - `jet/interval.rs`. `scx-nurbs` (`fit/within.rs`) and `scx-surface` (`gap.rs`) call the bounds:
   - `vector_bound_lipschitz` gives a finite bound that is too small if an end of `d1` is a NaN: f = [0, 1e300], d1 = [NaN, inf], h = 1 and ends of 0 give 2.5e-151.
@@ -355,10 +354,8 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 - `Affine::about`, branch with the factor 0.125: finite and within 3/2^50 * M + 2^-960 of the exact translation, if this is at most 2^1023 and the entries are at
   most 1 + 2^-40 (`about_lands`). Open: larger entries.
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
-- `qp`: the contracts here do not give the values of `J`, `R` and the multipliers after a step. For the text of #976, a proof that is not in this repository yet
-  gives each step on doubles. On exact numbers, the same steps keep `J' G J = I`, `J' N = [R; 0]` and `G y + g = N u` with `u >= 0`. If all rows hold at the end,
-  `y` is the minimum. Conditions: exact roots, `tol` 0, and only a zero pivot is not usable. Open there too: the contracts of `solve` and `dual_qp` do not carry
-  the steps, there is no bound on the error of the doubles, the steps say nothing for `Infeasible`, and there is no proof that the method ends before the step
-  limit or that `SectorRows` (`scx-blend`) meets the conditions of the trait.
+- `qp`: the contract of `run` gives each step on doubles (`path`). On exact numbers, the same steps keep `J' G J = I`, `J' N = [R; 0]` and `G y + g = N u` with
+  `u >= 0`. If all rows hold at the end, `y` is the minimum (`ReadingLaw`). Conditions: exact roots, `tol` 0, and only a zero pivot is not usable. Open: the contracts of
+  `solve` and `dual_qp` do not carry the steps, there is no bound on the error of the doubles, the steps say nothing for `Infeasible`, and there is no proof that the
+  method ends before the step limit or that `SectorRows` (`scx-blend`) meets the conditions of the trait.
 - SCX PR #884 is on `main`, and `plane_frames` follows it: the side is the exact sign, a cursor on the line gives no rectangle, and `height * length` is within `2^-28` of the exact cross product. The doc of `HEIGHT_KEPT` says "some `2^-30`" for one branch; the proof gives `2^-29`. A height can round to 0 for a cursor that is not on the line: `a = (0, 0)`, `b = (1, 5e-324)`, `h = (0.25, 0)`.
-- `compare.py` does not compare `less_product` and `exact_product` yet.
