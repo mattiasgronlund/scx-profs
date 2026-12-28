@@ -3,7 +3,7 @@
 from units import Unit
 
 OVER = ("add", "at_value", "pieces", "NurbsSurface::parts")
-SURFACE = ("copies_met", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "turns_to")
+SURFACE = ("copies_met", "domain", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "turns_to")
 
 UNIT = Unit(
     name="nurbs_parts",
@@ -26,7 +26,7 @@ UNIT = Unit(
     # only these. Its invariant `sound` is what `closed_to` of `closure.rs` gives: `p` is `b - a`, finite and above 0.
     structs={("lib", "NurbsSurface"): "surface"},
     enums={("lib", "ParamAxis"): "surface"},
-    consts={("lib", "FURTHEST_COPY"): "surface", ("lib", "MOST_COPIES"): "surface"},
+    consts={("lib", "MOST_COPIES"): "surface"},
     rattle_only={
         ("lib", "Remainder"): "trait Remainder: Copy { fn rem_euclid(self, other: Self) -> Self; }",
         ("lib", "<f64 as Remainder>"): "impl Remainder for f64"
@@ -35,7 +35,7 @@ UNIT = Unit(
     },
     imports={
         "eval_over": {"Approach": "scx_nurbs", "KnotVector": "scx_nurbs", "Ranged": "scx_num::trig"},
-        "surface": {"Approach": "scx_nurbs", "KnotVector": "scx_nurbs", "ParamDomain": "scx_num::domain"},
+        "surface": {"Approach": "scx_nurbs", "Extent2d": "scx_num::extent2d", "KnotVector": "scx_nurbs", "ParamDomain": "scx_num::domain"},
     },
     known={
         "eval_over": {"NurbsSurface": "crate", "ParamAxis": "crate"},
@@ -44,7 +44,6 @@ UNIT = Unit(
             "Cow": "std::borrow",
             "Arc": "std::sync",
             "OnceLock": "std::sync",
-            "Extent2d": "scx_num::extent2d",
             "Ivl": "scx_num::interval",
             "Middles": "crate::enclose",
             "Kept": "crate::hull",
@@ -77,7 +76,7 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use interval::Ring;'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use extents::Extent2d; use interval::Ring;'
         " use knots::{Approach, KnotVector}; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
     # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Exact.antt`:
