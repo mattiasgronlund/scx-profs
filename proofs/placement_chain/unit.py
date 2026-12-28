@@ -145,8 +145,8 @@ UNIT = Unit(
         " `AxisOffset` has products of four such sizes. A better limit needs the exact sizes of the point and of the direction",
         "`effects`, the width of the effects where the exact result is too near a kink for the conditions `LongEnough`,"
         " `OffsetEnough` and `AngleEnough` of the clause `spread`: the contract accepts effects that are finite and too wide, if"
-        " they hold the slopes of the exact result. The limit for `AxisOffset` grows as 8^n for n links, thus it refuses few"
-        " wide effects of a long chain",
+        " they hold the slopes of the exact result. The limit for `AxisOffset` grows as 2^n n^4 for n links. In measurements, the"
+        " effects are much narrower than this limit, thus the clause refuses few wide effects of a long chain",
         "`effects`, the width of the value and of the effects for a chain that does not meet the condition `IsFine` of the"
         " clauses `narrow`, `spread` and `slope`: the contract accepts each finite width. The condition limits the sizes and"
         " the widths of the prepared links. `is_fine` in `specs/Callers.antt` gives it for a chain of `Chain::new`, for usual axes"
