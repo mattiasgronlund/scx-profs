@@ -24,7 +24,7 @@ LOCAL = "the points of the span are those from `first` to `first + p`"
 JETS = "the list has the point at 0 and then the derivatives"
 ABOVE = "the side is always `Above`"
 RUNS = "`pieces` joins the runs of whole spans only for `K` 0 or 1. The run then reads each span by itself, in the same order. ONLY A REVIEW SHOWS THIS"
-SPREAD = "The proof does not use the answer of `spread`: the premise is that the formulas of two spans agree at the knot"
+SPREAD = "The proof does not use the answer of `spread`: the premise is that the formulas of two spans agree at the knot, and `specs/Agree.antt` proves it from the count of the knots"
 
 CRATE = Crate(
     commit="887b3d89c9",
