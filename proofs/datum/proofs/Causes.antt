@@ -1,18 +1,22 @@
 -- The cause of each error of the plane through two lines.
-from RattleGenerated.Prelude use Err, None, Ok, Option, Some, ThisTarget
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some, ThisTarget, ⊤
 mod Causes ⦃this_target : ThisTarget⦄ where
 
 use Rattle.datum.crate.needs as needs
 from Rattle.affine.specs use makes_frame
+from Rattle.affine.types use Frame
+from Rattle.datum.crate.proofs.Made use same_for
+from Rattle.datum.crate.proofs.Normals use off_line_at, some_of
 from Rattle.datum.specs use
-    Answer, CrossedFails, NormalFails, ParallelFails, PlaneThroughLinesFails, all_numbers, along, checked, common_normal, frame, linear_of,
-    lines_closest, lines_parallel, next, off_line, or_error, plane_through_lines, unit_or_no_direction
+    Answer, CrossedFails, IsDecided, IsTold, IsTurnOffLine, NormalFails, ParallelFails, PlaneThroughLinesFails, all_numbers, along, checked, extent,
+    frame, linear_of, lines_closest, lines_parallel, next, off_line, or_error, spans_nothing, unit_or_no_direction
 from Rattle.datum.types use DatumError, Line, Tolerances
 from Rattle.geom.specs use line_distance, two_lines
-from Rattle.vectors.specs use cross, direction, gap, has_direction
+from Rattle.vectors.specs use cross, direction, has_direction
+from Rattle.vectors.specs.Laws use cross_is
 from Rattle.vectors.types use Point3, UnitVec3, Vec3
 from RattleFloats.Ieee use Float, le, lt
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -55,23 +59,19 @@ ok_of_option : {A : Type 0} (d : DatumError) (o : Option A) (a : A) → or_error
 ok_of_option d (Some b) a is = grind_qf only (is)
 ok_of_option d None a is = absurd (no_value a d (sym is))
 
-parallel_fails : (a b : Line) (tol : Tolerances) (e : DatumError)
-    → next (off_line a.origin (along a) b.origin) (λ off.
-        cond (le off (linear_of tol)) (Err DatumError.CollinearPoints) (Ok (cross (along a) (gap b.origin a.origin)))) ≡ Err e
-    → ParallelFails a b tol e
-parallel_fails a b tol e is =
-    elim (of_next (off_line a.origin (along a) b.origin) _ e is) [
-      | inl first ↦ elim (of_next (or_error DatumError.NoDirection (line_distance a.origin (along a) b.origin)) _ e first) [
-          | inl way ↦ inl (of_option _ _ e way)
-          | inr (r, _, way) ↦ absurd (no_value _ e way)
-        ]
-      | inr (off, off_is, way) ↦
-          let (r, r_is, value) = of_next_ok (or_error DatumError.NoDirection (line_distance a.origin (along a) b.origin)) off off_is in
-          elim (of_cond (le off (linear_of tol)) _ _ e way) [
-            | inl (small, last) ↦ inr (same_error _ e last, (r, ok_of_option _ _ r r_is, subst (λ x. le x (linear_of tol) ≡ true) (sym value) small))
-            | inr (_, last) ↦ absurd (no_value _ e last)
-          ]
+-- ---- Parallel lines
+off_fails : (a b : Line) (tol : Tolerances) (e : DatumError) → off_line a.origin (along a) b.origin ≡ Err e → ParallelFails a b tol e
+off_fails a b tol e is =
+    elim (of_next (or_error DatumError.NoDirection (line_distance a.origin (along a) b.origin)) _ e is) [
+      | inl way ↦ inl (of_option _ _ e way)
+      | inr (r, _, way) ↦ absurd (no_value _ e way)
     ]
+
+near_fails : (a b : Line) (tol : Tolerances) (off : Float) → off_line a.origin (along a) b.origin ≡ Ok off → le off (linear_of tol) ≡ true
+    → ParallelFails a b tol DatumError.CollinearPoints
+near_fails a b tol off off_is small =
+    let (r, r_is, value) = of_next_ok (or_error DatumError.NoDirection (line_distance a.origin (along a) b.origin)) off off_is in
+    inr (inl (refl, (r, ok_of_option _ _ r r_is, subst (λ x. le x (linear_of tol) ≡ true) (sym value) small)))
   where
     value_or : Float → Answer Float → Float
     value_or d (Ok x) = x
@@ -81,31 +81,42 @@ parallel_fails a b tol e is =
     of_next_ok (Ok r) off is = (r, refl, ap (value_or off) is)
     of_next_ok (Err d) off is = absurd (no_value off d (sym is))
 
-crossed_fails : (a b : Line) (tol : Tolerances) (e : DatumError)
-    → all_numbers (a.origin ∷ b.origin ∷ []) [] ≡ true → lines_parallel a b tol ≡ false
-    → next (lines_closest a b tol) (λ r. cond (lt (linear_of tol) r.1) (Err DatumError.NotCoplanar) (Ok (cross (along a) (along b)))) ≡ Err e
-    → CrossedFails a b tol e
-crossed_fails a b tol e numbers apart is =
-    elim (of_next (lines_closest a b tol) _ e is) [
-      | inl first ↦ elim (of_cond (all_numbers (a.origin ∷ b.origin ∷ []) []) _ _ e first) [
-          | inr (no_numbers, _) ↦ absurd (std.Bool.false≢true (sym no_numbers ∙ numbers))
-          | inl (_, second) ↦ elim (of_cond (lines_parallel a b tol) _ _ e second) [
-              | inl (near, _) ↦ absurd (std.Bool.false≢true (sym apart ∙ near))
-              | inr (_, third) ↦ elim (of_next (or_error DatumError.ParallelLines (two_lines a.origin (along a) b.origin (along b))) _ e third) [
-                  | inl way ↦ inl (of_option _ _ e way)
-                  | inr (t, _, way) ↦ absurd (no_value _ e way)
-                ]
+-- ---- Lines that are not parallel
+-- `told` is known, or the answer is the same for both.
+crossed_fails : (a b : Line) (tol : Tolerances) (e : DatumError) (told : Bool) → (told ≡ true) ⊎ IsTold (along a) (along b) told
+    → all_numbers (a.origin ∷ b.origin ∷ []) [] ≡ true → lines_parallel a b tol ≡ false → lines_closest told a b tol ≡ Err e → CrossedFails a b tol e
+crossed_fails a b tol e told known numbers apart is =
+    elim (of_cond (all_numbers (a.origin ∷ b.origin ∷ []) []) _ _ e is) [
+      | inr (no_numbers, _) ↦ absurd (std.Bool.false≢true (sym no_numbers ∙ numbers))
+      | inl (_, second) ↦ elim (of_cond (spans_nothing told (along a) (along b) (extent (a.origin ∷ b.origin ∷ []) tol) tol) _ _ e second) [
+          | inl (near, last) ↦ inl (same_error _ e last, of_not told known (subst (λ p. p || not told ≡ true) apart near))
+          | inr (_, third) ↦ elim (of_next (or_error DatumError.ParallelLines (two_lines a.origin (along a) b.origin (along b))) _ e third) [
+              | inl way ↦ inr (inl (of_option _ _ e way))
+              | inr (t, _, way) ↦ absurd (no_value _ e way)
             ]
         ]
-      | inr (r, r_is, way) ↦ elim (of_cond (lt (linear_of tol) r.1) _ _ e way) [
-          | inl (far, last) ↦ inr (same_error _ e last, (r, r_is, far))
-          | inr (_, last) ↦ absurd (no_value _ e last)
-        ]
     ]
+  where
+    of_not : (told : Bool) → (told ≡ true) ⊎ IsTold (along a) (along b) told → not told ≡ true → IsTold (along a) (along b) false
+    of_not true _ h = absurd (std.Bool.false≢true h)
+    of_not false (inl h) _ = absurd (std.Bool.false≢true h)
+    of_not false (inr so) _ = so
 
-normal_fails : (a b : Line) (tol : Tolerances) (e : DatumError) (n : Vec3 Float)
-    → common_normal a b tol ≡ Ok n → next (unit_or_no_direction n) (λ n. frame a.origin n a.direction) ≡ Err e
-    → (e ≡ DatumError.NoDirection) × NormalFails a b tol
+decided_fails : (a b : Line) (tol : Tolerances) (e : DatumError) (r : Answer (Point3 Float × Float))
+    → IsDecided (along a) (along b) (λ told. lines_closest told a b tol) r → r ≡ Err e
+    → all_numbers (a.origin ∷ b.origin ∷ []) [] ≡ true → lines_parallel a b tol ≡ false → CrossedFails a b tol e
+decided_fails a b tol e r (told, inl same, is) err numbers apart =
+    crossed_fails a b tol e true (inl refl) numbers apart (same_for (λ told. lines_closest told a b tol) same true told ∙ sym is ∙ err)
+decided_fails a b tol e r (told, inr so, is) err numbers apart = crossed_fails a b tol e told (inr so) numbers apart (sym is ∙ err)
+
+-- ---- The normal
+abbrev FromBranch : Line → Line → Tolerances → Vec3 Float → Type 0
+FromBranch a b tol n =
+    ((lines_parallel a b tol ≡ true) × IsTurnOffLine a.origin (along a) b.origin (Some n))
+    ⊎ ((lines_parallel a b tol ≡ false) × (n ≡ cross (along a) (along b)))
+
+normal_fails : (a b : Line) (tol : Tolerances) (e : DatumError) (n : Vec3 Float) → FromBranch a b tol n
+    → next (unit_or_no_direction n) (λ n. frame a.origin n a.direction) ≡ Err e → (e ≡ DatumError.NoDirection) × NormalFails a b tol
 normal_fails a b tol e n n_is is =
     elim (of_next (unit_or_no_direction n) _ e is) [
       | inl way ↦ elim (of_cond (has_direction n) _ _ e way) [
@@ -131,30 +142,58 @@ normal_fails a b tol e n n_is is =
         by_test true some = (some, sym (ap (unit_from (direction n)) (sym (ap (λ t. cond t (Ok (record { field-0 = direction n })) (Err DatumError.NoDirection)) some) ∙ is)))
         by_test false none = absurd (no_value u DatumError.NoDirection (sym is ∙ ap (λ t. cond t (Ok (record { field-0 = direction n })) (Err DatumError.NoDirection)) none))
 
-pub through_lines : (a b : Line) (tol : Tolerances) (e : DatumError) → plane_through_lines a b tol ≡ Err e → PlaneThroughLinesFails a b tol e
-through_lines a b tol e is =
-    elim (of_cond (all_numbers (a.origin ∷ b.origin ∷ []) []) _ _ e is) [
-      | inr (no_numbers, last) ↦ inl (same_error _ e last, no_numbers)
-      | inl (numbers, way) ↦ inr (numbers, elim (of_next (common_normal a b tol) _ e way) [
-          | inr (n, n_is, last) ↦ inr (inr (normal_fails a b tol e n n_is last))
-          | inl first ↦ elim (of_cond (lines_parallel a b tol) _ _ e first) [
-              | inl (near, last) ↦ inl (near, parallel_fails a b tol e last)
-              | inr (apart, last) ↦ inr (inl (apart, crossed_fails a b tol e numbers apart last))
-            ]
-        ])
-    ]
+normal_cause : (a b : Line) (tol : Tolerances) (n : Vec3 Float) (r : Answer Frame) → all_numbers (a.origin ∷ b.origin ∷ []) [] ≡ true → FromBranch a b tol n
+    → r ≡ next (unit_or_no_direction n) (λ n. frame a.origin n a.direction)
+    → elim r [ | Ok _ ↦ Unit {0} | Err e ↦ PlaneThroughLinesFails a b tol e ]
+normal_cause a b tol n (Ok _) numbers from_ is = tt
+normal_cause a b tol n (Err e) numbers from_ is = inr (numbers, inr (inr (normal_fails a b tol e n from_ (sym is))))
+
+numbers_of : (a b : Line) (r : Answer ⊤) → r ≡ checked (a.origin ∷ b.origin ∷ []) [] (Ok tt) → r ≡ Ok tt → all_numbers (a.origin ∷ b.origin ∷ []) [] ≡ true
+numbers_of a b r r_is ok = by_test (all_numbers (a.origin ∷ b.origin ∷ []) []) (sym r_is ∙ ok)
+  where
+    by_test : (t : Bool) → cond t (Ok tt) (Err DatumError.NotFinite) ≡ Ok tt → t ≡ true
+    by_test true _ = refl
+    by_test false h = absurd (no_value tt DatumError.NotFinite (sym h))
 
 pub plane_through_lines-returns-in_err-off_line-clause-cause {𝓁} : needs.plane_through_lines-returns-in_err-off_line-clause-cause-goal {𝓁}
 plane_through_lines-returns-in_err-off_line-clause-cause it =
-    let is : plane_through_lines it.args.a.now it.args.b.now it.args.tol.now ≡ Err it.in_err-off_line.field-0 = grind_qf in
-    through_lines it.args.a.now it.args.b.now it.args.tol.now it.in_err-off_line.field-0 is
+    let numbers = numbers_of it.args.a.now it.args.b.now it.check_finite.result it.check_finite.ensures.value it.in_ok-check_finite.is in
+    let near : lines_parallel it.args.a.now it.args.b.now it.args.tol.now ≡ true = grind_qf in
+    inr (numbers, inl (near, off_fails it.args.a.now it.args.b.now it.args.tol.now it.in_err-off_line.field-0 grind_qf))
 
 pub plane_through_lines-returns-then-off_line-mm-clause-cause {𝓁} : needs.plane_through_lines-returns-then-off_line-mm-clause-cause-goal {𝓁}
 plane_through_lines-returns-then-off_line-mm-clause-cause it =
-    let is : plane_through_lines it.args.a.now it.args.b.now it.args.tol.now ≡ Err DatumError.CollinearPoints = grind_qf in
-    through_lines it.args.a.now it.args.b.now it.args.tol.now DatumError.CollinearPoints is
+    let numbers = numbers_of it.args.a.now it.args.b.now it.check_finite.result it.check_finite.ensures.value it.in_ok-check_finite.is in
+    let near : lines_parallel it.args.a.now it.args.b.now it.args.tol.now ≡ true = grind_qf in
+    inr (numbers, inl (near, near_fails it.args.a.now it.args.b.now it.args.tol.now it.in_ok-off_line.field-0 grind_qf grind_qf))
 
 pub plane_through_lines-returns-in_err-gap-clause-cause {𝓁} : needs.plane_through_lines-returns-in_err-gap-clause-cause-goal {𝓁}
 plane_through_lines-returns-in_err-gap-clause-cause it =
-    let is : plane_through_lines it.args.a.now it.args.b.now it.args.tol.now ≡ Err it.in_err-gap.field-0 = grind_qf in
-    through_lines it.args.a.now it.args.b.now it.args.tol.now it.in_err-gap.field-0 is
+    let numbers = numbers_of it.args.a.now it.args.b.now it.check_finite.result it.check_finite.ensures.value it.in_ok-check_finite.is in
+    let apart : lines_parallel it.args.a.now it.args.b.now it.args.tol.now ≡ false = grind_qf in
+    inr (numbers, inr (inl (apart, decided_fails it.args.a.now it.args.b.now it.args.tol.now it.in_err-gap.field-0 it.lines_closest-gap.result
+      it.lines_closest-gap.ensures.value it.in_err-gap.is numbers apart)))
+
+pub plane_through_lines-returns-in_err-unit_or_no_direction-clause-cause {𝓁} : needs.plane_through_lines-returns-in_err-unit_or_no_direction-clause-cause-goal {𝓁}
+plane_through_lines-returns-in_err-unit_or_no_direction-clause-cause it =
+    let numbers = numbers_of it.args.a.now it.args.b.now it.check_finite.result it.check_finite.ensures.value it.in_ok-check_finite.is in
+    let from_ : FromBranch it.args.a.now it.args.b.now it.args.tol.now it.if-parallel.normal = elim it.if-parallel.branch [
+      | inl way ↦
+          inl (grind_qf, off_line_at _ _ _ _ _ _ grind_qf (some_of _ _ _ _ _ way.ok_or-normal.ensures.value way.in_ok-normal.is way.normal-is) way.turn_off_line.ensures.value)
+      | inr way ↦
+          let one_ = cross_is way.deref-direction-else-parallel.result.now way.deref-direction-else-parallel-2.result.now way.cross-normal.result way.cross-normal.ensures.value in
+          inr (grind_qf, grind_qf only (way.normal-is, one_, way.deref-direction-else-parallel.ensures.value, way.deref-direction-else-parallel-2.ensures.value))
+    ] in
+    normal_cause it.args.a.now it.args.b.now it.args.tol.now it.if-parallel.normal (Err it.in_err-unit_or_no_direction.field-0) numbers from_ grind_qf
+
+pub plane_through_lines-returns-clause-cause {𝓁} : needs.plane_through_lines-returns-clause-cause-goal {𝓁}
+plane_through_lines-returns-clause-cause it =
+    let numbers = numbers_of it.args.a.now it.args.b.now it.check_finite.result it.check_finite.ensures.value it.in_ok-check_finite.is in
+    let from_ : FromBranch it.args.a.now it.args.b.now it.args.tol.now it.if-parallel.normal = elim it.if-parallel.branch [
+      | inl way ↦
+          inl (grind_qf, off_line_at _ _ _ _ _ _ grind_qf (some_of _ _ _ _ _ way.ok_or-normal.ensures.value way.in_ok-normal.is way.normal-is) way.turn_off_line.ensures.value)
+      | inr way ↦
+          let one_ = cross_is way.deref-direction-else-parallel.result.now way.deref-direction-else-parallel-2.result.now way.cross-normal.result way.cross-normal.ensures.value in
+          inr (grind_qf, grind_qf only (way.normal-is, one_, way.deref-direction-else-parallel.ensures.value, way.deref-direction-else-parallel-2.ensures.value))
+    ] in
+    normal_cause it.args.a.now it.args.b.now it.args.tol.now it.if-parallel.normal it.frame.result numbers from_ grind_qf
