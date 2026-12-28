@@ -45,7 +45,7 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::cmp::Ordering; use'
-        " core::num::MaybeNan; use core::num::casts::FloatCast; use std::collections::VecDeque; use union_find; use vectors::{"
+        " core::num::MaybeNan; use core::num::casts::FloatCast; use std::collections::VecDeque; use geom::sort_floats; use union_find; use vectors::{"
         " FloatTests, Point3, UnitVec3, Vec3 }; type Real = MaybeNan<f64>; impl Step {} impl Fit<'_> {} impl"
         " Chain {}"},
     structs={
