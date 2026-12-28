@@ -84,7 +84,7 @@ class Unit:
     twins: dict = dataclasses.field(default_factory=dict)  # (Rattle file, `S::g`): the compared function `S::f` with the same text and another contract (rule 196).
     macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     capacities: dict = dataclasses.field(default_factory=dict)  # (Rattle file, trait): the Rust file and the `struct` whose `const` parameter the trait limits (rule 136).
-    # (Rattle file, function): a file of the crate with a law, the name of the law, the sums and differences of the Rust text, and why none of them overflows (rule 211).
+    # (Rattle file, function): a file of the crate with a law, the name of the law, the sums and differences of the Rust text, and why none of them overflows. It can have the type `i64` after that; without a type, the sums are of `i32` (rule 211).
     no_overflow: dict = dataclasses.field(default_factory=dict)
     laws: dict = dataclasses.field(default_factory=dict)  # The text of each file of `no_overflow` that is there.
     text: dict = dataclasses.field(default_factory=dict)

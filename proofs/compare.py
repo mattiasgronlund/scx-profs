@@ -492,9 +492,16 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 211. `a.wrapping_add(b)` is `a + b`, and `a.wrapping_sub(b)` is `a - b`, but only in the functions that `no_overflow` in `units.py` names. The two texts are NOT the same for all numbers: a Rust build with overflow checks panics
     where the Rattle text wraps. So each entry gives a file of the crate, the name of a law in it, the sums and differences of the Rust text, and the reason why none of them overflows. The program refuses an entry if the file does not have
     a law with that name, if the reason is empty, or if the function does not have exactly these sums. It does not read what the law says. It prints each entry in `Not proved`, and the line of the unit gives the number of these functions.
-    `a` is a parameter `x: i32`, or `x.f`, where `x` is `self` or has the type `S` or `Self` in the head of the function or of a closure, and `S` is a compared struct of the file with a field `f: i32`. The function has one binding
-    of `x`. The type of `a` decides the type of `b`, because `i32::wrapping_add` takes an `i32`. `b` is a name or a field of one, so it has no operator. Where the sum is not a whole value between two of the signs `(`, `)`, `,`, `=`, `:`, `;`,
-    `{` and `}`, Rust has it in parentheses. Only the text of Rattle changes: `a.wrapping_add(b)` in Rust is never `a + b`.
+    A chain of these calls is one sum: `a.wrapping_add(b).wrapping_sub(1)` is `a + b - 1`. Rust does the steps of a sum from left to right, in the order of the calls. The entry has the whole sum, and the law must speak of each partial sum in
+    this order: `a + b`, and then `a + b - 1`. The rule takes all the calls that follow each other, and it changes no order: `a - 1 + b` and `b + a - 1` have other partial sums, and the program refuses them.
+    An entry is for the type `T`, which is `i32`, or the `i32` or `i64` that the entry has after its reason. The law must be for the numbers of `T`. The program does not take the type of `a` from the entry. The text must show that `a` is a `T`:
+    - `a` is a parameter `x: T`, or `x.f`, where `x` is `self` or has the type `S` or `Self` in the head of the function or of a closure, and `S` is a compared struct of the file with a field `f: T` in the two texts.
+    - Or `a` is one of the names `x`, `y`, `z` in `v.into_iter().flat_map(|(w, (x, y, z))| E)`, also after rule 84. The one binding of `v` is `let v = A.zip(g(..));`, where `A` is a name with fields and calls after it, and `g` is a compared
+      function of the file with the result `Option<N>`. `zip` of an `Option` and of an iterator gives pairs with an `N`, so `(x, y, z)` takes an `N`. The program reads `type N = (T, U, V);` in the two texts. `types` in `units.py` has `N`, the two
+      texts are the same, `N` has as many types as the pattern has names, and the type at the place of `a` is `T`. The two files have no own `Option`, and no own function that has the name of a function of `OWN_WALKS`.
+    The function has one binding of `x`. The type of `a` decides the type of `b`: `T::wrapping_add` takes a `T`, and in Rust an integer `a` of the type `T` has no `+` with another integer type. So `k` in `x + k / 9` is a `T` too. `b` is a name, a
+    field of one or an integer, and it can have `/ n` and `% n` after it, where `n` is an integer of more than 0. These operators come before `+` and `-`, and they do not overflow. Where the sum is not a whole value between two of the signs `(`,
+    `)`, `,`, `=`, `:`, `;`, `{` and `}`, Rust has it in parentheses. Only the text of Rattle changes: `a.wrapping_add(b)` in Rust is never `a + b`.
 212. `v.iter().fold(I, |m, p| [A, B, ..].into_iter().fold(m, |x: T, c| E))` is `v.iter().flat_map(|p| [A, B, ..]).fold(I, |x: T, c| E)`. The two texts take the items of `v` in their order, and the numbers of each array in their order, and each step
     gives `E` the value of the step before it. `I` is one token. `A`, `B` and so on are names or fields of names, so they have no effect. No one of them is `m`. `E` does not read `p`, and it reads `m` only if `x` is the same name. `E` has no
     block, no closure, no `;`, no `?` and no other jump. The names `m`, `p` and `c` are different. The rule is only for two files without an own function that has the name of a function of `OWN_WALKS`, and without an own item `Vec`, `Option`, `Some` or
@@ -5965,7 +5972,7 @@ def law_of(unit, file, name):  # rule 211
     """Refuses an entry of `no_overflow` whose law is not there, or that has no reason."""
     if (file, name) not in unit.functions:
         raise Differs("it is in `no_overflow`, and no unit compares it")
-    path, law, sums, why = unit.no_overflow[file, name]
+    path, law, sums, why, *kind = unit.no_overflow[file, name]
     if not path.endswith(".antt") or ".." in path or path[0] == "/" or (text := unit.laws.get(f"{unit.crate(file)}/{path}")) is None:
         raise Differs(f"`no_overflow` names the file `{path}`, which `{unit.crate(file)}` does not have")
     text = re.sub(r"--[^\n]*", "", re.sub(r"\{-.*?-\}", "", text, flags=re.S))
@@ -5973,16 +5980,62 @@ def law_of(unit, file, name):  # rule 211
         raise Differs(f"`no_overflow` names the law `{law}`, which `{path}` does not have")
     if len(why.split()) < 5 or not sums or isinstance(sums, str):
         raise Differs("`no_overflow` must give the sums, and the reason why they do not overflow")
+    if kind not in ([], ["i32"], ["i64"]):
+        raise Differs("after the reason, `no_overflow` can have only one type: `i32` or `i64`")
 
 
-def shown_i32(unit, file, name, f, ts):
-    """Whether the text shows that `ts` is an `i32`: a parameter `x: i32`, or a field `x.f` of a struct of the file."""
+def by_pattern(unit, file, f, x):  # rule 211
+    """The type of `x` in `v.into_iter().flat_map(|(w, (x, y, z))| E)`: the text shows that the inner pattern takes the compared `type N = (T, U, V);`. Or None."""
+    body, start, found = f.body, toks(".into_iter().flat_map(|("), []
+    for i in range(1, len(body)):
+        if body[i : i + len(start)] != start or body[i - 1][0] != "id" or ts_at(body, i - 2) in (P["."], P["::"]):
+            continue
+        first = i + len(start) - 1
+        parts = split(body[first + 1 : end(body, first) - 1], P[","])
+        if len(parts) == 2 and len(parts[0]) == 1 and parts[1][:1] == [P["("]] and end(parts[1], 0) == len(parts[1]) and ts_at(body, end(body, first)) == BAR:
+            names = split(parts[1][1:-1], P[","])
+            if [x] in names and all(len(n) == 1 and n[0][0] == "id" and n[0] not in NO_CALL for n in names):
+                found.append((body[i - 1], names))
+    if len(found) != 1:
+        return None
+    (v, names), n = found[0], next((n for n in range(len(body)) if body[n : n + 3] == [word("let"), found[0][0], P["="]]), None)
+    if n is None or bound_times(f, v) != 1:
+        return None
+    value = body[n + 3 : find(body, (P[";"],), n)]
+    k = z = chain_at(value, 0)
+    while k and k < len(value):  # `A` is a name with fields and calls after it, so the last call of the value is `zip`.
+        if value[k] == P["("]:
+            z, k = k, end(value, k)
+        elif value[k] == P["."] and ts_at(value, k + 1) and value[k + 1][0] == "id":
+            k += 2
+        else:
+            return None
+    if value[z - 2 : z + 1] != toks(".zip(") or end(value, z) != len(value):
+        return None
+    call = value[z + 1 : -1]
+    if len(call) < 3 or (file, call[0][1]) not in unit.functions or bound_times(f, call[0]) or call[1] != P["("] or end(call, 1) != len(call):
+        return None
+    rust_file, g = unit.functions[file, call[0][1]], Generic(one(unit, file, "fn", call[0][1]), True)
+    of = g.result[3][1] if [*g.result[:3], *g.result[4:]] == toks("-> Option<>") else None
+    texts = unit.text[rust_file] + unit.text[file]
+    if (file, of) not in unit.types or word(of) in [t[0] for t in g.types] or re.search(OWN_WALKS, texts) or "Option" in {*found_in(unit, rust_file), *found_in(unit, file)}:
+        return None
+    kinds = []
+    for t in (one(unit, unit.types[file, of], "type", of).ts, one(unit, file, "type", of).ts):
+        if t[2:4] != [P["="], P["("]] or end(t, 3) != len(t) - 1:
+            return None
+        kinds.append([z for z in type_split(t[4:-2], P[","]) if z])
+    return kinds[0][names.index([x])] if kinds[0] == kinds[1] and len(kinds[0]) == len(names) else None
+
+
+def shown_type(unit, file, name, f, ts, kind):
+    """Whether the text shows that `ts` has the type `kind`: a parameter `x: kind`, a field `x.f` of a struct of the file, or a name from [`by_pattern`]."""
     x = ts[0]
     if x[0] != "id" or bound_times(f, x) != 1 or x[1] in found_in(unit, file):
         return False
     kinds = [t for p, t in f.params if p == x]
     if len(ts) == 1:
-        return kinds == [[word("i32")]]
+        return (kinds or [by_pattern(unit, file, f, x)]) == [[word(kind)]]
     body = f.body
     kinds += [body[i + 3 : i + 4] for i in range(len(body)) if body[i : i + 3] == [BAR, x, P[":"]] and ts_at(body, i + 4) == BAR]
     owner = owner_name(name)
@@ -5993,7 +6046,7 @@ def shown_i32(unit, file, name, f, ts):
     if not rust_file or word(s) in [t[0] for t in (*f.types, *type_names(f.block))]:
         return False
     lists = [next((i.ts for i in items(unit.text[g], g in unit.rattle, True) if (i.kind, i.name) == ("struct", s)), []) for g in (rust_file, file)]
-    return all(sum(z[z[:1] == [word("pub")] :] == [ts[2], P[":"], word("i32")] for z in split(t[3:-1], P[","])) == 1 for t in lists)
+    return all(sum(z[z[:1] == [word("pub")] :] == [ts[2], P[":"], word(kind)] for z in split(t[3:-1], P[","])) == 1 for t in lists)
 
 
 def chain_at(ts, i):
@@ -6005,18 +6058,26 @@ def chain_at(ts, i):
     return i + 1
 
 
-def of_wrapping(unit, file, name, f, rust, found, ts, i):  # rule 211
-    """`a.wrapping_add(b)` is `a + b`, and `a.wrapping_sub(b)` is `a - b`. `found` gets each of them."""
+def of_division(ts):  # rule 211
+    """Whether `ts` is a name, a field of one or an integer, with only `/ n` and `% n` after it. `+` and `-` are weaker than these."""
+    k = 1 if ts and ts[0][0] == "i" and ts[0][1] >= 0 else chain_at(ts, 0)
+    signs, numbers = ts[k::2], ts[k + 1 :: 2]
+    return k > 0 and len(signs) == len(numbers) and {*signs} <= {("p", "/"), ("p", "%")} and all(n[0] == "i" and n[1] > 0 for n in numbers)
+
+
+def of_wrapping(unit, file, name, f, rust, kind, found, ts, i):  # rule 211
+    """`a.wrapping_add(b)` is `a + b`, `a.wrapping_sub(b)` is `a - b`, and a chain of these calls is one sum. `found` gets each of them."""
     if ts_at(ts, i - 1) in (P["."], P["::"]) or ts[i][0] != "id":
         return None
     k = i + 1 if ts_at(ts, i + 2) in WRAPS else i + 3
-    if ts_at(ts, k) != P["."] or ts_at(ts, k + 1) not in WRAPS or ts_at(ts, k + 2) != P["("]:
+    out, stop = ts[i:k], k
+    while ts_at(ts, stop) == P["."] and ts_at(ts, stop + 1) in WRAPS and ts_at(ts, stop + 2) == P["("]:  # `+` and `-` go from left to right, as the calls do.
+        sign, start, stop = WRAPS[ts[stop + 1]], stop + 3, end(ts, stop + 2)
+        if not of_division(ts[start : stop - 1]):
+            return None
+        out = [*out, sign, *ts[start : stop - 1]]
+    if stop == k or not shown_type(unit, file, name, f, ts[i:k], kind):
         return None
-    a, stop = ts[i:k], end(ts, k + 2)
-    b = ts[k + 3 : stop - 1]
-    if not b or chain_at(b, 0) != len(b) or not shown_i32(unit, file, name, f, a):
-        return None
-    out = [*a, WRAPS[ts[k + 1]], *b]
     whole = ts_at(ts, i - 1) in (P["("], P["{"], P[","], P["="], P[":"], P[";"]) and ts_at(ts, stop) in (P[")"], P["}"], P[","], P[";"])
     made = out if whole else [P["("], *out, P[")"]]
     if not has_part(rust, made):
@@ -6030,9 +6091,10 @@ WRAPS = {word("wrapping_add"): ("p", "+"), word("wrapping_sub"): P["-"]}
 
 def without_wrapping(unit, file, name, f, rust):  # rule 211
     """The body of `f` with the sums that Rust has. They must be those of `no_overflow`."""
-    found = []
-    out = scan(f.body, functools.partial(of_wrapping, unit, file, name, f, rust, found))
-    want = [show(toks(x)).replace(" . ", ".") for x in unit.no_overflow[file, name][2]]
+    found, entry = [], unit.no_overflow[file, name]
+    kind = entry[4] if len(entry) > 4 else "i32"
+    out = scan(f.body, functools.partial(of_wrapping, unit, file, name, f, rust, kind, found))
+    want = [show(toks(x)).replace(" . ", ".") for x in entry[2]]
     if sorted(found) != sorted(want):
         raise Differs(f"`no_overflow` gives the sums {', '.join(want)}, and the texts have {', '.join(found) or 'no such sum'}")
     return out
@@ -7864,7 +7926,7 @@ def gaps(unit):
         out.append(f"`{n}` in `{pathlib.Path(unit.rattle[f]).name}`: only Rattle has it, and no compared function names it: {why}")
     for (_, n), (f, why) in unit.different.items():
         out.append(f"`{n}` in `{f}.rs`: the text of Rattle is another one, because {why}")
-    for (r, n), (path, law, sums, why) in unit.no_overflow.items():  # rule 211
+    for (r, n), (path, law, sums, why, *_) in unit.no_overflow.items():  # rule 211
         text = f"`{n}` in `{unit.functions[r, n]}.rs`: that the texts agree if {' or '.join(f'`{x}`' for x in sums)} overflows: a Rust build with overflow checks panics there, and Rattle wraps"
         out.append(f"{text}. The program does not check the reason: {why} (`{law}`, `{unit.crate(r)}/{path}`)")
     for (_, n), (f, why) in unit.unlike.items():
@@ -14236,6 +14298,17 @@ impl Far {
     fn wraps(self, o: Self) -> i32 { self.e.wrapping_add(o.e) }
     fn plain(self, o: Self) -> i32 { self.e + o.e }
     fn long(self, o: Self) -> i64 { self.n + o.n }
+    fn twice(self, o: Self) -> i64 { self.n.wrapping_add(o.n).wrapping_sub(1) }
+    fn before(self, o: Self) -> i64 { if self.e < o.e { self.n - o.n } else { 0 } }
+}
+type Cube = (i64, i64, i64);
+fn cube(n: i64) -> Option<Cube> { if n < 9 { Some((n, n, 0)) } else { None } }
+fn after(n: i64) -> i64 { if n < 9 { n + 1 } else { 0 } }
+pub fn around(rows: Option<i64>, n: i64, seen: Cube) -> bool {
+    let cubes = rows.zip(cube(n));
+    cubes.into_iter().flat_map(|(w, (x, y, z))| {
+        (0..w).map(move |k| (x + k / 9 - 1, y + k / 3 % 3 - 1, z + k % 3 - 1))
+    }).any(|c| c == seen)
 }
 impl Add for Far { type Output = Self; fn add(self, o: Self) -> Self { Self::new(crate::fmath::dd::scale(self.m, 1) + o.m, self.e + o.e, 0) } }
 pub struct Spot { pub x: f64, pub y: f64 }
@@ -14269,6 +14342,22 @@ impl Far {
     fn plain(self, o: Self) -> i32 { self.e + o.e }
     #[total]
     fn long(self, o: Self) -> i64 { self.n + o.n }
+    #[total]
+    fn twice(self, o: Self) -> i64 { self.n.wrapping_add(o.n).wrapping_sub(1) }
+    #[total]
+    fn before(self, o: Self) -> i64 { if self.e < o.e { self.n.wrapping_sub(o.n) } else { 0 } }
+}
+type Cube = (i64, i64, i64);
+#[total]
+fn cube(n: i64) -> Option<Cube> { if n < 9 { Some((n, n, 0)) } else { None } }
+#[total]
+fn after(n: i64) -> i64 { if n < 9 { n.wrapping_add(1) } else { 0 } }
+#[total]
+pub fn around(rows: Option<i64>, n: i64, seen: Cube) -> bool {
+    let cubes = rows.zip(cube(n));
+    cubes.into_iter().flat_map(|(w, (x, y, z))| {
+        (0..w).map(move |k| (x.wrapping_add(k / 9).wrapping_sub(1), y.wrapping_add(k / 3 % 3).wrapping_sub(1), z.wrapping_add(k % 3).wrapping_sub(1)))
+    }).any(|c| c == seen)
 }
 impl Add for Far {
     type Output = Self;
@@ -14291,13 +14380,15 @@ pub in_range : (a b : Far) → Small a → Small b → T (fits32 (a.e +ℤ b.e))
 in_range a b A B = omega only (A, B)
 """
 SUMMED_WHY = "`Far` is private, and its exponents are small"
+AROUND = ("x + k / 9 - 1", "y + k / 3 % 3 - 1", "z + k % 3 - 1")
 SUMMED = Unit(
     name="summed",
     generic=True,
     rust={"summed": "crates/scx-num/src/summed.rs"},
     rattle={"lib": "proofs/summed/src/lib.rt"},
-    functions={("lib", n): "summed" for n in ("Far::new", "Far::less", "Far::wraps", "Far::plain", "Far::long", "<Far as Add>::add", "furthest", "rows")},
+    functions={("lib", n): "summed" for n in ("Far::new", "Far::less", "Far::wraps", "Far::plain", "Far::long", "Far::twice", "Far::before", "<Far as Add>::add", "cube", "after", "around", "furthest", "rows")},
     structs={("lib", n): "summed" for n in ("Far", "Spot")},
+    types={("lib", "Cube"): "summed"},
     impls={("lib", "<Far as Add>"): ("summed", ())},
     imports={"summed": {"Add": "core::ops"}},
     fixed={},
@@ -14307,6 +14398,9 @@ SUMMED = Unit(
         ("lib", "Far::new"): ("specs/Room.antt", "in_range", ("e + k",), SUMMED_WHY),
         ("lib", "Far::less"): ("specs/Room.antt", "in_range", ("x.e - o.e", "self.e - o.e"), SUMMED_WHY),
         ("lib", "<Far as Add>::add"): ("specs/Room.antt", "in_range", ("self.e + o.e",), SUMMED_WHY),
+        ("lib", "Far::before"): ("specs/Room.antt", "in_range", ("self.n - o.n",), SUMMED_WHY, "i64"),
+        ("lib", "after"): ("specs/Room.antt", "in_range", ("n + 1",), SUMMED_WHY, "i64"),
+        ("lib", "around"): ("specs/Room.antt", "in_range", AROUND, "`cube` gives only small numbers, and `rows` too", "i64"),
     },
     laws={"proofs/summed/specs/Room.antt": SUMMED_LAW},
     text={"summed": SUMMED_RUST, "lib": SUMMED_RATTLE},
@@ -14319,6 +14413,9 @@ SUMMED_FINE = (
     (211, "*", ("{ self.e.wrapping_add(o.e) }", "{ self.e.wrapping_sub(o.e) }")),
     (211, "*", ("|x: Self|", "|x: Far|")),
     (211, "*", ("fn less(self, o: Self)", "fn less(self, o: Far)")),
+    (211, "lib", ("flat_map(|(w, (x, y, z))| {", "flat_map(|pair| { let (w, (x, y, z)) = pair;")),  # Rule 84.
+    (211, "*", ("let cubes = rows.zip(cube(n));", "let cubes = rows.filter(|r| *r > 0).zip(cube(n));")),
+    (211, "*", ("let cubes = rows.zip(cube(n));", "let from = [1, 2]; let cubes = from.into_iter().zip(cube(n));")),  # `zip` of an iterator.
     (212, "*", ("m.max(c.abs())", "m + c * c")),
     (212, "**", ("[s.x, s.y]", "[s.y, s.x, s.y]")),
     (212, "lib", ("|m: Real, c| m.max(c.abs())", "|m: Real, c| { m.max(c.abs()) }")),
@@ -14355,6 +14452,38 @@ SUMMED_WRONG = (
     (211, "*", "let k = exponent(m);", "let e = m.to_bits(); let k = exponent(m);", "and the texts have no such sum"),  # `e` has another meaning.
     (211, "*", "e: i32, n: i64) -> Self", "e: i64, n: i64) -> Self", "and the texts have no such sum"),
     (211, "*", "e: i32, n: i64 }", "e: i64, n: i64 }", "and the texts have no such sum"),
+    (211, "*", "e: i32, n: i64 }", "e: i32, n: i32 }", "gives the sums self.n - o.n, and the texts have no such sum"),
+    (211, "*", "fn after(n: i64)", "fn after(n: i32)", "gives the sums n + 1, and the texts have no such sum"),
+    (211, "*", "fn after(n: i64)", "fn after(n: u32)", "gives the sums n + 1, and the texts have no such sum"),
+    (211, "lib", "{ self.n.wrapping_add(o.n).wrapping_sub(1) }", "{ self.n + o.n - 1 }", "Far::twice (summed): the bodies"),  # Rust wraps, and Rattle does not.
+    (211, "summed", "{ self.n.wrapping_add(o.n).wrapping_sub(1) }", "{ self.n + o.n - 1 }", "Far::twice (summed): the bodies"),  # No entry names this function.
+    (211, "summed", "x + k / 9 - 1", "x.wrapping_add(k / 9).wrapping_sub(1)", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "lib", "x.wrapping_add(k / 9).wrapping_sub(1)", "x + k / 9 - 1", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "summed", "x + k / 9 - 1", "x - 1 + k / 9", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),  # Another partial sum.
+    (211, "summed", "x + k / 9 - 1", "k / 9 + x - 1", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "summed", "x + k / 9 - 1", "x + (k / 9 - 1)", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "summed", "x + k / 9 - 1", "(x + k / 9) - 1", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "summed", "x + k / 9 - 1", "2 * x + k / 9 - 1", "the bodies"),
+    (211, "summed", "x + k / 9 - 1", "x + k / 9 - 1 - 1", "the bodies"),
+    (211, "lib", "x.wrapping_add(k / 9).wrapping_sub(1)", "x.wrapping_sub(1).wrapping_add(k / 9)", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "lib", "x.wrapping_add(k / 9).wrapping_sub(1)", "(k / 9).wrapping_add(x).wrapping_sub(1)", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "lib", "x.wrapping_add(k / 9).wrapping_sub(1)", "x.wrapping_add((k / 9).wrapping_sub(1))", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "lib", "x.wrapping_add(k / 9).wrapping_sub(1)", "x.wrapping_add(k / 9)", "and the texts have x + k / 9, y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "lib", "x.wrapping_add(k / 9).wrapping_sub(1)", "y.wrapping_add(k / 9).wrapping_sub(1)", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "*", "type Cube = (i64, i64, i64);", "type Cube = (i32, i64, i64);", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),  # `x` is an `i32`.
+    (211, "*", "type Cube = (i64, i64, i64);", "type Cube = (i64, u32, i64);", "and the texts have x + k / 9 - 1, z + k % 3 - 1"),
+    (211, "*", "type Cube = (i64, i64, i64);", "type Cube = (i64, i64, f64);", "and the texts have x + k / 9 - 1, y + k / 3 % 3 - 1"),
+    (211, "*", "type Cube = (i64, i64, i64);", "type Cube = (i64, i64, i64, i64);", "k % 3 - 1, and the texts have no such sum"),
+    (211, "summed", "type Cube = (i64, i64, i64);", "type Cube = (i32, i64, i64);", "k % 3 - 1, and the texts have no such sum"),
+    (211, "lib", "type Cube = (i64, i64, i64);", "type Cube = (u32, i64, i64);", "k % 3 - 1, and the texts have no such sum"),
+    (211, "*", "let cubes = rows.zip(cube(n));", "let cubes = rows.zip(Some((n, n, 0)));", "k % 3 - 1, and the texts have no such sum"),  # The text does not show a `Cube`.
+    (211, "*", "let cubes = rows.zip(cube(n));", "let cubes = rows.zip(cube(n)).filter(|r| r.0 > 0);", "k % 3 - 1, and the texts have no such sum"),
+    (211, "*", "let cubes = rows.zip(cube(n));", "let cube = |n: i64| Some((n, n, 0)); let cubes = rows.zip(cube(n));", "k % 3 - 1, and the texts have no such sum"),
+    (211, "*", "let cubes = rows.zip(cube(n));", "let x = 1; let cubes = rows.zip(cube(n));", "and the texts have y + k / 3 % 3 - 1, z + k % 3 - 1"),
+    (211, "*", "cubes.into_iter().flat_map(|(w, (x, y, z))|", "cubes.into_iter().flat_map(|(w, y, (x, z))|", "k % 3 - 1, and the texts have no such sum"),
+    (211, "*", "cubes.into_iter().flat_map(", "cubes.into_iter().rev().flat_map(", "k % 3 - 1, and the texts have no such sum"),
+    (211, "*", "-> Option<Cube> {", "-> Option<(i64, i64, i64)> {", "k % 3 - 1, and the texts have no such sum"),
+    (211, "summed", "pub struct Spot", "pub trait Pairs { fn zip(self); } pub struct Spot", "k % 3 - 1, and the texts have no such sum"),
     (212, "lib", "[s.x, s.y].into_iter()", "[s.y, s.x].into_iter()", "the bodies"),
     (212, "lib", "[s.x, s.y].into_iter()", "[s.x].into_iter()", "the bodies"),
     (212, "lib", "[s.x, s.y].into_iter()", "[s.x, s.y].into_iter().rev()", "the bodies"),
@@ -14384,7 +14513,8 @@ def of_laws():  # rule 211
     LINKED, STRUCTS = LINKED | linked([SUMMED]), STRUCTS | {n for _, n in SUMMED.structs}
     at, file = ("lib", "Far::new"), "proofs/summed/specs/Room.antt"
     path, law, sums, why = SUMMED.no_overflow[at]
-    texts = (  # The place, the entry, the text of the file, and the error, or an empty text.
+    ring, first, rest = ("lib", "around"), "x.wrapping_add(k / 9).wrapping_sub(1)", AROUND[1:]
+    texts = (  # The place, the entry, the text of the file, the error, or an empty text, and then changes of the two texts of the example.
         (at, (path, law, sums, why), SUMMED_LAW, ""),
         (at, (path, law, sums, why), SUMMED_LAW.replace("pub in_range", "in_range"), ""),
         (at, (path, "in_rang", sums, why), SUMMED_LAW, "names the law `in_rang`"),
@@ -14401,11 +14531,33 @@ def of_laws():  # rule 211
         (at, (path, law, ("e - k",), why), SUMMED_LAW, "gives the sums e - k"),
         (("lib", "Far::plain"), (path, law, ("self.e + o.e",), why), SUMMED_LAW, "and the texts have no such sum"),  # The entry has no use.
         (("lib", "Far::gone"), (path, law, sums, why), SUMMED_LAW, "no unit compares it"),
+        (at, (path, law, sums, why, "i32"), SUMMED_LAW, ""),
+        (at, (path, law, sums, why, "i64"), SUMMED_LAW, "gives the sums e + k, and the texts have no such sum"),
+        (ring, (path, law, AROUND, why, "i64"), SUMMED_LAW, ""),
+        (ring, (path, law, AROUND, why), SUMMED_LAW, "and the texts have no such sum"),  # Without a type, the entry is for `i32`.
+        (ring, (path, law, AROUND, why, "i32"), SUMMED_LAW, "and the texts have no such sum"),
+        (ring, (path, law, AROUND, why, "u32"), SUMMED_LAW, "can have only one type"),
+        (ring, (path, law, AROUND, why, "f64"), SUMMED_LAW, "can have only one type"),
+        (ring, (path, law, AROUND, why, "i64", "i32"), SUMMED_LAW, "can have only one type"),
+        (ring, (path, "no_overflow", AROUND, why, "i64"), SUMMED_LAW, "names the law `no_overflow`"),
+        (ring, (path, law, rest, why, "i64"), SUMMED_LAW, "and the texts have x + k / 9 - 1, y"),  # The entry does not list each sum.
+        (ring, (path, law, (*AROUND, "w + 1"), why, "i64"), SUMMED_LAW, "w + 1, and the texts have x + k / 9 - 1, y"),
+        (ring, (path, law, ("x + k / 9", *rest), why, "i64"), SUMMED_LAW, "gives the sums x + k / 9, y"),  # Not the whole sum.
+        (ring, (path, law, ("x - 1 + k / 9", *rest), why, "i64"), SUMMED_LAW, "gives the sums x - 1 + k / 9, y"),
+        (ring, (path, law, ("x - 1 + k / 9", *rest), why, "i64"), SUMMED_LAW, "and the texts have y", ("summed", AROUND[0], "x - 1 + k / 9")),
+        (ring, (path, law, AROUND, why, "i64"), SUMMED_LAW, "and the texts have x - 1 + k / 9, y", ("summed", AROUND[0], "x - 1 + k / 9"), ("lib", first, "x.wrapping_sub(1).wrapping_add(k / 9)")),
+        (ring, (path, law, ("x + k - 9 - 1", *rest), why, "i64"), SUMMED_LAW, "and the texts have y", ("summed", AROUND[0], "x + k - 9 - 1"), ("lib", first, "x.wrapping_add(k - 9).wrapping_sub(1)")),
+        (ring, (path, law, ("x + 9 / k - 1", *rest), why, "i64"), SUMMED_LAW, "and the texts have y", ("summed", AROUND[0], "x + 9 / k - 1"), ("lib", first, "x.wrapping_add(9 / k).wrapping_sub(1)")),
+        (ring, (path, law, ("x + k / 0 - 1", *rest), why, "i64"), SUMMED_LAW, "and the texts have y", ("summed", AROUND[0], "x + k / 0 - 1"), ("lib", first, "x.wrapping_add(k / 0).wrapping_sub(1)")),
+        (ring, (path, law, ("x + 3 - k % 2", *rest), why, "i64"), SUMMED_LAW, "", ("summed", AROUND[0], "x + 3 - k % 2"), ("lib", first, "x.wrapping_add(3).wrapping_sub(k % 2)")),
     )
     out, real = [], [*ALL]
     try:
-        for place, entry, text, want in texts:
+        for place, entry, text, want, *pairs in texts:
             unit = dataclasses.replace(SUMMED, no_overflow={**SUMMED.no_overflow, place: entry}, laws={file: text})
+            for changed, old, new in pairs:
+                out.append(unit.text[changed].count(old) == 1)
+                unit = unit.changed(changed, unit.text[changed].replace(old, new))
             ALL[:] = [*(dataclasses.replace(u, different={}) for u in real), unit]
             try:
                 compare(unit)
@@ -14621,7 +14773,7 @@ def examples():
     methods_ += in_pairs()
     print(f"self-test of the text of `sort_pairs`: 10 texts, {methods_[-10:].count(False)} errors")
     methods_ += (laws := of_laws())
-    print(f"self-test of `no_overflow`: {len(laws)} texts, {laws.count(False)} errors")
+    print(f"self-test of `no_overflow`: {len(laws)} questions, {laws.count(False)} errors")
     methods_ += of_units()
     print(f"self-test of the texts in `units.py` for the rules 184 to 189: 4 questions, {methods_[-4:].count(False)} errors")
     methods_ += only_known()

@@ -6,7 +6,8 @@ of SCX, which is not public. It contains the public `main` up to `8e6aa1924a`. I
 - `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
 - `scx-num`: `predicates.rs` (SCX PR #877, a draft, has this text), and `Expansion::pow2` in `expansion.rs`, which has an assert and a wrapping addition.
 
-All other files of the two crates have the text of `8e6aa1924a`, but for `polynomial.rs`, which has the text of the public `main` `110c9fc9a5`.
+All other files of the two crates have the text of `8e6aa1924a`, but for `polynomial.rs`, `point_grid.rs`, `frame.rs` and
+`ordered_solve.rs`, which have the text of the public `main` `110c9fc9a5`.
 
 The comparison agrees with this text for each unit. The last part of this file says what this means, and which functions the program does not accept.
 
@@ -47,7 +48,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. `bernstein_roots` leaves a piece undecided only at a limit of `RootLimits`. For the polynomial zero, it gives the two ends of the interval and `isolated: true`. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor. The binomials come from the crate `binomial` |
 | `ode` | `ode` | proved, for the target `x86_64-linux`: the contract gives each step, each error and the sum of the steps. Open: a bound for the distance from the result to the exact integral |
 | `local_solve1d` | `local_solve1d` | proved; `Best` is the last sample of the iteration, or the end of a bisection between two values of different signs, and the contract says why the iteration stopped. The last call of a search is near an end of its bracket or one step from the result. A queue of `IterQueue1d::try_new` has at most 2^27 slots. A `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value. The two last samples of a bisection are near its result. Newton's method makes no call at a NaN: for finite values in a bounded or periodic domain. On a half line and in the unbounded domain, the values must be at most 2^900 at each parameter of at most 2^1000, or each step of the run must stay below 2^1000 (`step_by_step`). The last condition is about the run only, thus it is true for `t - 0.5`. The clause `no_nan_search` says the same for `Minimize` and `Maximize`, if `max_iter * desired_accuracy` is below 1. `step_by_step` permits a larger product, for example each accuracy up to 2^808 with 100 iterations in [0, 1]. The last call of `solve_by_brent` is at most one stride from the result, when `b` is between `a` and `c`. Open: `Minimize` or `Maximize` with a product of 1 or more and a very large number of iterations (above 501 in [0, 1]). For a step without a limit, the promise is false (see below) |
-| `point_grid` | `point_grid` | proved |
+| `point_grid` | `point_grid` | proved: `new` gives the bins of all points, or one bin for all of them, for fewer than 2^64 points. `near` names each point within the exact reach, each index one time, cube by cube in the order of the points. The texts of `near` agree if no sum of `i64` overflows, and the law `no_overflow` proves this for each cube that `cell` gives. Open: that `near` ends, and that each use of its iterator ends |
 | `split_tree` | `split_tree` | proved |
 | `hash_table` | `hash_table` | proved, for the target `x86_64-linux`. `add` enters an item in each voxel that its tolerance reaches, one time in each, and a refusal changes nothing. `find_coincident_pairs` without a list of buckets loses no pair of two items that pass its float test, and no pair comes two times. With a limit, this is for two items that are not both below it. It needs that `==` is true for each item and itself, and that the model has buckets: after a `set_size` with an `Err`, the items stay but the search finds no pair |
 | `pseudo_box` | `pseudo_box` | proved: the formulas repeat the float operations of the code. `distance_to_point` is near the distance to the nearest point of the box, with a limit that depends on the determinant k of the basis (from 10^-4 to 1). The limit grows with 1/k^3, so it is useful from about k = 0.1. After `true` from `are_disjoint`, the two boxes have no common point: there is a distance between them |
@@ -175,8 +176,9 @@ in `different` has a proof, but the program does not accept its text: its unit g
 these functions have the same text, but they call a function of `different`. The crates with the most of them are `arcs2d` and `mass_sum` (4 each). `cdt` has two: `refine_kept` and `refine_kept_observing`.
 
 In five functions of `affine`, Rust adds the exponents of the type `Wide` with `+`, and Rattle has `wrapping_add` or `wrapping_sub`. The two texts are the
-same only if no sum overflows. A law in `affine/specs/WideSums.antt` proves this for each sum that `Affine::inverse` makes. The program does not
-read the law, thus `Not proved` in the output names these functions.
+same only if no sum overflows. A law in `affine/specs/WideSums.antt` proves this for each sum that `Affine::inverse` makes. The same is true
+for the three sums of `PointGrid::near` in `point_grid`: `no_overflow` in `point_grid/specs/Sums.antt` proves for each cube that `cell` gives that they
+do not overflow. The program does not read these laws, thus `Not proved` in the output names these functions.
 
 `core` of Rattle does not have each function of `f64`, for example `is_finite`. Some crates thus have their own function with the same name.
 `compare.py` accepts only the texts in `replaced/known.py`, and `replaced/check.py` compares each of them with the function of Rust for many
