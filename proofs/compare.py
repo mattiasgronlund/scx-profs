@@ -6906,17 +6906,31 @@ def modules_seen(texts):
     return whole
 
 
+# The first word of an item or of a statement that can have a `,` which does not end it, as in `where A: X, B: Y`.
+_LONG = {word(k) for k in "async const enum extern fn for if impl let loop macro_rules match mod return static struct trait type union unsafe use while".split()}
+
+
 def without_tests(ts):
-    """A Rust text without its items of `#[cfg(test)]`: no other code can use them."""
+    """A Rust text without its parts of `#[cfg(test)]`: no other code can use them. A part is an item, a statement, a field, a variant or an arm.
+
+    If the end of a part is not sure, more of the text stays, and not less: a rule that looks for a use must see each one."""
     out, i, head = [], 0, toks("#[cfg(test)]")
     while i < len(ts):
         if ts[i : i + len(head)] != head:
             out.append(ts[i])
             i += 1
             continue
-        while ts[i] not in (P["{"], P[";"]):
+        i += len(head)
+        while ts_at(ts, i) == P["#"] and ts_at(ts, i + 1) == P["["]:
+            i = end(ts, i + 1)
+        k = i + (ts_at(ts, i) == word("pub"))
+        k = end(ts, k) if k > i and ts_at(ts, k) == P["("] else k
+        long, depth = ts_at(ts, k) in _LONG, 0
+        while i < len(ts) and ts[i] not in (P["{"], P[";"], *CLOSE.values()) and (long or depth > 0 or ts[i] != P[","]):
+            if ts[i] == ("p", "<") and (ts[i - 1] == P["::"] or re.fullmatch(r"[A-Z]\w*[a-z]\w*", str(ts[i - 1][1]))) or depth > 0:  # A type, and not `a < b`.
+                depth += ANGLES.get(ts[i], 0)
             i = end(ts, i) if ts[i] in CLOSE else i + 1
-        i = end(ts, i) if ts[i] == P["{"] else i + 1
+        i = end(ts, i) if ts_at(ts, i) == P["{"] else i + (ts_at(ts, i) in (P[";"], P[","]))
     return out
 
 
@@ -12119,6 +12133,36 @@ def not_called():
     return ["can be `Far::then`" in x if n else x == "" for n, x in enumerate(out)]
 
 
+UNTESTED = (  # A Rust text, and the same text without its parts of `#[cfg(test)]`.
+    ("#[cfg(test)] mod tests { use a::b; } fn f() {}", "fn f() {}"),
+    ("#[cfg(test)] use a::b; fn f() {}", "fn f() {}"),
+    ("#[cfg(test)] pub(crate) fn g<A, B>(x: [A; 2]) -> B where A: X, B: Y { h() } fn f() {}", "fn f() {}"),
+    ("struct S { a: u8, #[cfg(test)] b: usize, } impl S { fn f() {} }", "struct S { a: u8, } impl S { fn f() {} }"),
+    ("struct S { #[cfg(test)] pub(crate) b: Map<u8, Vec<Set<u8, u8>>>, a: u8 }", "struct S { a: u8 }"),
+    ("struct S { a: u8, #[cfg(test)] #[allow(dead_code)] b: Option<(u8, u8)> } fn f() {}", "struct S { a: u8, } fn f() {}"),
+    ("S { #[cfg(test)] b: 0, a: g() }", "S { a: g() }"),
+    ("S { #[cfg(test)] b: x < y, a: z > g() }", "S { a: z > g() }"),
+    ("S { #[cfg(test)] b, a: g() }", "S { a: g() }"),
+    ("S { a, #[cfg(test)] b: Vec::<u8>::new() } g()", "S { a, } g()"),
+    ("enum E { A, #[cfg(test)] Every, B(u8) }", "enum E { A, B(u8) }"),
+    ("{ #[cfg(test)] { self.n += 1; } g() }", "{ g() }"),
+    ("{ #[cfg(test)] self.n.push(1, 2); g() }", "{ g() }"),
+    ("{ #[cfg(test)] let x = (1, 2); g() }", "{ g() }"),
+    ("{ g(); #[cfg(test)] h() }", "{ g(); }"),
+)
+
+
+def tests_cut():
+    """`without_tests` takes each part of `#[cfg(test)]` away, and nothing more."""
+    out = []
+    for x, y in UNTESTED:
+        try:
+            out.append(without_tests(toks(x)) == toks(y))
+        except Differs:
+            out.append(False)
+    return out
+
+
 # The same for the rules 163 to 166.
 RANGED_RUST = """
 #[derive(Clone, Copy)]
@@ -14570,6 +14614,8 @@ def examples():
     print(f"self-test of the calls that a text shows: 9 texts, {methods_[-9:].count(False)} errors")
     methods_ += not_called()
     print(f"self-test of `NOT_CALLED`: 4 texts, {methods_[-4:].count(False)} errors")
+    methods_ += tests_cut()
+    print(f"self-test of the parts of `#[cfg(test)]`: {len(UNTESTED)} texts, {methods_[-len(UNTESTED):].count(False)} errors")
     methods_ += sorts()
     print(f"self-test of the text of `sort_floats`: 9 texts, {methods_[-9:].count(False)} errors")
     methods_ += in_pairs()

@@ -1,18 +1,24 @@
 -- The law of `specs/Marks.antt`.
 from RattleGenerated.Prelude use ThisTarget
 mod Marks ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.ordered_solve.specs.Contracts use AnswersIn, Factors, is_lost
-from Rattle.ordered_solve.specs.Marks use BandPuts, DensePuts, MarkLaw, Put, loses
-from Rattle.ordered_solve.types use Band-Type, Dense-Type, SolveError, Storage
-from RattleFloats.Ieee use Float
-from RattleGenerated.Prelude use Err, Ok, Result
+from Rattle.ordered_solve.crate.proofs.Calls use key_new
+from Rattle.ordered_solve.crate.proofs.Shapes use accepted_blocks
+from Rattle.ordered_solve.specs.Blocks use Key
+from Rattle.ordered_solve.specs.Contracts use AnswersIn, Factors, in_range, is_lost, zero
+from Rattle.ordered_solve.specs.Marks use BandPuts, BlockPuts, DensePuts, MarkLaw, Put, loses, strays
+from Rattle.ordered_solve.specs.Results use block_solve
+from Rattle.ordered_solve.types use Band-Type, BlockNormal, Dense-Type, SolveError, Storage
+from Rattle.std.specs.Collections.BTree use keys
+from RattleFloats.Ieee use Float, eq
+from RattleGenerated.Prelude use Err, Ok, Option, Result
 from RattleLanguage.Options use any
-from std.Bool use Bool, false, true, ◌||◌
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from native.List use length
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 or_assoc : (a b c : Bool) → (a || b) || c ≡ a || (b || c)
 or_assoc true b c = refl
@@ -50,11 +56,44 @@ refused_dense : (m : Dense-Type) → m.outside ≡ true → (rhs : List Float) (
 refused_dense m lost rhs result (inl (_, is)) = is
 refused_dense m lost rhs result (inr (kept, _)) = absurd (grind only (lost, kept))
 
+-- ---- `BlockNormal`
+
+block_marks : (l : List Put) (a b : BlockNormal) → BlockPuts l a b → b.invalid_shape ≡ (a.invalid_shape || any (strays (length a.owner)) l)
+block_marks [] a b same = ap (λ m. m.invalid_shape) same ∙ or_false a.invalid_shape
+block_marks ((r, s, v) ∷ l) a b (m, (owner_is, marks, _, _), rest) =
+    block_marks l m b rest ∙ (λ i. marks i || any (strays (length (owner_is i))) l)
+    ∙ or_assoc a.invalid_shape (strays (length a.owner) (r, s, v)) (any (strays (length a.owner)) l)
+
+abbrev leaves_of : List (Option ℕ) → List (Key × Float) → Bool
+leaves_of owner l = any (λ (k : Key). not (in_range (length owner) k.0 k.1)) (keys l)
+
+-- No call puts an entry at a place outside the matrix.
+block_stays : (l : List Put) (a b : BlockNormal) → BlockPuts l a b → (b.owner ≡ a.owner) × (leaves_of a.owner a.entries ≡ false → leaves_of b.owner b.entries ≡ false)
+block_stays [] a b same = (ap (λ m. m.owner) same, λ inside. (λ i. leaves_of (same i).owner (same i).entries) ∙ inside)
+block_stays ((r, s, v) ∷ l) a b (m, (owner_is, _, off, on), rest) =
+    let (owner_is', inside) = block_stays l m b rest in
+    (owner_is' ∙ owner_is, λ whole. inside ((λ i. leaves_of (owner_is i) m.entries) ∙ by whole (in_range (length a.owner) r s && not (eq v zero)) refl))
+  where
+    by : leaves_of a.owner a.entries ≡ false → (t : Bool) → (in_range (length a.owner) r s && not (eq v zero)) ≡ t → leaves_of a.owner m.entries ≡ false
+    by whole true is =
+        ap (leaves_of a.owner) (on is) ∙ key_new (λ (k : Key). not (in_range (length a.owner) k.0 k.1)) (r, s) _ a.entries ∙ grind only (is, whole)
+    by whole false is = ap (leaves_of a.owner) (off is) ∙ whole
+
+refused_blocks : (m : BlockNormal) → m.invalid_shape ≡ true → (rhs : List Float) (result : Result (List Float) SolveError)
+    → AnswersIn (Storage.Blocks m) rhs result → result ≡ Err SolveError.InvalidShape
+refused_blocks m marked rhs result solves = (block_solve m rhs result solves).0 (inl marked)
+
 pub mark_law : MarkLaw
 mark_law n bw l =
     ( (λ a b (_, _, is_n, is_bw, _, _, clear) puts.
         let is : b.outside ≡ any (loses n bw) l = band_marks l a b puts ∙ (λ i. clear i || any (loses (is_n i) (is_bw i)) l) in
         (is, (λ one. refused b (is ∙ one)), λ none. accepted b (is ∙ none)))
-    , λ a b (_, _, _, is_n, is_bw, _, clear) puts.
+    , (λ a b (_, _, _, is_n, is_bw, _, clear) puts.
         let is : b.outside ≡ any (loses n bw) l = dense_marks l a b puts ∙ (λ i. clear i || any (loses (is_n i) (is_bw i)) l) in
-        (is, λ one. refused_dense b (is ∙ one)) )
+        (is, λ one. refused_dense b (is ∙ one)))
+    , λ owner a b (held, owner_is, none, clear) puts.
+        let is : b.invalid_shape ≡ any (strays (length owner)) l = block_marks l a b puts ∙ (λ i. clear i || any (strays (length (owner_is i))) l) in
+        let (owner_is', inside) = block_stays l a b puts in
+        let few : length b.owner ≤ 18000 = subst (λ o. length o ≤ 18000) (sym owner_is') held.0 in
+        ( is, (λ one. refused_blocks b (is ∙ one))
+        , λ zero_ rhs stops long. accepted_blocks b few rhs (is ∙ zero_, long ∙ sym (ap length (owner_is' ∙ owner_is)), inside (ap (λ e. leaves_of a.owner e) none)) stops ) )

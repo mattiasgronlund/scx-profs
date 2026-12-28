@@ -46,7 +46,7 @@ SCX #950 and #970 are on `main`, and the proofs here have their texts: `Affine::
 SCX #894 and #976 (`dual_qp`), #997 (`Extent1d::periodic_wrap`) and #1011 (`ParamDomain::wrapped`) are on `main` too, and the proofs here have
 their texts. The changes of these PRs in other crates, for example in `scx-blend`, have no proof.
 
-Two SCX PRs with a change to `scx-num` are open: #1026 (`Frame::transformed`) and #1070 (`ordered_solve`). The proofs here are about the texts before them.
+SCX #1026 (`Frame::transformed`) and #1070 (`ordered_solve`) are on `main` (`110c9fc9a5`), and the proofs here have their texts.
 
 All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`, `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
