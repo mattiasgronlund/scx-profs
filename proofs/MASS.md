@@ -110,6 +110,16 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
 - `specs/LostHeld.antt` (`held_law`): the numbers of `Slits::lost` hold for a chain of lost spans of any length. The way before the cut and the way after it are together no
   more than the way of the code, and the flux through the spans is no more than the area times the height. `specs/LostShares.antt` gives each span its part.
 
+**Lost spans in a face of 64 periods or more.** The code has only the lines of the own copy there, and a copy that is far out can lose more spans than the own copy.
+`Slits::lost` does not find these. But the box of a line, one pad wider, has them on the own copy, and the gap of the line is two pads times their speed. The theorems:
+
+- `specs/LostFar.antt` (`place_half`, `cut_half`): each knot is half a pad from its float at most, on each copy that a float can count.
+- `specs/FaceSewn.antt` (`shared_law`): a line has the parts of the slits beside it, if they are two pads wide together at most (the case `shared` of `Main`).
+- `specs/WholeFar.antt` of `mass_slit_whole` (`far_main`): from the net to this case. `run_shared` divides a full slit between the knots that have its float. `unread_row`: if the
+  copy 1 loses its first span, `Slits::lost` has the speed along the first row. `told_at` in `specs/LostTold.antt` proves that `lost_spans` looks at the float of the cut.
+- `specs/ExampleFar.antt` of `mass_slit_whole`: a face of 100 periods. Only the copies from 64 on lose the short span. All premises hold, and `seams_whole` refuses each area up
+  to 1/16 with a reach up to 4. The pads and the gap without the short span have an area of less than 1e-7.
+
 The contracts have the text of `cuts` and `long` of the code, not a premise in their place. The functions that call `cuts` are partial in Rattle.
 `specs/WholeEnds.antt` of `mass_slit_whole` has the list of all loops, and the proof that the two walks over the copies end where `told` accepts the range.
 
@@ -117,7 +127,7 @@ The contracts have the text of `cuts` and `long` of the code, not a premise in t
 
 - `specs/WholeCell.antt`: `cell_whole`, for one cell. `specs/WholeStrip.antt`: `strip_whole`, for one strip. The sum of the cells holds the flux of the full
   strip, with a triangle at each line that the trim crosses.
-- `specs/WholeFace.antt`: `seams_whole`, for the slits and the holes of one face, also of 64 periods or more (with a limit, see below).
+- `specs/WholeFace.antt`: `seams_whole`, for the slits and the holes of one face, also of 64 periods or more, with lost spans on any copy (see below for the premises).
 - `specs/WholeWall.antt` (`walled_of`) and `specs/WholeHeld.antt` (`main_of`): the lost spans on a line, for a cell and for the slit of a face. No premise says that two knots
   have two floats.
 - `specs/Volume.antt`: the contract of `prepare`. `caps` holds the flux through the caps, the slits and the holes of all faces, plus the values of the faces that
@@ -139,21 +149,22 @@ The assembly found two premises of `mass_slit` that no input meets, and they are
   The step from the multiplicity to the formulas is not proved here, because the formulas are a premise. For a curve it is proved: `continuous_of` in
   `curve_eval/specs/Agree.antt`.
 - `patches` tests a box without the two floats beside it, and `met` with them. For a box of nearly 64 periods nothing is proved. A cell of a face of 64 periods or
-  more is not covered. For the slits of such a face, the places of the rows and of the line on each copy are a premise.
+  more is not covered.
 - For the lost spans, these are premises: the formulas of the spans are smooth and meet at the knots, also along the line (`Model`, `Turns`); `patch::eval` reads on a copy
   the formula of the span that `own_copy` chooses, moved by whole periods; `patches` cuts the range along a line as it cuts it beside the line; and the flux through the lost
   spans is the sum of its integrals over the parts that the code has (`Shape` in `specs/WholeWall.antt`, `LineOn` in `specs/WholeHeld.antt`).
-- A lost span in a face of 64 periods or more: a line stands for the lines of all copies, and `seams` asks `lost` only for the float of this line. A copy that is far out can
-  lose more spans. No theorem is about such a face: the premise `moved` in `specs/WholeFace.antt` does not hold for it. From a review only: the box of the line, one pad
-  wider, has these spans on the own copy, and their speeds are in the gap.
+- For the slits of a face of 64 periods or more (`copied` in `specs/WholeFace.antt`), these are premises: `slip` counts the rounding (it gives 0 only where it looks at 64
+  copies or fewer and nothing rounds); the formulas beside each line of the own copy (`Plan`); the rows are in the reach; which parts of a slit each line has. `run_shared` proves
+  that such a division of a full slit is possible. That the slits in the list are all slits of the copy is not proved.
+- `copied` does not cover a copy above the number 2^52 + 3, or a face for which `slip` gives the pad 0. For these, the places stay premises (`moved`).
 - A hole at a crossing has straight sides. At a lost span, one side goes along the end row of the span. The thin sheet between that row and the straight side is not in the
-  model.
+  model. On a copy of a long face, a hole is divided like its slit, with one hole for each knot (`Corner`, a premise).
 - A line exactly on an end of the range of the face is not covered.
 - For a face strictly inside the own copy of its net, `slip` gives the pad 0. That no line of another copy is in its range is a premise.
 - `loop_joins` is a premise, and so is the start of each join in the box of the loops. That a cap has at most the area of the square of half its outline is one too.
 - `change_set` has the same lines as `prepare` for the faces that an operation changes. `pairs.py` does not compare them.
-- The examples do not show that the contracts permit some finite answer for them, and none has a hole or a face of 64 periods or more. `specs/FaceCrossing.antt`
-  and `specs/FaceWitness.antt` of `mass_slit` have these two for `seams_hold`.
+- The examples do not show that the contracts permit some finite answer for them, and none has a hole. `specs/FaceCrossing.antt` of `mass_slit` has one for `seams_hold`.
+  `specs/ExampleFar.antt` names the flux of one far copy, not of all.
 - That the faces, the strips, the slits, the holes and the caps close together is not proved. So no theorem names the volume of a body.
 
 `mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
