@@ -1,0 +1,252 @@
+-- The walk of `Chain::point` along the points of one link, against a point on a line of that link. The walk can stop at another line than the
+-- one of the nearest point. The lines have no gap between them, thus the two points are near if their shares are near.
+from Prim.Native.Nat use ◌^◌
+from Rattle.chain.specs.Lemmas.Nearby use Has
+from Rattle.chain.specs.Lemmas.Nearing use Fits, IsShareOf, difference_at, dots_at, gap_at, share_fine, ways_apart
+from Rattle.chain.specs.Lemmas.Parts use InPart, IsWay, full_share, holds, part_between, past_all, share_is, sum_over
+from Rattle.chain.specs.Lemmas.Returning use clamped_at, one_is, quotient_at, side_at, zero_fits
+from Rattle.chain.specs.Lemmas.Segments use side_below
+from Rattle.chain.specs.Nearest use IsWithin, off_by
+from Rattle.chain.specs.OnPath use EachOf, Line
+from Rattle.chain.specs.Places use between, clamped, distance, farther_on, infinity, last_point, neighbours, on_pairs, share_of, ways
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.geom.specs.Lemmas.FloatSigns use Held, NotBelow, finite_between, not_less, root_up, sum_held, sum_up
+from Rattle.vectors.specs.Formulas use gap, length_squared, moved, one, scaled, zero
+from Rattle.vectors.specs.Lemmas.Finite use zero_is
+from Rattle.vectors.specs.Lemmas.Limits use length_always
+from Rattle.vectors.specs.Lemmas.Near use product, rounded, small
+from Rattle.vectors.specs.Lemmas.Steps use At
+from Rattle.vectors.specs.Promises use square_of
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, fin, finite, fits, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use add_val, div_val, le_iff, lt_iff
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleLanguage.Options use pair_up
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use mul-inv, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], foldl, map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A point of the path and its share
+abbrev pub Stop : Type 0
+Stop = Point3 Float × Float
+
+abbrev pub count : {A : Type 0} → List A → ℚ
+count [] = 𝟘
+count (_ ∷ rest) = 𝟙 + count rest
+
+pub count_up : {A : Type 0} (xs : List A) → 𝟘 ≤ count xs
+count_up [] = lin tt (reify atom) unfold follows in tt
+count_up (_ ∷ rest) = lin (count_up rest) (reify atom) unfold follows in tt
+
+-- One coordinate of a point
+abbrev pub In : ℚ → Float → Type 0
+In m x = IsFinite x × (abs (val x) ≤ m)
+
+-- From one stop to the next one, a coordinate does not change by more than `k` times the change of the share, and `e`.
+abbrev pub IsStep : (f : Point3 Float → Float) (m k e : ℚ) → Stop → Stop → Type 0
+IsStep f m k e (a, ta) (b, tb) =
+    IsShareOf ta × IsShareOf tb × T (fits binary64 ta) × T (fits binary64 tb) × In m (f a) × In m (f b) × (val ta ≤ val tb)
+    × (abs (val (f b) - val (f a)) ≤ k * (val tb - val ta) + e)
+
+abbrev pub AreSteps : (f : Point3 Float → Float) (m k e : ℚ) → Stop → List Stop → Type 0
+AreSteps f m k e _ [] = Unit {0}
+AreSteps f m k e s (r ∷ rest) = IsStep f m k e s r × AreSteps f m k e r rest
+
+-- The exact share and the exact coordinate at the part `s` of a line
+abbrev pub share_at : Line → ℚ → ℚ
+share_at l s = val l.0.1 + (val l.1.1 - val l.0.1) * s
+
+abbrev pub side_on : (Point3 Float → Float) → Line → ℚ → ℚ
+side_on f l s = val (f l.0.0) + (val (f l.1.0) - val (f l.0.0)) * s
+
+swing : (d g k e w c : ℚ) → 𝟘 ≤ k → 𝟘 ≤ e → abs d ≤ k * g + e → 𝟘 ≤ w → w ≤ 𝟙 → g * w ≤ c → abs (d * w) ≤ k * c + e
+swing d g k e w c k0 e0 h w0 w1 few =
+    let (p, q) = small _ _ h in
+    Order.abs-≤ ℚ_algebra _ _ (lin (p ✕ w0 & few ✕ k0 & w1 ✕ e0) (reify atom) unfold follows in tt) (lin (q ✕ w0 & few ✕ k0 & w1 ✕ e0) (reify atom) unfold follows in tt)
+
+pub pick_step : {f : Point3 Float → Float} {m k e : ℚ} (s : Stop) (rest : List Stop) → AreSteps f m k e s rest → (on : Line) → Has on (neighbours (s ∷ rest)) → IsStep f m k e on.0 on.1
+pick_step s [] _ on never = absurd never
+pick_step {f} {m} {k} {e} s (r ∷ more) (step, steps) on (inl is) = subst (λ on. IsStep f m k e on.0 on.1) (sym is) step
+pick_step {f} {m} {k} {e} s (r ∷ more) (step, steps) on (inr later) = pick_step {f = f} {m = m} {k = k} {e = e} r more steps on later
+
+-- ---- The part of the line where the walk stops
+
+part_here : (t ta tb : Float) → IsShareOf t → IsShareOf ta → IsShareOf tb → T (fits binary64 ta) → T (fits binary64 tb) → val ta ≤ val t → val t ≤ val tb → val ta < val tb
+    → let v = clamped (Ops.◌/◌ (Ops.◌-◌ t ta) (Ops.◌-◌ tb ta)) zero one in
+      IsShareOf v × (abs ((val tb - val ta) * val v - (val t - val ta)) ≤ 1 // (2 ^ 49))
+part_here t ta tb (T_, t0, t1) (A, a0, a1) (B, b0, b1) a_held b_held up low less =
+    let part = share_fine v (part_between t ta tb (from zero t zero_is.0 T_ (lin (t0 & zero_is.1) (reify atom) unfold follows in tt), from t one T_ one_is.0 (lin (t1 & one_is.1) (reify atom) unfold follows in tt))
+      (from zero ta zero_is.0 A (lin (a0 & zero_is.1) (reify atom) unfold follows in tt)) (from tb one B one_is.0 (lin (b1 & one_is.1) (reify atom) unfold follows in tt)) (λ _. a_held) (λ _. b_held)
+      (is_true _ ((lt_iff ta tb A B).1 less))) in
+    (part, elim (≤_dec g (1 // (2 ^ 50))) [
+      | inl short ↦ let (_, v0, v1) = part in
+          Order.abs-≤ ℚ_algebra _ _ (lin (v1 ✕ g0 & up & short) (reify atom) unfold follows in tt) (lin (v0 ✕ g0 & low & short) (reify atom) unfold follows in tt)
+      | inr long ↦ wide part long ])
+  where
+    v : Float
+    v = clamped (Ops.◌/◌ (Ops.◌-◌ t ta) (Ops.◌-◌ tb ta)) zero one
+    g : ℚ
+    g = val tb - val ta
+    g0 : 𝟘 ≤ g
+    g0 = lin less (reify atom) unfold follows in tt
+    from : (x y : Float) → IsFinite x → IsFinite y → val x ≤ val y → le x y ≡ true
+    from x y X Y h = is_true _ ((le_iff x y X Y).1 h)
+    wide : IsShareOf v → 1 // (2 ^ 50) < g → abs (g * val v - (val t - val ta)) ≤ 1 // (2 ^ 49)
+    wide _ long =
+        let gp : 𝟘 < g = lin less (reify atom) unfold follows in tt in
+        let nonzero : ¬ (g ≡ 𝟘) = λ is. lin (gp & is) (reify atom) unfold follows in tt in
+        let u : ℚ = (val t - val ta) * inv g in
+        let is : u * g ≡ val t - val ta = whole (val t - val ta) g (inv g) (mul-inv g nonzero) in
+        let u0 : 𝟘 ≤ u = Order.mul_cancel ℚ_algebra 𝟘 u g gp (lin (is & up) (reify atom) unfold follows in tt) in
+        let u1 : u ≤ 𝟙 = Order.mul_cancel ℚ_algebra u 𝟙 g gp (lin (is & low) (reify atom) unfold follows in tt) in
+        let (H, _, h_near) = difference_at t ta g T_ A (Order.abs-≤ ℚ_algebra _ _ (lin low (reify atom) unfold follows in tt) (lin (up & g0) (reify atom) unfold follows in tt)) (lin long (reify atom) unfold follows in tt) (lin (b1 & a0) (reify atom) unfold follows in tt) in
+        let (G, _, g_near) = difference_at tb ta g B A (Order.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin g0 (reify atom) unfold follows in tt)) (lin long (reify atom) unfold follows in tt) (lin (b1 & a0) (reify atom) unfold follows in tt) in
+        let (h1, h2) = small _ _ h_near in let (g1, g2) = small _ _ g_near in
+        let (k1, k2) = small _ _ (product u (val (Ops.◌-◌ tb ta) - g) 𝟙 _ (Order.abs-≤ ℚ_algebra _ _ u1 (lin u0 (reify atom) unfold follows in tt)) g_near (lin tt (reify atom) unfold follows in tt)) in
+        let (Q, q_in, q_near) = quotient_at (Ops.◌-◌ t ta) (Ops.◌-◌ tb ta) u (1 // (2 ^ 51)) H G (lin (g2 & long) (reify atom) unfold follows in tt) u0 u1 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+          (Order.abs-≤ ℚ_algebra _ _ (lin (h1 & k2 & is & g2 & g0) (reify atom) unfold follows in tt) (lin (h2 & k1 & is & g2 & g0) (reify atom) unfold follows in tt)) in
+        let (_, near) = clamped_at (Ops.◌/◌ (Ops.◌-◌ t ta) (Ops.◌-◌ tb ta)) u _ u0 u1 (Q, q_in, q_near) in
+        let (n1, n2) = small _ _ near in
+        let g_less : g ≤ 𝟙 = lin (b1 & a0) (reify atom) unfold follows in tt in
+        Order.abs-≤ ℚ_algebra _ _ (lin (n1 ✕ g0 & is & g_less) (reify atom) unfold follows in tt) (lin (n2 ✕ g0 & is & g_less) (reify atom) unfold follows in tt)
+      where
+        whole : (n d i : ℚ) → d * i ≡ 𝟙 → n * i * d ≡ n
+        whole n d i unit = swap n d i ∙ ap (λ u. n * u) unit ∙ lin tt (reify atom) unfold follows in tt
+          where
+            swap : (n d i : ℚ) → n * i * d ≡ n * (d * i)
+            swap n d i = lin tt (reify atom) unfold follows in tt
+
+-- What `between` gives for one coordinate
+abbrev pub Reads : (Point3 Float → Float) → Type 0
+Reads f = (a b : Point3 Float) (v : Float) → f (moved a (scaled (gap b a) v)) ≡ Ops.◌+◌ (f a) (Ops.◌*◌ (Ops.◌-◌ (f b) (f a)) v)
+
+-- The rounding of the point on its line
+abbrev pub loose : (m k : ℚ) → ℚ
+loose m k = 1 // (2 ^ 43) * m + k * 1 // (2 ^ 49)
+
+-- The point where the walk stops
+abbrev pub walked_to : Stop → List Stop → Float → Point3 Float
+walked_to s rest t = on_pairs (last_point s.0 rest) t (neighbours (s ∷ rest))
+
+mod _ (f : Point3 Float → Float) (reads : Reads f) (m k e : ℚ) (fit : Fits m) (k0 : 𝟘 ≤ k) (e0 : 𝟘 ≤ e) where
+  m0 : 𝟘 ≤ m
+  m0 = lin fit.0 (reify atom) unfold follows in tt
+
+  stop_here : (s r : Stop) → IsStep f m k e s r → (t : Float) → IsShareOf t → val s.1 ≤ val t → val t ≤ val r.1 → val s.1 < val r.1
+      → (v : ℚ) × (𝟘 ≤ v) × (v ≤ 𝟙) × (abs ((val r.1 - val s.1) * v - (val t - val s.1)) ≤ 1 // (2 ^ 49)) × (abs (val (f (between t (s, r))) - side_on f (s, r) v) ≤ 1 // (2 ^ 43) * m)
+  stop_here (a, ta) (b, tb) (A, B, a_held, b_held, a_in, b_in, _, _) t T_ up low less =
+      let ((V, v0, v1), near) = part_here t ta tb T_ A B a_held b_held up low less in
+      let v = clamped (Ops.◌/◌ (Ops.◌-◌ t ta) (Ops.◌-◌ tb ta)) zero one in
+      let here = side_at zero (f a) (f b) v (val v) m fit a_in b_in (V, v0, v1) (Order.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)) in
+      let (n1, n2) = small _ _ here in
+      (val v, v0, v1, near, subst (λ x. abs (val x - side_on f ((a, ta), (b, tb)) (val v)) ≤ 1 // (2 ^ 43) * m) (sym (reads a b v))
+        (Order.abs-≤ ℚ_algebra _ _ (lin n1 (reify atom) unfold follows in tt) (lin n2 (reify atom) unfold follows in tt)))
+
+  passed : (s r : Stop) → IsStep f m k e s r → (t : Float) → IsShareOf t → val s.1 ≤ val t → (le t r.1 && lt s.1 r.1) ≡ false → val r.1 ≤ val t
+  passed (a, ta) (b, tb) (A, B, _, _, _, _, _, _) t T_ up un = elim (≤_dec (val tb) (val t)) [
+      | inl h ↦ h
+      | inr h ↦ absurd (false≢true (sym un ∙ ap₂ (λ x y. x && y) (is_true _ ((le_iff t tb T_.0 B.0).1 (lin h (reify atom) unfold follows in tt))) (is_true _ ((lt_iff ta tb A.0 B.0).1 (lin (h & up) (reify atom) unfold follows in tt))))) ]
+
+  stops : (s r : Stop) → IsStep f m k e s r → (t : Float) → IsShareOf t → (le t r.1 && lt s.1 r.1) ≡ true → (val t ≤ val r.1) × (val s.1 < val r.1)
+  stops (a, ta) (b, tb) (A, B, _, _, _, _, _, _) t T_ won =
+      ((le_iff t tb T_.0 B.0).0 (holds _ (both (le t tb) (lt ta tb) won).0), (lt_iff ta tb A.0 B.0).0 (holds _ (both (le t tb) (lt ta tb) won).1))
+    where
+      both : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+      both true y h = (refl, h)
+      both false y h = absurd (false≢true h)
+
+  -- The walk from a stop
+  walk_from : (s : Stop) (rest : List Stop) → AreSteps f m k e s rest → (t : Float) → IsShareOf t → val s.1 ≤ val t
+      → abs (val (f (walked_to s rest t)) - val (f s.0)) ≤ k * (val t - val s.1) + count rest * e + loose m k
+  walk_from s [] _ t T_ up =
+      Order.abs-≤ ℚ_algebra _ _ (lin (up ✕ k0 & k0 & m0) (reify atom) unfold follows in tt) (lin (up ✕ k0 & k0 & m0) (reify atom) unfold follows in tt)
+  walk_from s (r ∷ more) (step, steps) t T_ up = go (le t r.1 && lt s.1 r.1) refl (walk_from r more steps t T_)
+    where
+      go : (b : Bool) → (le t r.1 && lt s.1 r.1) ≡ b
+          → (val r.1 ≤ val t → abs (val (f (walked_to r more t)) - val (f r.0)) ≤ k * (val t - val r.1) + count more * e + loose m k)
+          → abs (val (f (cond b (between t (s, r)) (walked_to r more t))) - val (f s.0)) ≤ k * (val t - val s.1) + (𝟙 + count more) * e + loose m k
+      go true won _ =
+          let (low, less) = stops s r step t T_ won in
+          let (v, v0, v1, near, here) = stop_here s r step t T_ up low less in
+          let (n1, n2) = small _ _ here in
+          let (p, q) = small _ _ (swing _ (val r.1 - val s.1) k e v (val t - val s.1 + 1 // (2 ^ 49)) k0 e0 step.7 v0 v1 (lin (small _ _ near).0 (reify atom) unfold follows in tt)) in
+          Order.abs-≤ ℚ_algebra _ _ (lin (n1 & p & count_up more ✕ e0) (reify atom) unfold follows in tt) (lin (n2 & q & count_up more ✕ e0) (reify atom) unfold follows in tt)
+      go false un later =
+          let past = passed s r step t T_ up un in
+          let (p, q) = small _ _ (later past) in
+          let (u, w) = small _ _ step.7 in
+          Order.abs-≤ ℚ_algebra _ _ (lin (p & u) (reify atom) unfold follows in tt) (lin (q & w) (reify atom) unfold follows in tt)
+
+  -- A point on a line after a stop
+  line_from : (s : Stop) (rest : List Stop) → AreSteps f m k e s rest → (on : Line) → Has on (neighbours (s ∷ rest)) → (v : ℚ) → 𝟘 ≤ v → v ≤ 𝟙
+      → (val s.1 ≤ share_at on v) × (abs (side_on f on v - val (f s.0)) ≤ k * (share_at on v - val s.1) + count rest * e)
+  line_from s [] _ on never _ _ _ = absurd never
+  line_from s (r ∷ more) (step, steps) on (inl is) v v0 v1 =
+      subst (λ on. (val s.1 ≤ share_at on v) × (abs (side_on f on v - val (f s.0)) ≤ k * (share_at on v - val s.1) + (𝟙 + count more) * e)) (sym is)
+        (let (p, q) = small _ _ (swing _ (val r.1 - val s.1) k e v ((val r.1 - val s.1) * v) k0 e0 step.7 v0 v1 (lin tt (reify atom) unfold follows in tt)) in
+        (lin (up ✕ v0) (reify atom) unfold follows in tt,
+          Order.abs-≤ ℚ_algebra _ _ (lin (p & count_up more ✕ e0) (reify atom) unfold follows in tt) (lin (q & count_up more ✕ e0) (reify atom) unfold follows in tt)))
+    where
+      up : val s.1 ≤ val r.1
+      up = step.6
+  line_from s (r ∷ more) (step, steps) on (inr later) v v0 v1 =
+      let (up, near) = line_from r more steps on later v v0 v1 in
+      let (p, q) = small _ _ near in
+      let (u, w) = small _ _ step.7 in
+      let next : val s.1 ≤ val r.1 = step.6 in
+      (lin (up & next) (reify atom) unfold follows in tt, Order.abs-≤ ℚ_algebra _ _ (lin (p & u) (reify atom) unfold follows in tt) (lin (q & w) (reify atom) unfold follows in tt))
+
+  -- The walk to the share `t`, and the point at the part `v` of a line whose share is within `d` of `t`
+  pub walk_meets : (s : Stop) (rest : List Stop) → AreSteps f m k e s rest → (t : Float) → IsShareOf t → val s.1 ≤ val t
+      → (on : Line) → Has on (neighbours (s ∷ rest)) → (v d : ℚ) → 𝟘 ≤ v → v ≤ 𝟙 → abs (val t - share_at on v) ≤ d
+      → abs (val (f (walked_to s rest t)) - side_on f on v) ≤ k * d + count rest * e + loose m k
+  walk_meets s [] _ t _ _ on never _ _ _ _ _ = absurd never
+  walk_meets s (r ∷ more) (step, steps) t T_ up on has v d v0 v1 near = go (le t r.1 && lt s.1 r.1) refl (λ past later. walk_meets r more steps t T_ past on later v d v0 v1 near) has
+    where
+      go : (b : Bool) → (le t r.1 && lt s.1 r.1) ≡ b
+          → (val r.1 ≤ val t → Has on (neighbours (r ∷ more)) → abs (val (f (walked_to r more t)) - side_on f on v) ≤ k * d + count more * e + loose m k)
+          → (on ≡ (s, r)) ⊎ Has on (neighbours (r ∷ more))
+          → abs (val (f (cond b (between t (s, r)) (walked_to r more t))) - side_on f on v) ≤ k * d + (𝟙 + count more) * e + loose m k
+      go true won _ (inl is) =
+          let (low, less) = stops s r step t T_ won in
+          let (w, w0, w1, w_near, here) = stop_here s r step t T_ up low less in
+          let (n1, n2) = small _ _ here in
+          let (a1, a2) = small _ _ (subst (λ on. abs (val t - share_at on v) ≤ d) is near) in
+          let (b1, b2) = small _ _ w_near in
+          subst (λ on. abs (val (f (between t (s, r))) - side_on f on v) ≤ k * d + (𝟙 + count more) * e + loose m k) (sym is)
+            (elim (≤_dec v w) [
+              | inl h ↦ let (p, q) = small _ _ (swing _ (val r.1 - val s.1) k e (w - v) (d + 1 // (2 ^ 49)) k0 e0 step.7 (lin h (reify atom) unfold follows in tt) (lin (w1 & v0) (reify atom) unfold follows in tt) (lin (b1 & a1) (reify atom) unfold follows in tt)) in
+                Order.abs-≤ ℚ_algebra _ _ (lin (n1 & p & count_up more ✕ e0) (reify atom) unfold follows in tt) (lin (n2 & q & count_up more ✕ e0) (reify atom) unfold follows in tt)
+              | inr h ↦ let (p, q) = small _ _ (swing _ (val r.1 - val s.1) k e (v - w) (d + 1 // (2 ^ 49)) k0 e0 step.7 (lin h (reify atom) unfold follows in tt) (lin (v1 & w0) (reify atom) unfold follows in tt) (lin (b2 & a2) (reify atom) unfold follows in tt)) in
+                Order.abs-≤ ℚ_algebra _ _ (lin (n1 & q & count_up more ✕ e0) (reify atom) unfold follows in tt) (lin (n2 & p & count_up more ✕ e0) (reify atom) unfold follows in tt) ])
+      go true won _ (inr later) =
+          let (low, less) = stops s r step t T_ won in
+          let (w, w0, w1, w_near, here) = stop_here s r step t T_ up low less in
+          let (n1, n2) = small _ _ here in
+          let (b1, b2) = small _ _ w_near in
+          let (_, on_near) = line_from r more steps on later v v0 v1 in
+          let (l1, l2) = small _ _ on_near in
+          let (a1, a2) = small _ _ near in
+          let (p, q) = small _ _ (swing _ (val r.1 - val s.1) k e (𝟙 - w) (val r.1 - val t + 1 // (2 ^ 49)) k0 e0 step.7 (lin w1 (reify atom) unfold follows in tt) (lin w0 (reify atom) unfold follows in tt) (lin b2 (reify atom) unfold follows in tt)) in
+          Order.abs-≤ ℚ_algebra _ _ (lin (n1 & q & l2 & a2 ✕ k0) (reify atom) unfold follows in tt) (lin (n2 & p & l1 & a2 ✕ k0) (reify atom) unfold follows in tt)
+      go false un _ (inl is) =
+          let past = passed s r step t T_ up un in
+          let (n1, n2) = small _ _ (walk_from r more steps t T_ past) in
+          let (a1, a2) = small _ _ (subst (λ on. abs (val t - share_at on v) ≤ d) is near) in
+          subst (λ on. abs (val (f (walked_to r more t)) - side_on f on v) ≤ k * d + (𝟙 + count more) * e + loose m k) (sym is)
+            (let (p, q) = small _ _ (swing _ (val r.1 - val s.1) k e (𝟙 - v) ((val r.1 - val s.1) * (𝟙 - v)) k0 e0 step.7 (lin v1 (reify atom) unfold follows in tt) (lin v0 (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)) in
+            Order.abs-≤ ℚ_algebra _ _ (lin (n1 & p & a1 ✕ k0) (reify atom) unfold follows in tt) (lin (n2 & q & a1 ✕ k0) (reify atom) unfold follows in tt))
+      go false un next (inr later) =
+          let (n1, n2) = small _ _ (next (passed s r step t T_ up un) later) in
+          Order.abs-≤ ℚ_algebra _ _ (lin (n1 & e0) (reify atom) unfold follows in tt) (lin (n2 & e0) (reify atom) unfold follows in tt)
