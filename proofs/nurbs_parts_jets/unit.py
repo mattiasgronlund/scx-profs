@@ -37,6 +37,11 @@ UNIT = Unit(
     helpers={
         ("lib", f"fn parts_of_{n}"): f"it calls `NurbsSurface::parts` for `{t}`: its contract is the law for this type"
         for n, t in (("jet", "Jet2"), ("dual", "D1<Ivl>"))
+    }
+    | {
+        ("lib", f"fn {f}_of_{n}"): f"it calls `NurbsSurface::{f}` for `{t}`: its contract is the law for this type"
+        for f in ("point_over", "point_less")
+        for n, t in (("jet", "Jet2"), ("dual", "D1<Ivl>"))
     },
     not_proved=("the functions of `Trig for D1`, and `u`, `v`, `chain` and `seed2`: `parts` does not call them, and they have no copy",),
 )
