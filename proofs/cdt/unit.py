@@ -190,8 +190,7 @@ UNIT = Unit(
         " is on a segment of the input",
         "The budget: how many units a call uses. The contracts say that the units left do not become more,"
         " and that `Exhausted` comes only when the counter of the budget is above its limit after the call",
-        "`Triangulation::new`, `triangulate`: that the order of the points does not change the triangles. `triangulate` and `triangulate_as` do not name"
-        " the run of `Triangulation::new`, thus their contracts also do not say that the order of the segments has no effect",
+        "`Triangulation::new`, `triangulate`: that the order of the points does not change the triangles",
         "`Triangulation::insert`: that the box of the points, with three times its span on each side, is in the enclosing triangle."
         " This is false when the span is one unit in the last place: for the points (1, 1) and (1 + 2^-52, 1 + 2^-52),"
         " the point (1 + 2^-50, 1 + 2^-50) gives `Outside`",
