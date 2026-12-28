@@ -1,0 +1,147 @@
+//! `Slits::of` of `crates/scx-mass/src/enclose.rs`: the slips, the gaps and the range of a face.
+
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use mass_strip::{Dir, ParamAxis};
+
+use super::face::{Extent2d, Faced};
+use super::outline::{Point2, Vec2};
+use super::{Cut, INFINITY, Real, Slits, ZERO, cuts, patch, up};
+use mass_strip::past::seam::Seamed;
+
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from std.List use List };
+ghost { from std.Option use Option };
+ghost { from std.Path use ◌≡◌ };
+
+/// What `Slits::of` reads of a face more: its loops, and the gaps and the slips of its net. `W` is what `loop_uses` gives for a loop.
+pub trait Looped<level l, W>: Faced<l>
+where l >= 1, logic l,
+{
+    /// `joins` is what `loop_joins` gives for the uses and the periods: the place where a join starts, and its way.
+    ghost Joined: { W → Option specs.Float × Option specs.Float → List (types.slits-outline-Point2 × types.slits-outline-Vec2) → Type 0 };
+    ghost Loops: { Self → List W → Type 0 };
+    ghost Periods: { Self → Option specs.Float × Option specs.Float → Type 0 };
+    /// `g` is what `cut_gap` gives along the axis: the end rows are `g` apart at most.
+    ghost CutGap: { Self → specs.ParamAxis → specs.Float → Type 0 };
+
+    fn loops(&self) -> Vec<W>
+        ensures { Loops self.now result };
+
+    fn periods_of(&self) -> (Option<Real>, Option<Real>)
+        ensures { Periods self.now result };
+
+    fn joins_of(uses: &W, periods: (Option<Real>, Option<Real>)) -> Vec<(Point2, Vec2)>
+        ensures { Joined uses.now periods result };
+
+    fn cut_gap(&self, axis: ParamAxis) -> Option<Real>
+        ensures { elim result [ Some g ↦ CutGap self.now axis g | None ↦ ⊤ ] };
+}
+
+/// The range `x` of the loops with one join: it starts at `at`, and `d` is its way. `raw` is the way without the periods.
+fn widen(x: Ivl, at: Real, d: Real, raw: Real) -> Ivl
+    ensures { specs.WidenAs x at d raw result }
+{
+    let mut x = x;
+    if d != ZERO {
+        x = x.hull(Ivl::from(at) + Ivl::from(d));
+    }
+    // A join over whole periods, which no finished body has: the face passes a
+    // cut that no trim shows. As far each way, each cut near is inside.
+    if d != raw {
+        let over = Ivl::from(raw) - Ivl::from(d);
+        x = x.hull(x + over).hull(x - over);
+    }
+    x
+}
+
+fn slip<level l, Surface: Seamed<l>>(s: &Surface, dir: Dir, ends: (Real, Real)) -> Real
+where l >= 1, logic l,
+    ensures { Surface-Seamed.Slips s.now dir ends result }
+{
+    s.slip_of(dir, ends)
+}
+
+fn loop_uses<W>(lp: &W) -> &W
+    ensures { result ≡ lp }
+{
+    lp
+}
+
+fn loop_joins<level l, W, Surface: Looped<l, W>>(uses: &W, periods: (Option<Real>, Option<Real>)) -> Vec<(Point2, Vec2)>
+where l >= 1, logic l,
+    ensures { Surface-Looped.Joined uses.now periods result }
+{
+    Surface::joins_of(uses, periods)
+}
+
+impl Slits {
+    /// The two sides of each line meet.
+    const NONE: Self = Self {
+        slips: [ZERO; 2],
+        beside: ZERO,
+        open: [ZERO; 2],
+        range: None,
+    };
+
+    pub fn of<level l, W: Drop, Surface: Looped<l, W>>(face: &Surface) -> Self
+    where l >= 1, logic l,
+        ensures { specs.SlitsOf (Surface-Cut.net face.now) (Surface-Seamed.domain face.now) (Surface-Cut.Cuts face.now) (Surface-Seamed.Slips face.now) (Surface-Faced.Covers face.now) Surface-Looped.Joined (Surface-Looped.Loops face.now) (Surface-Looped.Periods face.now) (Surface-Looped.CutGap face.now) result.slips result.beside result.open result.range }
+    {
+        let s = face.surface();
+        let axes = [ParamAxis::U, ParamAxis::V];
+        if axes.map(|axis: ParamAxis| patch::copies(s, axis).period()) == [None; 2] {
+            return Self::NONE;
+        }
+        // The proof of a period bounds the gap: without a bound it would be one of any width.
+        let gaps = axes.map(
+            |axis: ParamAxis| match (patch::net_of(s), patch::copies(s, axis).period()) {
+                (Some(_), Some(_)) => s.cut_gap(axis).unwrap_or(INFINITY),
+                _ => ZERO,
+            },
+        );
+        let [a, b] = gaps;
+        let beside = if gaps == [ZERO; 2] { ZERO } else { up(a + b) };
+        // Not `uv_box`, which takes off what passes a cut by a rounding's bar: those lines count.
+        let Some(uv) = face.cover() else {
+            return Self {
+                slips: [INFINITY; 2],
+                beside,
+                open: gaps,
+                range: None,
+            };
+        };
+        let mut u = Ivl::new(uv.x_min(), uv.x_max());
+        let mut v = Ivl::new(uv.y_min(), uv.y_max());
+        let slips = |u: Ivl, v: Ivl| ensures { specs.SlipsAs (Surface-Seamed.Slips s.now) u v result } { [slip(s, Dir::U, (u.lo, u.hi)), slip(s, Dir::V, (v.lo, v.hi))] };
+        if gaps == [ZERO; 2] {
+            return Self {
+                slips: slips(u, v),
+                ..Self::NONE
+            };
+        }
+        let periods = face.periods_of();
+        for lp in &face.loops() {
+            let uses = loop_uses(lp);
+            let plain = loop_joins::<_, Surface>(uses, (None, None));
+            for ((e, d), (_, raw)) in loop_joins::<_, Surface>(uses, periods).into_iter().zip(plain) {
+                u = widen(u, e.x, d.x, raw.x);
+                v = widen(v, e.y, d.y, raw.y);
+            }
+        }
+        let open = |gap: Real, dir: Dir, x: Ivl| ensures { specs.OpenAs (Surface-Cut.Cuts s.now) gap dir x result } {
+            if gap == ZERO || cuts(s, dir, (x.lo, x.hi)) == ZERO {
+                ZERO
+            } else {
+                gap
+            }
+        };
+        Self {
+            slips: slips(u, v),
+            beside,
+            open: [open(gaps[0], Dir::U, u), open(gaps[1], Dir::V, v)],
+            range: Some([u, v]),
+        }
+    }
+}
