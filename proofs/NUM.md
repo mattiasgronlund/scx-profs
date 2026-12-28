@@ -264,7 +264,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   allocation can fail at each time. `ordered_solve/specs/Results.antt` says what each other result means.
 - The full line as the result: repaired in `taylor` (the product, `sqrt_tm`, `recip`, `/`, `from_poly` and `from_points`: the contracts fix the case,
   the coefficients and how the remainder is made; `specs/Witness.antt` refuses the full line for small examples) and for `sqrt` of `Ivl` in `series` (`RootEnds`).
-  No contract of `taylor` or `series` limits the width of a result. `Trig::sin_cos` for `Ivl` in `trig` does: for finite ends in order that are at most `M` in size, the sine
+  No contract of `taylor` or `series` limits the width of a result. Laws limit it for `TmN::from_cubic_bernstein` (`CubicWidth`): for four control intervals with finite ends
+  from -M to M, M at most 2^990, each coefficient is at most `6e-15 M + 6e-300` wider than 3/8 of the sum of the four widths. For M from 1 to 2^800, the remainder is
+  within -5.1 M and 5.1 M, and it is zero for N >= 4. `Trig::sin_cos` for `Ivl` in `trig` has a limit in its contract: for finite ends in order that are at most `M` in size, the sine
   and the cosine are finite, in order, and at most `(1 + M) / 2^48` wider than the argument. The law refuses [-1, 1] for each point whose size is less than 2^49 - 1.
   `atan2` has a limit too (`TurnLimits`): for a finite box that is in order and does not meet the cut, `L * (width - 2^-46)` is at most the sum of the widths of `x`
   and `y`, where `L` is a lower limit of the distance from the origin. `atan` is at most `2^-46` wider than its argument. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
@@ -277,7 +279,7 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 
 `Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
 
-`Debts::{iter, lead, basis}`, `SeveralDebts::new`, `Basis::{owed, deferred, decided, owes, lead, join}`, the four functions of `Recorded`,
+`Debts::{iter, lead, basis}`, `SeveralDebts::new`, `Basis::{owed, deferred, decided, owes, lead, join}`, `Recorded::{stated, larger_covers, beyond, tells}`,
 `Stamp::join` and `Proofs::accepts` of `cert`. The cause is `core::iter::FromFn`, which has no `remaining` in Rattle.
 
 ## Open parts
