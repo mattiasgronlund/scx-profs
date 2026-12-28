@@ -1,0 +1,325 @@
+-- The result of a quadrature against the exact integral, for an integrand that is near a polynomial of degree at most 4 on
+-- each step. Each step has its own polynomial, its own distance δ, and its own limits M and L.
+from Prim.Native.Nat use ℕ, suc, zero as none_yet, ◌+◌ as ◌+ℕ◌, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.errors.types use solve-SolveError
+from Rattle.fmath_shared.specs.Steps use tiny, ◌≤±◌
+from Rattle.ode.specs.Contracts use Estimated, Placed, Refused, all_of, are_same, end_of, fifth, finite, if_true, int, node, ratio, staged, zero, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
+from Rattle.ode.specs.Lemmas.Arrives use Arrived, arrived, first_false, last_fits, size_below
+from Rattle.ode.specs.Lemmas.Constant use no_samples, one_move, put, six, slip
+from Rattle.ode.specs.Lemmas.Direction use Part, Steady, Way, end_moves, parts, steady
+from Rattle.ode.specs.Lemmas.Integral use Narrow, answered_integral
+from Rattle.ode.specs.Lemmas.Order use lt_of, nought, nought_from, nought_to
+from Rattle.ode.specs.Lemmas.Parts use 𝔲
+from Rattle.ode.specs.Lemmas.Pieces use Bounded, Close, ValuesNear, area_size, cut, grown, part_near, rounding, settled
+from Rattle.ode.specs.Lemmas.Places use Between, PartOf, PlacedAt, part_2, part_3, part_4, part_6, placed_at
+from Rattle.ode.specs.Lemmas.Polynomial use Quartic, area, poly
+from Rattle.ode.specs.Lemmas.Reaches use chosen_fits, finite_so, inputs_finite, placed
+from Rattle.ode.specs.Lemmas.Sums use one_zero
+from Rattle.ode.specs.Run use Integrand, Integrated, Quadrated, Trial, Turn, Turns, quadrature_system
+from Rattle.ode.types use CashKarp, OdeIntegrator, OdeSolution, Quadrature-Type, StepControl
+from RattleFloats.Ieee use Float, binary64, eq, fits, is_nan, le, lt
+from RattleFloats.Proofs.Bounds use val_mono, ◌<ᶠ◌, ◌≤ᶠ◌
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Ok, Result
+from RattleOwnership.References use RefValue
+from RattleSep.Proofs.Ieee.Fits use add-fits, div-fits, mul-fits, sub-fits
+from native.List use length, replicate
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatFacts use nat-suc
+from reals.Rational.RatLaws use nat_mono, total, ≤_dec, ≤_trans, ℚ_algebra
+from reals.Solver.Order use abs_nonneg
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One step of the run
+
+greatest_fits : (x y : Float) → T (fits binary64 x) → T (fits binary64 y) → T (fits binary64 (greatest x y))
+greatest_fits x y p q = chosen_fits (lt y x || is_nan y) x y p q
+least_fits : (x y : Float) → T (fits binary64 x) → T (fits binary64 y) → T (fits binary64 (least x y))
+least_fits x y p q = chosen_fits (lt x y || is_nan y) x y p q
+
+-- Each length that a step takes is a number of the format.
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ)
+    (y dydx : List Float) (x htry end accuracy : Float) (scale : List Float) (control : StepControl) (start : F) where
+  length_fits : (n : ℕ) (h : Float) (f : F) → T (fits binary64 htry) → Refused post y dydx x htry end accuracy scale control start n h f
+      → T (fits binary64 h)
+  length_fits none_yet h f first record { lower = (is, _) } = subst (λ z. T (fits binary64 z)) (sym is) first
+  length_fits (suc n) h f first (h0, _, _, _, _, _, _, _, _, _, (p, _, is), _, _) =
+      let long = mul-fits binary64 (ratio 9 10 ⊗ h0) p in
+      let short = mul-fits binary64 (ratio 1 10) h0 in
+      subst (λ z. T (fits binary64 z)) (sym is)
+        (chosen_fits (le zero h0) _ _ (greatest_fits (ratio 9 10 ⊗ h0 ⊗ p) (ratio 1 10 ⊗ h0) long short)
+          (least_fits (ratio 9 10 ⊗ h0 ⊗ p) (ratio 1 10 ⊗ h0) long short))
+
+trial_fits : (x1 x2 x plan h end : Float) → T (fits binary64 plan) → Trial x1 x2 x plan h end → T (fits binary64 h)
+trial_fits x1 x2 x plan h end plan_fits trial = go (lt (int 0) ((x ⊕ plan ⊖ x2) ⊗ (x ⊕ plan ⊖ x1))) trial
+  where
+    go : (b : Bool) → if_true b ((h ≡ x2 ⊖ x) × (end ≡ x2)) ((h ≡ plan) × (end ≡ x ⊕ plan)) → T (fits binary64 h)
+    go true (is, _) = subst (λ z. T (fits binary64 z)) (sym is) (sub-fits binary64 x2 x)
+    go false (is, _) = subst (λ z. T (fits binary64 z)) (sym is) plan_fits
+
+-- The place of a sample, for the step that the run took
+mod _ (x1 x2 x plan h end taken : Float) (good : Good x) (good2 : Good x2) (h_is : IsFinite h) (end_is : IsFinite end)
+    (taken_good : Good taken) (trial : Trial x1 x2 x plan h end) (to_good : Good (end_of x h end taken)) where
+  place : (c : Float) (q : ℚ) → PartOf c q → PlacedAt x taken (end_of x h end taken) (node x taken (end_of x h end taken) c) q
+  place c q part_is =
+      placed_at x taken (end_of x h end taken) c q good taken_good to_good part_is
+        (one_move x1 x2 x plan h end taken good.0 h_is end_is taken_good.0 to_good.0 trial)
+        (λ up. end_moves true x1 x2 x plan h end taken good good2 h_is end_is taken_good.0 trial to_good.0
+          (≤_trans _ _ _ nought_from (val_mono nought taken tt taken_good.0 up)))
+        (λ down. end_moves false x1 x2 x plan h end taken good good2 h_is end_is taken_good.0 trial to_good.0
+          (≤_trans _ _ _ (val_mono taken nought taken_good.0 tt down) nought_to))
+
+one_finite : (v : Float) (a : List Float) → a ≡ v ∷ [] → all_of finite a ≡ true → IsFinite v
+one_finite v a is fine = finite_so v (first_true (finite v) (subst (λ a. all_of finite a ≡ true) is fine))
+  where
+    first_true : (b : Bool) → b && true ≡ true → b ≡ true
+    first_true true _ = refl
+    first_true false h = absurd (false≢true h)
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (p : Quartic) (δ : ℚ) (On : ℚ → Type 0) (near : ValuesNear post p δ On) where
+  one_near : (f : F) (t : Float) (a : List Float) (f' : F) → (value : Float) × post f t (Ok value) f' × (a ≡ value ∷ []) → all_of finite a ≡ true
+      → IsFinite t → On (val t) → (v : Float) × (a ≡ v ∷ []) × (val v - poly p (val t) ≤± δ)
+  one_near f t a f' (v, gives, is) fine t_is there = (v, is, near f t v f' gives t_is (one_finite v a is fine) there)
+
+  -- The samples of a step, and how near the ones with a weight are
+  near_samples : (y dydx : List Float) (x h end : Float) (f0 fd f f' : F) (ck : CashKarp)
+      → ((value : Float) × post f0 x (Ok value) fd × (dydx ≡ value ∷ [])) → all_of finite dydx ≡ true
+      → Estimated (Integrand post) y dydx x h end f f' (Ok ck)
+      → ((c : Float) (q : ℚ) → PartOf c q → IsFinite (node x h end c) × On (val (node x h end c))) → IsFinite x → On (val x) → IsFinite end → On (val end)
+      → (g0 : Float) × (g1 : Float) × (g2 : Float) × (g3 : Float) × (g4 : Float) × (g5 : Float) × (ck.samples ≡ six g0 g1 g2 g3 g4 g5 ∷ [])
+        × (val g0 - poly p (val x) ≤± δ) × (val g2 - poly p (val (node x h end (ratio 3 10))) ≤± δ)
+        × (val g3 - poly p (val (node x h end (ratio 3 5))) ≤± δ) × (val g5 - poly p (val (node x h end (ratio 7 8))) ≤± δ)
+  near_samples y dydx x h end f0 fd f f' ck first first_fine
+      (s1, s2, s3, s4, s5, f1, f2, f3, f4, p0, (a1, e1, d1, p1), (a2, e2, d2, p2), (a3, e3, d3, p3), (a4, e4, d4, p4), (a5, e5, d5, p5), _, _, _, _)
+      at x_is x_on end_is end_on =
+      let (d, d_is, n0) = one_near f0 x dydx fd first first_fine x_is x_on in
+      let (o1, i1) = at (ratio 1 5) (1 // 5) part_2 in
+      let (o2, i2) = at (ratio 3 10) (3 // 10) part_3 in
+      let (o3, i3) = at (ratio 3 5) (3 // 5) part_4 in
+      let (o5, i5) = at (ratio 7 8) (7 // 8) part_6 in
+      let (v1, r1, _) = one_near _ _ a1 _ e1 d1 o1 i1 in
+      let (v2, r2, n2) = one_near _ _ a2 _ e2 d2 o2 i2 in
+      let (v3, r3, n3) = one_near _ _ a3 _ e3 d3 o3 i3 in
+      let (v4, r4, _) = one_near _ _ a4 _ e4 d4 end_is end_on in
+      let (v5, r5, n5) = one_near _ _ a5 _ e5 d5 o5 i5 in
+      let q1 : s1 ≡ six d zero zero zero zero zero ∷ [] =
+        put 0 _ _ s1 dydx d no_samples d_is (subst (λ a. Placed 0 (replicate (length a) (replicate 6 zero)) dydx s1) d_is p0) in
+      let q2 : s2 ≡ six d v1 zero zero zero zero ∷ [] = put 1 _ s1 s2 a1 v1 q1 r1 p1 in
+      let q3 : s3 ≡ six d v1 v2 zero zero zero ∷ [] = put 2 _ s2 s3 a2 v2 q2 r2 p2 in
+      let q4 : s4 ≡ six d v1 v2 v3 zero zero ∷ [] = put 3 _ s3 s4 a3 v3 q3 r3 p3 in
+      let q5 : s5 ≡ six d v1 v2 v3 v4 zero ∷ [] = put 4 _ s4 s5 a4 v4 q4 r4 p4 in
+      let q6 : ck.samples ≡ six d v1 v2 v3 v4 v5 ∷ [] = put 5 _ s5 ck.samples a5 v5 q5 r5 p5 in
+      (d, v1, v2, v3, v4, v5, q6, n0, n2, n3, n5)
+
+between_ends : (u v : ℚ) → Between u v u × Between u v v
+between_ends u v = elim (≤_dec u v) [
+  | inl up ↦ (inl (lin nought_from (reify atom) unfold follows in tt, up), inl (up, lin nought_from (reify atom) unfold follows in tt))
+  | inr past ↦
+      let down = total _ _ past in
+      (inr (down, lin nought_from (reify atom) unfold follows in tt), inr (lin nought_from (reify atom) unfold follows in tt, down))
+]
+
+-- The new state w after the state y, for the part from u to v
+abbrev pub Adds : (p : Quartic) (δ M L u v y w : ℚ) → Type 0
+Adds p δ M L u v y w = w - (y + area p u v) ≤± 𝔲 * Q.abs y + Q.abs (v - u) * δ + rounding δ M L u v
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (self : OdeIntegrator) (x1 x2 : Float) (good2 : Good x2)
+    (p : Quartic) (δ M L : ℚ) where
+  one_turn : (x plan : Float) (y : List Float) (f : F) (debt : List Float) (x' plan' : Float) (y' debt' : List Float) (f' : F)
+      → Turn (Integrand post) self x1 x2 x plan y f debt x' plan' y' debt' f' → Good x → T (fits binary64 plan) → Good x'
+      → (v : Float) → y ≡ v ∷ [] → ValuesNear post p δ (Between (val x) (val x')) → Bounded p M L (Between (val x) (val x'))
+      → (w : Float) × (y' ≡ w ∷ []) × (𝟘 ≤ δ) × Adds p δ M L (val x) (val x') (val v) (val w)
+  one_turn x plan y f debt x' plan' y' debt' f'
+      (dydx, f1, h, end, step, scale, control, called, first_fine, trial, accepts, _, _, _, _, x_is, _, y_is, _) good plan_fits good' v v_is near bounded =
+      let (m, before, ck, _, _, _, inputs, _, refused, tried, values_are, at, taken_fine, _, _, _, _) = accepts in
+      let (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, made, good_values, _, _) = tried.0 in
+      let (_, h_is, end_is) = inputs_finite y dydx x h end self.accuracy scale inputs in
+      let taken_good : Good step.taken =
+        (finite_so step.taken taken_fine
+        , length_fits (Integrand post) y dydx x h end self.accuracy scale control f1 m step.taken before (trial_fits x1 x2 x plan h end plan_fits trial) refused) in
+      let from = x_is ∙ at in
+      let to = end_of x h end step.taken in
+      let to_good : Good to = subst Good from good' in
+      let place_ = place x1 x2 x plan h end step.taken good good2 h_is end_is taken_good trial to_good in
+      let near_ = subst (λ z. ValuesNear post p δ (Between (val x) (val z))) from near in
+      let bounded_ = subst (λ z. Bounded p M L (Between (val x) (val z))) from bounded in
+      let (g0, g1, g2, g3, g4, g5, samples_are, n0, n2, n3, n5) =
+        near_samples post p δ (Between (val x) (val to)) near_ y dydx x step.taken to f f1 before f' ck called first_fine tried.0
+          (λ c q part_is. let (t_is, t_on, _) = place_ c q part_is in (t_is, t_on))
+          good.0 (between_ends (val x) (val to)).0 to_good.0 (between_ends (val x) (val to)).1 in
+      let row = six g0 g1 g2 g3 g4 g5 in
+      let w = fifth step.taken v row in
+      let values : ck.values ≡ w ∷ [] =
+        made ∙ ap (λ s. staged (fifth step.taken) y s) samples_are ∙ ap (λ y. staged (fifth step.taken) y (row ∷ [])) v_is in
+      let known = part_near p δ M L x step.taken to bounded_
+        (one_move x1 x2 x plan h end step.taken good.0 h_is end_is taken_good.0 to_good.0 trial) v g0 g1 g2 g3 g4 g5 _ _ _
+        (one_finite w ck.values values good_values) (place_ _ _ part_3) (place_ _ _ part_4) (place_ _ _ part_6) n0 n2 n3 n5 in
+      (w, y_is ∙ values_are ∙ values, lin (n0.0 & n0.1) (reify atom) unfold follows in tt, subst (λ z. Adds p δ M L (val x) (val z) (val v) (val w)) (sym from) known)
+
+rounding_positive : (δ M L u v : ℚ) → 𝟘 ≤ δ → 𝟘 ≤ M → 𝟘 ≤ L → 𝟘 ≤ rounding δ M L u v
+rounding_positive δ M L u v δ₀ M₀ L₀ =
+    let u₀ = abs_nonneg ℚ_algebra u in
+    let v₀ = abs_nonneg ℚ_algebra v in
+    let W₀ = abs_nonneg ℚ_algebra (v - u) in
+    let G₀ : 𝟘 ≤ M + δ = lin (δ₀ & M₀) (reify atom) unfold follows in tt in
+    let c₀ : 𝟘 ≤ cut u v = lin (u₀ & v₀) (reify atom) unfold follows in tt in
+    let WL₀ : 𝟘 ≤ Q.abs (v - u) * L = lin (W₀ ✕ L₀) (reify atom) unfold follows in tt in
+    lin (W₀ ✕ G₀ & WL₀ ✕ c₀ & G₀ ✕ c₀ & u₀ & v₀) (reify atom) unfold follows in tt
+
+close_at_start : Close (nat 0) 𝟘 𝟘 𝟘 𝟘 (val (int 0))
+unfolding tests val
+close_at_start = (tt, tt, tt, (tt, tt), (tt, tt))
+
+-- ---- The whole run
+
+-- The sum over the parts of a run of g k u v, for the part k from u to v. The first step has the number 0.
+abbrev pub total_of : (ℕ → ℚ → ℚ → ℚ) → List Part → ℚ
+total_of g [] = 𝟘
+total_of g ((u, v) ∷ others) = g (length others) (val u) (val v) + total_of g others
+
+-- For each step k there is a polynomial p k. On the part of the range of this step, each value that the callback gives
+-- is within δ k of the polynomial, and M k and L k are limits for the size and the slope of the polynomial.
+abbrev pub Pieces {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (p : ℕ → Quartic) (δ M L : ℕ → ℚ) → List Part → Type ℓ
+Pieces post p δ M L [] = Unit
+Pieces post p δ M L ((u, v) ∷ others) =
+    ValuesNear post (p (length others)) (δ (length others)) (Between (val u) (val v))
+    × Bounded (p (length others)) (M (length others)) (L (length others)) (Between (val u) (val v)) × Pieces post p δ M L others
+
+-- The sum of the exact integrals of the polynomials
+abbrev pub exact : (ℕ → Quartic) → List Part → ℚ
+exact p = total_of (λ k u v. area (p k) u v)
+-- What the distance from the polynomials can add: the length of each step times its δ
+abbrev pub missed : (δ : ℕ → ℚ) → List Part → ℚ
+missed δ = total_of (λ k u v. Q.abs (v - u) * δ k)
+-- The length of each step times the size of its values
+abbrev pub weight : (δ M : ℕ → ℚ) → List Part → ℚ
+weight δ M = total_of (λ k u v. Q.abs (v - u) * (M k + δ k))
+-- What the rounding of each step can add
+abbrev pub rounded : (δ M L : ℕ → ℚ) → List Part → ℚ
+rounded δ M L = total_of (λ k u v. rounding (δ k) (M k) (L k) u v)
+
+-- How far the result of n steps can be from the sum of the exact integrals
+abbrev pub limit : (δ M L : ℕ → ℚ) (n : ℕ) → List Part → ℚ
+limit δ M L n done = missed δ done + 1001 // 1000 * (nat n * 𝔲 * weight δ M done + rounded δ M L done)
+
+few_steps : (n : ℕ) → n ≤ℕ 10000 → (𝟘 ≤ nat n) × (nat n ≤ 10000 // 1)
+few_steps n few = (nat_mono 0 n omega, nat_mono n 10000 few)
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (self : OdeIntegrator) (x1 x2 : Float) (start : F)
+    (good1 : Good x1) (good2 : Good x2) (first_fits : T (fits binary64 self.initial_step)) (p : ℕ → Quartic) (δ M L : ℕ → ℚ) where
+  abbrev done : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) → Turns (Integrand post) self 1 x1 x2 start n x plan y debt f → List Part
+  done n x plan y debt f all = parts (Integrand post) self 1 x1 x2 start n x plan y debt f all
+
+  number_of_parts : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) (all : Turns (Integrand post) self 1 x1 x2 start n x plan y debt f)
+      → length (done n x plan y debt f all) ≡ n
+  number_of_parts none_yet x plan y debt f _ = refl
+  number_of_parts (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, _, _) = ap suc (number_of_parts n x0 plan0 y0 debt0 f0 before)
+
+  close : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) (all : Turns (Integrand post) self 1 x1 x2 start n x plan y debt f)
+      → n ≤ℕ 10000 → IsFinite x → Pieces post p δ M L (done n x plan y debt f all)
+      → (v : Float) × (y ≡ v ∷ [])
+        × Close (nat n) (weight δ M (done n x plan y debt f all)) (missed δ (done n x plan y debt f all)) (rounded δ M L (done n x plan y debt f all))
+          (exact p (done n x plan y debt f all)) (val v)
+  close none_yet x plan y debt f record { lower = (_, _, y_is, _, _) } _ _ _ = (int 0, y_is ∙ one_zero, close_at_start)
+  close (suc n) x plan y debt f (x0, plan0, y0, debt0, f0, before, continues, turn) few x_is (near, bounded, others) =
+      let (dydx, _, h, end, step, scale, _, _, _, _, accepts, _, _, _, _, _, _, _, _) = turn in
+      let (_, _, _, _, _, _, inputs, _, _, _, _, _, _, _, _, _, _) = accepts in
+      let (x0_is, _, _) = inputs_finite y0 dydx x0 h end self.accuracy scale inputs in
+      let (x_fits, _) = placed (Integrand post) self 1 x1 x2 start good1 good2 first_fits (suc n) x plan y debt f
+        (x0, plan0, y0, debt0, f0, before, continues, turn) in
+      let (x0_fits, plan0_fits) = placed (Integrand post) self 1 x1 x2 start good1 good2 first_fits n x0 plan0 y0 debt0 f0 before in
+      let (v, v_is, so_far) = close n x0 plan0 y0 debt0 f0 before omega x0_is others in
+      let k = length (done n x0 plan0 y0 debt0 f0 before) in
+      let (w, w_is, δ₀, adds) = one_turn post self x1 x2 good2 (p k) (δ k) (M k) (L k) x0 plan0 y0 f0 debt0 x plan y debt f turn
+        (x0_is, x0_fits) plan0_fits (x_is, x_fits) v v_is near bounded in
+      let (m₀, m₁) = bounded.1 (val x0) (between_ends (val x0) (val x)).0 in
+      let M₀ : 𝟘 ≤ M k = lin (m₀ & m₁) (reify atom) unfold follows in tt in
+      let W₀ = abs_nonneg ℚ_algebra (val x - val x0) in
+      let (α₀, α₁) = area_size (p k) (M k) (L k) (val x0) (val x) bounded in
+      let (n₀, n₁) = few_steps n omega in
+      let now = (x0, x) ∷ done n x0 plan0 y0 debt0 f0 before in
+      (w, w_is, subst (λ m. Close m (weight δ M now) (missed δ now) (rounded δ M L now) (exact p now) (val w)) (sym (nat-suc n))
+        (grown (nat n) _ _ _ _ (val v) (Q.abs (val x - val x0) * (M k + δ k)) (Q.abs (val x - val x0) * δ k) _ _ (val w)
+          n₀ (lin n₁ (reify atom) unfold follows in tt) so_far
+          (lin (W₀ ✕ δ₀) (reify atom) unfold follows in tt) (lin (W₀ ✕ M₀) (reify atom) unfold follows in tt)
+          (rounding_positive (δ k) (M k) (L k) (val x0) (val x) δ₀ M₀ bounded.0)
+          (lin α₀ (reify atom) unfold follows in tt, lin α₁ (reify atom) unfold follows in tt) adds))
+
+  -- After at most 10000 steps, the state is within the limit of the sum of the exact integrals.
+  pub near_exact : (n : ℕ) (x plan : Float) (y debt : List Float) (f : F) (all : Turns (Integrand post) self 1 x1 x2 start n x plan y debt f)
+      → n ≤ℕ 10000 → IsFinite x → (value : Float) → y ≡ value ∷ [] → Pieces post p δ M L (done n x plan y debt f all)
+      → val value - exact p (done n x plan y debt f all) ≤± limit δ M L n (done n x plan y debt f all)
+  near_exact n x plan y debt f all few x_is value is pieces =
+      let (v, v_is, so_far) = close n x plan y debt f all few x_is pieces in
+      let same : v ≡ value = one_item (sym v_is ∙ is) in
+      let (n₀, n₁) = few_steps n few in
+      subst (λ v. val v - exact p (done n x plan y debt f all) ≤± limit δ M L n (done n x plan y debt f all)) same
+        (settled (nat n) _ _ _ _ (val v) n₀ n₁ so_far)
+    where
+      one_item : {v w : Float} → v ∷ [] ≡ w ∷ [] → v ≡ w
+      one_item is = grind only (is)
+
+-- What a run of 1 to 10000 steps gives. The parts of the steps follow each other from a to the last place x. This place is
+-- b, but for a range below 1, where it is within 2^-1034 of b. For each choice of polynomials, the result is within the
+-- limit of the sum of their exact integrals.
+abbrev pub InPieces {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (self : Quadrature-Type) (a b : Float) (start : F) (value : Float) → Type ℓ
+InPieces {E} {F} post self a b start value =
+    (n : ℕ) × (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (last : F)
+    × (all : Turns (Integrand post) (quadrature_system self a b) 1 a b start n x plan y debt last)
+    × (let done = parts (Integrand post) (quadrature_system self a b) 1 a b start n x plan y debt last all in
+       (1 ≤ℕ n) × (n ≤ℕ 10000) × (length done ≡ n) × Arrived x a b
+       × ((up : Bool) × Way up (val a) (val b) × Steady up a b x done)
+       × ((p : ℕ → Quartic) (δ M L : ℕ → ℚ) → Pieces post p δ M L done → val value - exact p done ≤± limit δ M L n done))
+
+-- A result is 0 for a narrow range. If not, it comes from such a run.
+pub piecewise {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (passes : E → Bool)
+    (self : Quadrature-Type) (a b : Float) (start : F) (value : Float) → T (fits binary64 a) → T (fits binary64 b)
+    → Quadrated post passes self a b start (Ok value)
+    → ((value ≡ int 0) × Narrow a b) ⊎ InPieces post self a b start value
+piecewise {E} {F} post passes self a b start value a_fits b_fits given = elim (answered_integral passes post self a b start value given).2 [
+  | inl narrow ↦ inl narrow
+  | inr (solution, run, is, some) ↦ inr (of_run solution run is some)
+]
+  where
+    system : OdeIntegrator
+    system = quadrature_system self a b
+    of_run : (solution : OdeSolution) → Integrated (Integrand post) passes system 1 a b start (Ok solution) → solution.values ≡ value ∷ []
+        → 1 ≤ℕ solution.counts.good +ℕ solution.counts.reduced
+        → InPieces post self a b start value
+    of_run solution (_, inl (_, _, _, none_)) is some = absurd (grind only (none_, some))
+    of_run solution (_, inr (n, x, plan, debt, last, all, _, _, _, some_, few, _, _, _, none_, _, range)) is _ =
+        let end = arrived x a b (last_fits (Integrand post) system 1 a b start b_fits n x plan solution.values debt last all some_) b_fits none_
+          (first_false (are_same a b) _ range) in
+        let first_fits = div-fits binary64 (b ⊖ a) (int 10) in
+        let good1 : Good a = (end.1, a_fits) in
+        let good2 : Good b = (end.2, b_fits) in
+        (n, x, plan, solution.values, debt, last, all, (some_, few
+        , number_of_parts post system a b start good1 good2 first_fits (λ _. (𝟘, 𝟘, 𝟘, 𝟘, 𝟘)) (λ _. 𝟘) (λ _. 𝟘) (λ _. 𝟘) n x plan solution.values debt last all
+        , end, direction end
+        , λ p δ M L pieces. near_exact post system a b start good1 good2 first_fits p δ M L n x plan solution.values debt last all few end.0 value is pieces))
+      where
+        direction : Arrived x a b → (up : Bool) × Way up (val a) (val b) × Steady up a b x (parts (Integrand post) system 1 a b start n x plan solution.values debt last all)
+        direction end = elim (≤_dec (val a) (val b)) [
+          | inl h ↦ by_way true h (λ _. lt_of a b end.1 end.2 (positive end.3 h)) (λ h. absurd (false≢true (sym h)))
+          | inr past ↦ by_way false (total _ _ past) (λ h. absurd (false≢true h)) (λ _. lt_of b a end.2 end.1 past)
+        ]
+          where
+            by_way : (up : Bool) → Way up (val a) (val b) → (up ≡ true → a <ᶠ b) → (up ≡ false → b <ᶠ a)
+                → (up : Bool) × Way up (val a) (val b) × Steady up a b x (parts (Integrand post) system 1 a b start n x plan solution.values debt last all)
+            by_way up way ups downs =
+                (up, way, (steady (Integrand post) system 1 a b start (end.1, a_fits) (end.2, b_fits) (div-fits binary64 (b ⊖ a) (int 10)) up ups downs
+                  n x plan solution.values debt last all end.0).2)
+            positive : 1 // (2 ^ 40) ≤ Q.abs (val b - val a) → val a ≤ val b → val b ≤ val a → ⊥
+            positive long up down =
+                let small : Q.abs (val b - val a) ≤ 𝟘 = size_below _ _
+                  (lin up (reify atom) unfold follows in tt, lin down (reify atom) unfold follows in tt) in
+                lin (long & small) (reify atom) unfold follows in tt
