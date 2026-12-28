@@ -327,7 +327,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 144. Rust can have `let b = if core::ptr::eq(self, o) { Some(a) } else { o.f() };` for `let b = o.f();`, as the first statement of the block of
     `if let Some(a) = self.f() {`. `self` and `o` are two `&Self` of a `struct` whose fields are numbers, lists and arrays of numbers. Thus, with the same address
     they have the same value, and nothing can change it between the two calls. `f` is `#[total]`, takes only `&self`, and its text calls only
-    methods of iterators and compared functions of the same type with this property. So `o.f()` has no effect, and gives `Some(a)` again.
+    methods of iterators, compared functions of the same type with this property, and `g(N)`, where `N` is an integer literal and `ONLY_ITS_NUMBER` has the full
+    name of the free function `g`. A unit compares `g`, and the two files import it by its full name. The contract of `g` gives its result as a function of the
+    argument, so the two calls of `g(N)` give the same value. So `o.f()` has no effect, and gives `Some(a)` again.
 145. `debug_assert!(i + x.f.len() <= v.len()); let Some(p) = v.get_mut(i..i + x.f.len()) else { .. };` is `let Some(p) = v.get_mut(i..) else { .. };`, where the one
     use of `p` is `p.iter_mut().zip(&x.f)`. The function is `#[total]`, so the proof shows the condition for each input: then the two calls of `get_mut` give
     `Some`. `zip` ends after the `x.f.len()` items of `x.f`, so no place of `p` past them changes. `v` is a `vec![..]` of the body, and `x.f` is
@@ -4683,6 +4685,23 @@ def of_numbers(unit, file, name):  # rule 144
     return {x[0][1]: x[2:] for x in parts}
 
 
+# Free functions of Rust whose contract gives the result as a function of the one argument: the full name, and the contract.
+ONLY_ITS_NUMBER = {"scx_num::binomial::binomials": "`result.now ≡ specs.binomials n`, where `n` is the argument"}
+
+
+def of_its_number(unit, file, name, g, i):  # rule 144
+    """Whether the body of the Rust function `name` has at `i` a call `f(N)` of a function of `ONLY_ITS_NUMBER` that a unit compares, where `N` is an integer literal."""
+    ts, f = g.body, g.body[i][1]
+    path = next((x for x in ONLY_ITS_NUMBER if x.replace("scx_num::", "crate::", 1) == found_in(unit, file).get(f)), None)
+    if not path or ts_at(ts, i - 1) in (P["."], P["::"]) or word(f) in (*g.bound(), *sum(bindings(ts), [])):
+        return False
+    if ts_at(ts, i + 1) != P["("] or ts_at(ts, i + 2)[0] != "i" or ts_at(ts, i + 3) != P[")"]:
+        return False
+    made = {(f"{module(u.rust[a])}::{n}", f"{module(u.rattle[r])}::{n}") for u in ALL for (r, n), a in u.functions.items() if n == f and (r, n) not in u.different and (r, n) not in u.partial}
+    copies = [r for (r, n), a in unit.functions.items() if (n, a) == (name, file)]
+    return bool(copies) and all((found_in(unit, file)[f], found_in(unit, r).get(f)) in made for r in copies)
+
+
 def only_reads(unit, file, name, seen=()):  # rule 144
     """Whether the value of the Rust function `S::f(&self)` is only a function of the value of `self`."""
     of, kept = name.split("::")[0], [n for (_, n), f in unit.functions.items() if f == file]
@@ -4700,6 +4719,8 @@ def only_reads(unit, file, name, seen=()):  # rule 144
         if t[1][0].isupper() and t[1] not in ("Some", "None") and not any(n == t[1] and f == file for (_, n), f in unit.consts.items()):
             return False
         own = starts(g.body, i - 2, "self.") and ts_at(g.body, i - 3) != P["."]
+        if after == P["("] and of_its_number(unit, file, name, g, i):
+            continue
         if after == P["("] and not (own and only_reads(unit, file, f"{of}::{t[1]}", (*seen, name)) or dot and not own and t[1] in READS or t == word("Some")):
             return False
     return True
@@ -13937,6 +13958,69 @@ STANDING_WRONG = (
 )
 
 
+SQUARED_RUST = """
+use scx_num::binomial::binomials;
+pub struct Grid { n: usize, c: Vec<f64> }
+impl Grid {
+    fn held(&self) -> Option<[f64; 4]> { if self.n != 4 { return None; } let b = binomials(3); let mut out = [0.0; 4]; for ((slot, &x), &y) in out.iter_mut().zip(self.c.iter()).zip(b) { *slot = x * y; } Some(out) }
+    pub fn times(&self, other: &Self) -> Option<f64> { if let Some(a) = self.held() { let b = if core::ptr::eq(self, other) { Some(a) } else { other.held() }; if let Some(b) = b { return Some(a[0] * b[0]); } } None }
+}
+fn fewer(n: usize) -> usize { n / 2 }
+"""
+SQUARED_RATTLE = """
+pub struct Grid { n: usize, c: Vec<Real> }
+impl Grid {
+    #[total]
+    fn held(&self) -> Option<[Real; 4]> { if self.n != 4 { return None; } let b = binomials(3); let mut out = [0.0; 4]; for ((slot, &x), &y) in out.iter_mut().zip(self.c.iter()).zip(b) { *slot = x * y; } Some(out) }
+    #[total]
+    pub fn times(&self, other: &Self) -> Option<Real> { if let Some(a) = self.held() { let b = other.held(); if let Some(b) = b { return Some(a[0] * b[0]); } } None }
+}
+#[total]
+fn fewer(n: usize) -> usize { n / 2 }
+"""
+_SQUARED_USES = "use core::num::MaybeNan; use binomial::binomials; type Real = MaybeNan<f64>;"
+SQUARED = Unit(
+    name="squared",
+    generic=True,
+    rust={"squared": "crates/scx-algo/src/squared.rs"},
+    rattle={"lib": "proofs/squared/src/lib.rt"},
+    functions={("lib", n): "squared" for n in ("Grid::held", "Grid::times", "fewer")},
+    structs={("lib", "Grid"): "squared"},
+    imports={},
+    fixed={},
+    heads={"lib": _SQUARED_USES + " impl Grid {}"},
+    text={"squared": SQUARED_RUST, "lib": _SQUARED_USES + SQUARED_RATTLE},
+)
+SQUARED_FINE = ((144, "*", ("binomials(3)", "binomials(4)")),)
+SQUARED_WRONG = (
+    (144, "*", "binomials(3);", "binomials(self.n);", "Grid::times (squared): the bodies"),  # Not a literal.
+    (144, "*", "binomials(3);", "binomials(3); let _ = fewer(3);", "Grid::times (squared): the bodies"),  # `ONLY_ITS_NUMBER` does not have it.
+    (144, "squared", "use scx_num::binomial::binomials;", "fn binomials(n: usize) -> &'static [f64] { &[] }", "Grid::times (squared): the bodies"),
+    (144, "squared", "use scx_num::binomial::binomials;", "use scx_num::other::binomials;", "Grid::times (squared): the bodies"),
+    (144, "*", "let b = binomials(3);", "let binomials = |n: usize| [1.0; 4]; let b = binomials(3);", "Grid::times (squared): the bodies"),
+    (144, "squared", "binomials(3)", "binomials(4)", "Grid::held (squared): the bodies"),
+)
+
+
+def by_no_unit():
+    """Without the unit that compares `binomials`, the rule 144 does not permit its call: two texts, with and without the unit."""
+    global LINKED, CONSTS, ENUMS, STRUCTS
+    before, real, found = (LINKED, CONSTS, ENUMS, STRUCTS), [*ALL], []
+    LINKED, STRUCTS = LINKED | linked([SQUARED]), STRUCTS | {"Grid"}  # `LINKED` stays, so that only the rule 144 can see the change.
+    try:
+        for some in (real, [u for u in real if u.name != "binomial"], [dataclasses.replace(u, different={("lib", "binomials"): ("binomial", "")}) if u.name == "binomial" else u for u in real]):
+            ALL[:] = [*some, SQUARED]
+            try:
+                compare(SQUARED)
+                found.append("")
+            except Differs as e:
+                found.append(str(e))
+    finally:
+        ALL[:] = real
+        LINKED, CONSTS, ENUMS, STRUCTS = before
+    return ["Grid::times (squared): the bodies" in x for x in found] == [False, True, True] and not found[0]
+
+
 def examples():
     every = (
         ("22 to 34", EXAMPLE, FINE, WRONG),
@@ -13967,6 +14051,7 @@ def examples():
         ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
         ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
         ("235", STANDING, STANDING_FINE, STANDING_WRONG),
+        ("144, with a function of `ONLY_ITS_NUMBER`", SQUARED, SQUARED_FINE, SQUARED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -13999,6 +14084,8 @@ def examples():
     print(f"self-test of the modules that a file sees: {len(SEES)} files, {methods_[-len(SEES):].count(False)} errors")
     methods_ += [is_read(text, generic) == fine for text, fine in UNNAMED for generic in (False, True)]
     print(f"self-test of the rule 199: {2 * len(UNNAMED)} texts, {methods_[-2 * len(UNNAMED):].count(False)} errors")
+    methods_ += [by_no_unit()]
+    print(f"self-test of a function that no unit compares: 3 sets of units, {methods_[-1:].count(False)} errors")
     methods_ += [is_ordered(cargo) == fine for cargo, fine in ORDERS]
     print(f"self-test of the order of the crates: {len(ORDERS)} texts, {methods_[-len(ORDERS):].count(False)} errors")
     return all([*(example(*x) for x in every), *methods_])
