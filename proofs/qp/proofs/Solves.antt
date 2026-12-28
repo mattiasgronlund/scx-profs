@@ -3,13 +3,15 @@ from Prim.Native.Nat use suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<�
 from Rattle.core.specs.Sequences.Slice use GetsOr, IsKept, LendsAt
 from Rattle.core.specs.Traits.Iterator use Counting, Lifted, Limits, YieldsFirstRef
 from Rattle.qp.types use QpError, QpOutcome, QpWork, State
+from RattleIntegers.Integer use pos
 from RattleOwnership.References use MutValue, RefValue
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg, ◌*◌ as ◌⊠◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌
-from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64 use abs, rounded
 from Rattle.qp.crate.proofs.Lists use next_row
 from Rattle.qp.crate.proofs.States use Fs
-from Rattle.qp.specs.Contracts use Comes, Factor, Worked, Reached, Begins, Ready, Started, Flagged, Meets, Pair, Ragged, Refuted, RowOf, Rowed, Slot, Uneven, Violates, at, coef_of, float, held, largest, one, relative, rhs_of, row_at, tall, violated, violation, zero
-from Rattle.qp.specs.Formulas use left_over, reach
+from Rattle.qp.specs.Contracts use Comes, Factor, Worked, Reached, Begins, Ready, Started, Flagged, Meets, Pair, Ragged, Refuted, RowOf, Rowed, Slot, Uneven, Violates, at, coef_of, epsilon, fails, float, held, largest, near_limit, one, reaches, relative, rhs_of, sizes, row_at, tall, violated, violation, zero
+from Rattle.qp.specs.Formulas use left_over, reach, total
+from Rattle.core.specs.Numbers.F64.Plain use greatest, is_finite
 from RattleFloats.Ieee use Float, lt
 from RattleGenerated.Prelude use max, Err, None, Ok, Option, Result, Some, eqb
 from native.List use drop, elements, get_elem?, get_or, length, lengths, replicate, set, take
@@ -34,6 +36,16 @@ all_moved P (Permᴰ.cons same rest) (first, all) = (subst P same first, all_mov
 all_moved P (Permᴰ.swap one two) (first, (second, all)) = (subst P two second, (subst P one first, all))
 all_moved P (Permᴰ.trans one two) all = all_moved P two (all_moved P one all)
 
+-- ---- Sums of equal terms
+
+total_same : (v w : Float) (f g : ℕ → Float) (q : ℕ) → v ≡ w → ((a : ℕ) → a < q → f a ≡ g a) → total float v f q ≡ total float w g q
+total_same v w f g nil first _ = first
+total_same v w f g (suc q) first each = λ i. total_same v w f g q first (λ a less. each a (omega only less)) i ⊞ each q (omega) i
+
+largest_same : (v : Float) (f g : ℕ → Float) (q : ℕ) → ((a : ℕ) → a < q → f a ≡ g a) → largest v f q ≡ largest v g q
+largest_same v f g nil _ = refl
+largest_same v f g (suc q) each = λ i. greatest (largest_same v f g q (λ a less. each a (omega only less)) i) (each q (omega) i)
+
 -- ---- The held rows
 
 mod _ (slots : ℕ) (row : ℕ → Slot) (n : ℕ) where
@@ -52,7 +64,7 @@ mod _ (slots : ℕ) (row : ℕ → Slot) (n : ℕ) where
 
   -- No held row is violated at `y`.
   abbrev pub Holds : (sc sb y : Fs) (tol : Float) → Type 0
-  Holds sc sb y tol = (i : ℕ) → i < length sb → lt (held sc sb y n i) (neg tol) ≡ false
+  Holds sc sb y tol = (i : ℕ) → i < length sb → fails tol (held sc sb y n i) ≡ false
 
   pub fits_all : (y : Fs) (tol : Float) (taken : List Bool) (found : List Pair) → length y ≡ n
       → ((k : ℕ) (p : Pair) → get_elem? found k ≡ Some p → Violates slots row y tol taken p) → AllOf Fits found
@@ -156,7 +168,7 @@ mod _ (slots : ℕ) (row : ℕ → Slot) (n : ℕ) where
             let both : ◌≡◌ {A = Slot} (Some (c, b)) (Some (row_at sc n k, at sb k)) = sym is ∙ ap row (sym at_k) ∙ was in
             let (c_is, b_is) = same_pair _ _ _ _ both in
             ( ap length c_is ∙ row_long sc (length sb) k whole low ∙ sym long
-            , (λ i. lt (violation (c_is i) (b_is i) y) (neg tol)) ∙ good k low )
+            , (λ i. fails tol (violation (c_is i) (b_is i) y)) ∙ good k low )
         | inr free ↦
             let (even, shown) = all slot c b inside free is in
             (even, elim (split (violated tol y c b)) [ inr holds ↦ holds | inl fails ↦ let (k, here) = shown fails in absurd (nothing found k _ none here) ])
@@ -173,17 +185,29 @@ mod _ (slots : ℕ) (row : ℕ → Slot) (n : ℕ) where
   pub refuted_all : (sc sb : Fs) (taken : List Bool) (hs : List ℕ) → Held sc sb taken hs
       → Refuted n (tall sc n) (at sb) (λ i. i < length sb)
       → Refuted n (λ s. coef_of (row s)) (λ s. rhs_of (row s)) (Rowed slots row n)
-  refuted_all sc sb taken hs (marks, whole, many, copies, _) (q, p, act, r, p_low, act_low, none, small, over) =
+  refuted_all sc sb taken hs (marks, whole, many, copies, _) (q, p, act, r, p_low, act_low, few, doubles, (none, numbers, bounded, small, over)) =
       let to : ℕ → ℕ = λ k. get_or hs k 0 in
       let good : (k : ℕ) → k < length sb → Rowed slots row n (to k) = λ k low.
             let (inside, is) = copies k low in (inside, (row_at sc n k, at sb k, is, row_long sc (length sb) k whole low)) in
       let rhs : (k : ℕ) → k < length sb → at sb k ≡ rhs_of (row (to k)) = λ k low. let (_, is) = copies k low in sym (ap rhs_of is) in
       let entry : (k : ℕ) → k < length sb → (c : ℕ) → c < n → tall sc n k c ≡ coef_of (row (to k)) c = λ k low c c_low.
             let (_, is) = copies k low in entry_in sc (k * n) c c_low (omega only (whole, next_row n k (length sb) low)) ∙ sym (ap (λ s. coef_of s c) is) in
-      ( q, to p, (λ a. to (act a)), r, good p p_low, (λ a less. good (act a) (act_low a less)), none
-      , (λ k k_low. ap (λ x. lt (relative ⊠ largest one (λ a. abs (r a)) q) (abs x))
-            (sym (left_same (tall sc n) (λ s. coef_of (row s)) act r (to p) p k q (entry p p_low k k_low) (λ a less. entry (act a) (act_low a less) k k_low))) ∙ small k k_low)
-      , (λ i. lt (relative ⊠ (largest one (λ a. abs (r a)) q ⊞ abs (sym (rhs p p_low) i))) (sym (rhs p p_low) i ⊟ sym (reach_same (at sb) (λ s. rhs_of (row s)) act r q (λ a less. rhs (act a) (act_low a less))) i)) ∙ over )
+      let same : p < length sb → ((a : ℕ) → a < q → act a < length sb) → (k : ℕ) → k < n
+            → left_over float (tall sc n) act r q p k ≡ left_over float (λ s. coef_of (row s)) (λ a. to (act a)) r q (to p) k
+            = λ p_low act_low k k_low. left_same (tall sc n) (λ s. coef_of (row s)) act r (to p) p k q (entry p p_low k k_low) (λ a less. entry (act a) (act_low a less) k k_low) in
+      let bounds : ((a : ℕ) → a < q → act a < length sb) → reach float (at sb) act r q ≡ reach float (λ s. rhs_of (row s)) (λ a. to (act a)) r q
+            = λ act_low. reach_same (at sb) (λ s. rhs_of (row s)) act r q (λ a less. rhs (act a) (act_low a less)) in
+      let size : largest zero (sizes (tall sc n) act r q p) n ≡ largest zero (sizes (λ s. coef_of (row s)) (λ a. to (act a)) r q (to p)) n
+            = largest_same zero _ _ n (λ k k_low. total_same _ _ _ _ q (ap abs (entry p p_low k k_low)) (λ a less i. abs (r a ⊠ entry (act a) (act_low a less) k k_low i))) in
+      let far : reaches (at sb) act r q ≡ reaches (λ s. rhs_of (row s)) (λ a. to (act a)) r q
+            = total_same _ _ _ _ q refl (λ a less i. abs (r a ⊠ rhs (act a) (act_low a less) i)) in
+      ( q, to p, (λ a. to (act a)), r, good p p_low, (λ a less. good (act a) (act_low a less)), few, doubles, ( none
+      , (λ k k_low. ap is_finite (sym (same p_low act_low k k_low)) ∙ numbers k k_low)
+      , (λ i. is_finite (sym (rhs p p_low) i ⊟ sym (bounds act_low) i)) ∙ bounded
+      , (λ k k_low. ap (λ x. lt (near_limit r q) (abs x))
+            (sym (same p_low act_low k k_low)) ∙ small k k_low)
+      , (λ i. lt (relative ⊠ (largest one (λ a. abs (r a)) q ⊞ abs (sym (rhs p p_low) i))
+                  ⊞ (rounded (pos (q + 1)) ⊠ epsilon) ⊠ ((sym size i ⊞ sym far i) ⊞ abs (sym (rhs p p_low) i))) (sym (rhs p p_low) i ⊟ sym (bounds act_low) i)) ∙ over ) )
     where
       entry_in : (sc : Fs) (s c : ℕ) → c < n → s + n ≤ length sc → at sc (s + c) ≡ at (drop s (take (s + n) sc)) c
       entry_in sc s c low inside = grind only (elements, lengths, low, inside)
@@ -306,7 +330,7 @@ pub longer : (sb sb' : Fs) (b : Float) → sb' ≡ sb ++ (b ∷ []) → length s
 longer sb sb' b is = ap length is ∙ grind only lengths
 
 pub holds_at : (slots : ℕ) (row : ℕ → Slot) (n : ℕ) (sc sc' sb sb' y y' : Fs) (tol : Float) (s : State) → sc' ≡ sc → sb' ≡ sb → y' ≡ s.y
-    → ((y' ≡ s.y) × ((i : ℕ) → i < length sb' → lt (held sc' sb' y' n i) (neg tol) ≡ false)) → Holds slots row n sc sb y' tol
+    → ((y' ≡ s.y) × ((i : ℕ) → i < length sb' → fails tol (held sc' sb' y' n i) ≡ false)) → Holds slots row n sc sb y' tol
 holds_at slots row n sc sc' sb sb' y y' tol s sc_is sb_is _ (_, good) =
     subst (λ sc. Holds slots row n sc sb y' tol) sc_is (subst (λ sb. Holds slots row n sc' sb y' tol) sb_is good)
 

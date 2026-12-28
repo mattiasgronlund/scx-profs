@@ -90,7 +90,9 @@ UNIT = Unit(
     },
     complete=("matrix",),
     not_proved=(
-        "`Matrix::jacobi`: that the solver converges in its 50 sweeps. `fit` depends on this (`NeverSettled`).",
+        "`Matrix::jacobi`: that the solver converges in its 50 sweeps for a matrix of more than 3 rows, or for 3 rows with an entry above 2^437."
+        " For 3 rows with entries of at most 2^437, `lemmas/JacobiSettles.antt` proves it (`converges`), and `eigen_system_jacobi` then always"
+        " has an answer (`always_solved`). `fit` does not depend on the open part: its promises are for coordinates of at most 2^200.",
         "The error bounds of the solvers: how near a solution or an eigenvector is to the exact one."
         " For the Jacobi solver and a matrix of 3 rows, `lemmas/JacobiResult.antt` has a bound (`Accurate3`)."
         " For more rows, `lemmas/JacobiTurns.antt` has only a bound of each rotation (`Turns`).",

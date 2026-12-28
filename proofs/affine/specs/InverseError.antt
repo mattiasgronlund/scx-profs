@@ -1,0 +1,223 @@
+-- The error of `Affine::inverse` against the exact inverse. The exact entry `x` is a cofactor `K` over the determinant `Δ`, so the law
+-- gives a limit for `r * Δ - K`. `P` and `M` are the sums of the sizes of the terms of `Δ` and `K`. The premise says that one entry of
+-- the result is finite, so the determinant as calculated is not 0. `specs/InverseLimit.antt` has the law for the result of the code.
+from Rattle.affine.specs.Formulas use first, second, third
+from Rattle.affine.specs.Images use product_rounds
+from Rattle.affine.specs.Shapes use crossed
+from Rattle.affine.specs.Wide use Rows, calculated_inverse, each, is_plain, plain_rows, scaled_by, turned_back, wide_negated, wide_rows
+from Rattle.affine.specs.WideDouble use double_nought
+from Rattle.affine.specs.WideError use IsNear, cofactor_near, cofactor_part, determinant_near, determinant_part, double_near, entry_error, over_near
+from Rattle.affine.specs.WideFree use free_double, free_new, free_product, free_quotient, free_rows, free_sum, free_wide, frees
+from Rattle.affine.specs.WideLaws use HasDigits, IsNought, IsNumber, amount, negated_law, one_good, product_law, quotient_law, sum_law
+from Rattle.affine.specs.WidePlain use cross_grid, inner_grid, plain_vector_grid, plain_fair
+from Rattle.affine.specs.WideRange use no_overflow
+from Rattle.affine.specs.WideSame use AllStand, AreGood, Stands, cross_stands, determinant_of, digits_in, entries, entry, inner_stands, same_rows
+from Rattle.affine.specs.WideSign use digits_some_amount, nought_amount, sign, zero_known
+from Rattle.affine.types use Affine, Wide
+from Rattle.fmath_dd.specs.Sums use size
+from Rattle.fmath_shared.specs.Steps use to_abs
+from Rattle.small_matrix.specs.Contracts use float
+from Rattle.vectors.specs use one
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌/◌ as ◌/ᶠ◌
+from Rattle.vectors.types use Vec3
+from Prim.Native.Nat use ◌^◌
+from RattleFloats.Ieee use Float, binary64, fin, inf, nan
+from RattleIntegers.Integer use pos, ℤ
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, underflow_error, unit_error, val
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst₂, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- The exact numbers
+abbrev pub exact_cross : Vec3 Float → Vec3 Float → Vec3 ℚ
+exact_cross u v = record {
+  x = val u.y * val v.z - val u.z * val v.y;
+  y = val u.z * val v.x - val u.x * val v.z;
+  z = val u.x * val v.y - val u.y * val v.x;
+}
+
+-- The sums of the sizes of the terms
+abbrev pub cross_size : Vec3 Float → Vec3 Float → Vec3 ℚ
+cross_size u v = record {
+  x = abs (val u.y * val v.z) + abs (val u.z * val v.y);
+  y = abs (val u.z * val v.x) + abs (val u.x * val v.z);
+  z = abs (val u.x * val v.y) + abs (val u.y * val v.x);
+}
+
+abbrev pub exact_determinant : Affine → ℚ
+exact_determinant m =
+    let a = first m in
+    let k = exact_cross (second m) (third m) in
+    val a.x * k.x + val a.y * k.y + val a.z * k.z
+
+abbrev pub determinant_size : Affine → ℚ
+determinant_size m =
+    let a = first m in
+    let k = cross_size (second m) (third m) in
+    abs (val a.x) * k.x + abs (val a.y) * k.y + abs (val a.z) * k.z
+
+-- One entry `r` with the exact cofactor `K`, the size `M` of its terms, the exact determinant `Δ` and the size `P` of its terms
+abbrev pub EntryNear : (Δ P : ℚ) (r : Float) (K M : ℚ) → Type 0
+EntryNear Δ P r K M =
+    IsFinite r → abs (val r * Δ - K) ≤ determinant_part * P * abs (val r) + 5 // (2 ^ 53) * M + nat 2 * underflow_error binary64 * P
+
+abbrev pub RowNear : (Δ P : ℚ) → Vec3 Float → (K M : Vec3 ℚ) → Type 0
+RowNear Δ P r K M = EntryNear Δ P r.x K.x M.x × EntryNear Δ P r.y K.y M.y × EntryNear Δ P r.z K.z M.z
+
+abbrev pub RowsNear : Affine → Rows Float → Type 0
+RowsNear m r =
+    let Δ = exact_determinant m in
+    let P = determinant_size m in
+    RowNear Δ P r.bc (exact_cross (second m) (third m)) (cross_size (second m) (third m))
+    × RowNear Δ P r.ca (exact_cross (third m) (first m)) (cross_size (third m) (first m))
+    × RowNear Δ P r.ab (exact_cross (first m) (second m)) (cross_size (first m) (second m))
+
+-- ---- The way in `Wide`
+abbrev AllNear : Vec3 Wide → (K M : Vec3 ℚ) → Type 0
+AllNear w K M =
+    (IsNumber w.x × IsNear cofactor_part M.x (amount w.x) K.x) × (IsNumber w.y × IsNear cofactor_part M.y (amount w.y) K.y)
+    × (IsNumber w.z × IsNear cofactor_part M.z (amount w.z) K.z)
+
+pair_near : (p q r s : Float) (a b c e : Wide) → Stands p a → Stands q b → Stands r c → Stands s e
+    → IsNumber (free_sum (free_product a b) (wide_negated (free_product c e)))
+        × IsNear cofactor_part (abs (val p * val q) + abs (val r * val s)) (amount (free_sum (free_product a b) (wide_negated (free_product c e)))) (val p * val q - val r * val s)
+pair_near p q r s a b c e (_, A, pa, _) (_, B, qb, _) (_, C, rc, _) (_, E, se, _) =
+    let w = free_sum (free_product a b) (wide_negated (free_product c e)) in
+    let N = (sum_law _ _ (product_law a b A B).1 (negated_law _ (product_law c e C E).1).1).1 in
+    let one_ : amount a * amount b ≡ val p * val q = λ i. pa i * qb i in
+    let two_ : amount c * amount e ≡ val r * val s = λ i. rc i * se i in
+    (N, subst₂ (λ y z. IsNear cofactor_part (abs y + abs z) (amount w) (y - z)) one_ two_ (cofactor_near a b c e A B C E))
+
+cross_near : (u v : Vec3 Float) (a b : Vec3 Wide) → AllStand u a → AllStand v b → AllNear (crossed frees a b) (exact_cross u v) (cross_size u v)
+cross_near u v a b (ux, uy, uz) (vx, vy, vz) =
+    (pair_near _ _ _ _ _ _ _ _ uy vz uz vy, pair_near _ _ _ _ _ _ _ _ uz vx ux vz, pair_near _ _ _ _ _ _ _ _ ux vy uy vx)
+
+abbrev dotted : Vec3 Wide → Vec3 Wide → Wide
+dotted a b = free_sum (free_sum (free_product a.x b.x) (free_product a.y b.y)) (free_product a.z b.z)
+
+dot_near : (u : Vec3 Float) (a w : Vec3 Wide) (K M : Vec3 ℚ) → AllStand u a → AllNear w K M
+    → IsNumber (dotted a w)
+        × IsNear determinant_part (abs (val u.x) * M.x + abs (val u.y) * M.y + abs (val u.z) * M.z) (amount (dotted a w)) (val u.x * K.x + val u.y * K.y + val u.z * K.z)
+dot_near u a w K M ((_, A, xa, _), (_, B, yb, _), (_, C, zc, _)) ((U, k), (V, l), (W, m)) =
+    let N = (sum_law _ _ (sum_law _ _ (product_law _ _ A U).1 (product_law _ _ B V).1).1 (product_law _ _ C W).1).1 in
+    let near = determinant_near a.x a.y a.z w.x w.y w.z _ _ _ _ _ _ A B C U V W k l m in
+    let t = amount (dotted a w) in
+    (N, subst (λ z. IsNear determinant_part (abs (val u.x) * M.x + abs (val u.y) * M.y + abs z * M.z) t (val u.x * K.x + val u.y * K.y + z * K.z)) zc
+      (subst₂ (λ x y. IsNear determinant_part (abs x * M.x + abs y * M.y + abs (amount a.z) * M.z) t (x * K.x + y * K.y + amount a.z * K.z)) xa yb near))
+
+-- One over the determinant has digits, because it is near a number that is not 0.
+over_digits : (D : Wide) → HasDigits D → HasDigits (free_quotient (free_wide one) D) × (abs (amount (free_quotient (free_wide one) D) * amount D - 𝟙) ≤ unit_error binary64)
+over_digits D H =
+    let (O, o) = one_good in
+    let (_, N, is, _) = entry one O in
+    let one_ : amount (free_wide one) ≡ 𝟙 = is ∙ o in
+    let digits : HasDigits (free_wide one) = digits_in _ (λ z. lin (z & one_) (reify atom) unfold follows in tt) N in
+    let s = free_quotient (free_wide one) D in
+    let near = over_near (free_wide one) D digits H one_ (some_of D H) in
+    let S : ¬ (amount s ≡ 𝟘) = λ z. too_far (amount s * amount D) (lin (multiple (amount D) z) (reify atom) unfold follows in tt) near in
+    (digits_in s S (quotient_law (free_wide one) D digits H).1, near)
+  where
+    small : unit_error binary64 < 𝟙
+    small = lin tt (reify atom) unfold follows in tt
+    too_far : (y : ℚ) → y ≡ 𝟘 → ¬ (abs (y - 𝟙) ≤ unit_error binary64)
+    too_far y z h = lin (small & h & size (y - 𝟙) & z) (reify atom) unfold follows in tt
+    some_of : (w : Wide) → HasDigits w → ¬ (amount w ≡ 𝟘)
+    some_of w W z = digits_some_amount w W z
+
+last_near : (w s : Wide) → IsNumber w → HasDigits s → IsFinite (free_double w s)
+    → abs (val (free_double w s) - amount w * amount s) ≤ unit_error binary64 * abs (amount w * amount s) + underflow_error binary64
+last_near w s (inl W) S F = double_near w s W S F
+last_near w s (inr W) S F =
+    let v = (double_nought w s (inl (W, S))).1 in
+    let q = amount w * amount s in
+    let none : q ≡ 𝟘 = lin (multiple (amount s) (nought_amount w W)) (reify atom) unfold follows in tt in
+    let room = //_nonneg 1 (2 ^ 53) in
+    let more = room ✕ (size q).0 & //_nonneg 1 (2 ^ 1075) in
+    to_abs _ _ (lin (v & none & more) (reify atom) unfold follows in tt, lin (v & none & more) (reify atom) unfold follows in tt)
+
+row_near : (w : Vec3 Wide) (D s : Wide) (K M : Vec3 ℚ) (Δ P : ℚ) → AllNear w K M → IsNear determinant_part P (amount D) Δ → HasDigits s
+    → abs (amount s * amount D - 𝟙) ≤ unit_error binary64 → RowNear Δ P (record { x = free_double w.x s; y = free_double w.y s; z = free_double w.z s }) K M
+row_near w D s K M Δ P ((X, x), (Y, y), (Z, z)) near S over = (one_entry w.x _ _ X x, one_entry w.y _ _ Y y, one_entry w.z _ _ Z z)
+  where
+    one_entry : (v : Wide) (k t : ℚ) → IsNumber v → IsNear cofactor_part t (amount v) k → EntryNear Δ P (free_double v s) k t
+    one_entry v k t V n F = entry_error _ (amount v) (amount s) (amount D) k t Δ P n near over (last_near v s V S F)
+
+-- One over 0 is not finite.
+over_zero : (x d : Float) → Good d → val d ≡ 𝟘 → ¬ IsFinite (x /ᶠ d)
+over_zero x d D none F = by_float x (subst (λ y. IsFinite (x /ᶠ y)) (zero_known d D none) F)
+  where
+    by_float : (x : Float) → ¬ IsFinite (x /ᶠ fin (sign d) 0 (pos 0))
+    by_float (nan _ _ _) h = h
+    by_float (inf _) h = h
+    by_float (fin _ n _) h = cond_ind (λ r. IsFinite r → ⊥) (eqb n 0) _ _ (λ _ k. k) (λ _ k. k) h
+
+-- A number that is not finite stays so in `Wide`.
+stays : (q : Float) (k n : ℤ) → ¬ IsFinite q → ¬ IsFinite (scaled_by (free_new q k).m n)
+stays (fin _ _ _) k n bad _ = bad tt
+stays (inf _) k n bad h = h
+stays (nan _ _ _) k n bad h = h
+
+-- An entry of the result is finite only where the calculated determinant is not 0.
+some_digits : (w D : Wide) → IsNumber D → IsFinite (free_double w (free_quotient (free_wide one) D)) → HasDigits D
+some_digits w D (inl H) _ = H
+some_digits w D (inr (G, none, _)) F =
+    absurd (stays ((free_wide one).m /ᶠ D.m) _ _ (over_zero (free_wide one).m D.m G none) (product_rounds _ _ F).1)
+
+-- Each entry of `inverse_wide` is near the exact one.
+pub wide_error : (m : Affine) → AreGood (first m) → AreGood (second m) → AreGood (third m)
+    → IsFinite (wide_rows m).bc.x → RowsNear m (wide_rows m)
+wide_error m A B C some_ =
+    let same = no_overflow m ((A.0.1, A.1.1, A.2.1), (B.0.1, B.1.1, B.2.1), (C.0.1, C.1.1, C.2.1)) in
+    let a = entries (first m) A in
+    let b = entries (second m) B in
+    let c = entries (third m) C in
+    let BC = cross_near _ _ _ _ b c in
+    let (N, near) = dot_near _ _ _ _ _ a BC in
+    let H = some_digits (crossed frees (each free_wide (second m)) (each free_wide (third m))).x _ N (subst (λ r. IsFinite r.bc.x) same some_) in
+    let (S, over) = over_digits _ H in
+    subst (RowsNear m) (sym same)
+      (row_near _ _ _ _ _ _ _ BC near S over, row_near _ _ _ _ _ _ _ (cross_near _ _ _ _ c a) near S over, row_near _ _ _ _ _ _ _ (cross_near _ _ _ _ a b) near S over)
+
+-- ---- The two ways of `inverse`
+-- The rows that `inverse` calculates: in plain doubles, or in `Wide`
+abbrev pub calculated_rows : Affine → Rows Float
+calculated_rows m = cond (is_plain m) (plain_rows m) (wide_rows m)
+
+pub rows_are : (m : Affine) → calculated_inverse m ≡ turned_back (calculated_rows m) m.shift
+rows_are m = refl
+
+-- In plain doubles too, a finite entry says that the calculated determinant is not 0.
+pub plain_some : (m : Affine) → AreGood (first m) → AreGood (second m) → AreGood (third m) → is_plain m ≡ true → IsFinite (plain_rows m).bc.x → ¬ (val (determinant_of m) ≡ 𝟘)
+plain_some m A B C is F none =
+    let (bc, BC) = cross_grid (second m) (third m) (plain_vector_grid (second m) B (grind only (is))) (plain_vector_grid (third m) C (grind only (is))) in
+    let (inner_, _) = inner_grid (first m) (crossed float (second m) (third m)) (plain_vector_grid (first m) A (grind only (is))) BC in
+    let a = entries (first m) A in
+    let b = entries (second m) B in
+    let c = entries (third m) C in
+    let (G, _, _, _) = inner_stands _ _ _ _ a (cross_stands _ _ _ _ b c bc) inner_ in
+    over_zero one (determinant_of m) G none (product_rounds _ _ F).1
+
+-- Each entry of `inverse` is near the exact one, for the two ways.
+pub inverse_error : (m : Affine) → AreGood (first m) → AreGood (second m) → AreGood (third m)
+    → IsFinite (calculated_rows m).bc.x → RowsNear m (calculated_rows m)
+inverse_error m A B C some_ = go (is_plain m) refl some_
+  where
+    go : (p : Bool) → is_plain m ≡ p → IsFinite (cond p (plain_rows m) (wide_rows m)).bc.x → RowsNear m (cond p (plain_rows m) (wide_rows m))
+    go true is F =
+        let same = same_rows m A B C (plain_fair m A B C is (plain_some m A B C is F)) in
+        subst (RowsNear m) same (wide_error m A B C (subst⁻¹ (λ r. IsFinite r.bc.x) same F))
+    go false is F = wide_error m A B C F
+
+-- An exact entry `x` has `x * Δ ≡ K`. So the limit is one for the difference from `x`.
+pub from_exact : (Δ P r K M x : ℚ) → x * Δ ≡ K → abs (r * Δ - K) ≤ determinant_part * P * abs r + 5 // (2 ^ 53) * M + nat 2 * underflow_error binary64 * P
+    → abs (r - x) * abs Δ ≤ determinant_part * P * abs r + 5 // (2 ^ 53) * M + nat 2 * underflow_error binary64 * P
+from_exact Δ P r K M x is h =
+    let same : r * Δ - K ≡ (r - x) * Δ = lin is (reify atom) unfold follows in tt in
+    subst (λ z. z ≤ determinant_part * P * abs r + 5 // (2 ^ 53) * M + nat 2 * underflow_error binary64 * P) (ap abs same ∙ Order.abs-mul ℚ_algebra (r - x) Δ) h
