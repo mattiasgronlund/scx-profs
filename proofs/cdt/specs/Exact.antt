@@ -1,0 +1,135 @@
+-- What the constraints do, as runs whose each step has one possible outcome.
+-- `specs/ReplayRuns.antt` has the runs of the insertions and of the side tests in the same form.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌
+from Rattle.budget.specs use spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.specs.Fans use FullTurn, first_coming, first_leaving, pivot
+from Rattle.cdt.specs.Mesh use NONE, point, turn, turned
+from Rattle.cdt.specs.ReplayRuns use Row, Settles, blind, mute
+from Rattle.cdt.specs.Steps use Convex, Faces, Pair, Quad, flipped
+from Rattle.cdt.specs.Walks use Parted, along
+from Rattle.cdt.types use Cdt, CdtError, Lenient, Round, Tri, constrain-Walk as Walk
+use Rattle.cdt.types as T
+from Rattle.predicates.specs.Determinants use turn2
+from Rattle.predicates.specs.Points use Point2
+from RattleGenerated.Prelude use Err, Ok, Result, true
+from native.Bool use ltb
+from native.List use get_elem?, set
+from reals.Rational.Rat use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use cond
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- The reads
+-- What `side` gives: the first round of the turn at the pivot that has the side from x to y
+abbrev pub SideIs : Cdt → (x y : ℕ) → Option (ℕ × ℕ) → Type 0
+SideIs g x y o =
+    (start : ℕ) × (rounds : List Round) × FullTurn g (pivot g x y) start rounds
+    × (o ≡ foldl (cond (ltb x g.n) (first_leaving y) (first_coming x)) none rounds)
+
+-- The side of the pair s in one of the two directions. The direction of the pair comes first.
+abbrev pub Finds : Cdt → (s : ℕ × ℕ) → (t k : ℕ) → Type 0
+Finds g s t k =
+    SideIs g s.0 s.1 (some (t, k)) ⊎ (SideIs g s.0 s.1 none × SideIs g s.1 s.0 (some (t, k)))
+
+-- If w is on the line from a to b, it is behind a.
+abbrev pub Behind : (a b w : Point2) → Type 0
+Behind a b w = turn2 a b w ≡ 𝟘 → along a b w Q.< 𝟘
+
+-- y and z are not on the ray from a through b, and the ray does not go between them with y at its right.
+abbrev pub Misses : (a b y z : Point2) → Type 0
+Misses a b y z = Behind a b y × Behind a b z × (turn2 a b y Q.< 𝟘 → 𝟘 Q.< turn2 a b z → ⊥)
+
+-- The ray from a through b misses each round.
+abbrev pub Bare : Cdt → (a b : ℕ) → List Round → Type 0
+Bare g a b [] = Unit {0}
+Bare g a b (r ∷ rs) =
+    ((y z : ℕ) → get_elem? r.v 1 ≡ some y → get_elem? r.v 2 ≡ some z → Misses (point g.p a) (point g.p b) (point g.p y) (point g.p z))
+    × Bare g a b rs
+
+-- The walk along the segment from a to b in n steps. The next side is the side k of t, from r to l; `sides` has the sides before it.
+abbrev pub Marches : (n : ℕ) → Cdt → (a b t k r l : ℕ) → (sides : List (ℕ × ℕ)) → Result Walk CdtError → Type 0
+Marches zero g a b t k r l sides out = ⊥
+Marches (suc n) g a b t k r l sides out =
+    (tri : Tri) × (get_elem? g.tris t ≡ some tri) × (m : ℕ) × (get_elem? (turn tri.c k) 0 ≡ some m)
+    × (((0 < m) × (out ≡ Err T.Crossing))
+      ⊎ ((m ≡ 0) × (u j w : ℕ) × (other : Tri) × (get_elem? (turn tri.n k) 0 ≡ some u) × Faces g.tris t u other j
+        × (get_elem? (turn other.v j) 0 ≡ some w)
+        × (((w ≡ b) × (out ≡ Ok (T.Crossed (sides ++ (r, l) ∷ []))))
+          ⊎ ((w ≢ b)
+            × (((turn2 (point g.p a) (point g.p b) (point g.p w) ≡ 𝟘) × (out ≡ Ok (T.Hit w)))
+              ⊎ ((𝟘 Q.< turn2 (point g.p a) (point g.p b) (point g.p w))
+                × Marches n g a b u ((j + 1) % 3) r w (sides ++ (r, l) ∷ []) out)
+              ⊎ ((turn2 (point g.p a) (point g.p b) (point g.p w) Q.< 𝟘)
+                × Marches n g a b u ((j + 2) % 3) w l (sides ++ (r, l) ∷ []) out))))))
+
+-- w is on the ray from a through b, and it is not at the place of a.
+abbrev pub OnWay : (a b w : Point2) → Type 0
+OnWay a b w = (turn2 a b w ≡ 𝟘) × (𝟘 Q.< along a b w)
+
+-- What `crossed` gives, but for `Lost`: the first round of the turn at a that the ray does not miss has a corner on the ray,
+-- or the ray goes through its side from y to z, and the walk goes on from there.
+abbrev pub Follows : Cdt → (a b : ℕ) → Result Walk CdtError → Type 0
+Follows g a b out =
+    (start : ℕ) × (before after : List Round) × (r : Round) × (y z : ℕ)
+    × FullTurn g a start (before ++ r ∷ after) × Bare g a b before
+    × (get_elem? r.v 1 ≡ some y) × (get_elem? r.v 2 ≡ some z)
+    × ((OnWay (point g.p a) (point g.p b) (point g.p y) × (out ≡ Ok (T.Hit y)))
+      ⊎ (Behind (point g.p a) (point g.p b) (point g.p y) × OnWay (point g.p a) (point g.p b) (point g.p z) × (out ≡ Ok (T.Hit z)))
+      ⊎ ((turn2 (point g.p a) (point g.p b) (point g.p y) Q.< 𝟘) × (𝟘 Q.< turn2 (point g.p a) (point g.p b) (point g.p z))
+        × ((n : ℕ) × Marches n g a b r.t r.i y z [] out)))
+
+-- ---- The writes
+-- One more use of the side opposite corner k; the count stops at 255.
+abbrev pub up : List ℕ → ℕ → List ℕ
+up (a ∷ b ∷ c ∷ []) zero = min (a + 1) 255 ∷ b ∷ c ∷ []
+up (a ∷ b ∷ c ∷ []) (suc zero) = a ∷ min (b + 1) 255 ∷ c ∷ []
+up (a ∷ b ∷ c ∷ []) (suc (suc _)) = a ∷ b ∷ min (c + 1) 255 ∷ []
+up l _ = l
+
+abbrev pub bumped : Tri → ℕ → Tri
+bumped tri k = record { v = tri.v; n = tri.n; c = up tri.c (k % 3) }
+
+-- The side k of t and the same side of the triangle across it get one more use. Nothing else changes.
+abbrev pub Bumps : Cdt → (t k : ℕ) → Cdt → Type 0
+Bumps g t k h =
+    (tri other : Tri) × (u j : ℕ) × (get_elem? g.tris t ≡ some tri) × (get_elem? (turn tri.n k) 0 ≡ some u) × Faces g.tris t u other j
+    × (h ≡ record { p = g.p; n = g.n; tris = set (set g.tris t (bumped tri k)) u (bumped other j); at = g.at; last = g.last })
+
+-- The flips that clear the segment from a to b, in n turns. A turn takes the first side of the queue. A side that the flip can not
+-- turn goes to the end of the queue. A new side that crosses the line goes there too, and each other new side goes to `made`.
+abbrev pub Drains : (n : ℕ) → (a b : ℕ) → Cdt → (queue made : List (ℕ × ℕ)) → Budget → Cdt → List (ℕ × ℕ) → Budget → Type 0
+Drains zero a b g queue made c h out left = (queue ≡ []) × (h ≡ g) × (out ≡ made) × (left ≡ c)
+Drains (suc n) a b g queue made c h out left =
+    (s : ℕ × ℕ) × (rest : List (ℕ × ℕ)) × (queue ≡ s ∷ rest) × (t k : ℕ) × Finds g s t k
+    × (q : Quad) × Pair g.tris t k q
+    × (((Convex g.p q → ⊥) × Drains n a b g (rest ++ (q.b, q.c) ∷ []) made c h out left)
+      ⊎ (Convex g.p q
+        × ((Parted g.p a b q.a q.d × Drains n a b (flipped g t q) (rest ++ (q.a, q.d) ∷ []) made (spent 1 c) h out left)
+          ⊎ ((Parted g.p a b q.a q.d → ⊥) × Drains n a b (flipped g t q) rest (made ++ (q.a, q.d) ∷ []) (spent 1 c) h out left))))
+
+-- The sides of the list that are in the mesh, as triangles and corners, after those of `again`
+abbrev pub Picks : List (ℕ × ℕ) → Cdt → (again out : List (ℕ × ℕ)) → Type 0
+Picks [] g again out = out ≡ again
+Picks (s ∷ made) g again out =
+    (o : Option (ℕ × ℕ)) × SideIs g s.0 s.1 o × Picks made g (elim o [ some e ↦ again ++ e ∷ [] | none ↦ again ]) out
+
+-- ---- The segments
+-- The parts of `todo` in n turns, from the end of the list
+abbrev pub Presses : (n : ℕ) → Lenient → Cdt → (todo : List (ℕ × ℕ)) → Budget → Cdt → Budget → Type 0
+Presses zero lenient g todo c h left = (todo ≡ []) × (h ≡ g) × (left ≡ c)
+Presses (suc n) lenient g todo c h left =
+    (rest : List (ℕ × ℕ)) × (a b : ℕ) × (todo ≡ rest ++ (a, b) ∷ [])
+    × (((t k : ℕ) × SideIs g a b (some (t, k)) × (s : Cdt) × Bumps g t k s × Presses n lenient s rest c h left)
+      ⊎ (SideIs g a b none
+        × ((Follows g a b (Err T.Crossing) × (lenient ≡ T.Yes) × Presses n lenient g rest c h left)
+          ⊎ ((w : ℕ) × Follows g a b (Ok (T.Hit w)) × Presses n lenient g (rest ++ (w, b) ∷ (a, w) ∷ []) c h left)
+          ⊎ ((sides : List (ℕ × ℕ)) × Follows g a b (Ok (T.Crossed sides))
+            × (turns : ℕ) × (cut : Cdt) × (made : List (ℕ × ℕ)) × (c₁ : Budget) × Drains turns a b g sides [] c cut made c₁
+            × (t k : ℕ) × SideIs cut a b (some (t, k)) × (lined : Cdt) × Bumps cut t k lined
+            × (again : List (ℕ × ℕ)) × Picks made lined [] again
+            × (tests : ℕ) × (s : Cdt) × (c₂ : Budget) × Settles blind mute tests true lined again tt c₁ s tt c₂
+            × Presses n lenient s rest c₂ h left))))
