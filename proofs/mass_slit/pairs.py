@@ -27,7 +27,7 @@ CRATE = Crate(
         "tseries": "crates/scx-mass/src/tseries.rs",
         "vector3d": "crates/scx-num/src/vector3d.rs",
     },
-    rattle={"lib": "src/lib.rt"},
+    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt"},
     consts=(
         Const("strip::STRIP_ORDER", "enclose", "lib"),
         Const(
@@ -194,6 +194,35 @@ CRATE = Crate(
             ),
             ("if past.off.hi != 0.0 || past.step.hi != 0.0", "either_way(off, w); }"),
         ),
+        # What is between the sides of the lines of a face
+        Pair("enclose", "cap_area", "face", "cap_area"),
+        Pair("enclose", "Slits::widened", "face", "Slits::widened", (Diff("|x| (x.lo, x.hi)", "|x: Ivl| (x.lo, x.hi)", "the type of a closure"),)),
+        Pair(
+            "enclose",
+            "seams",
+            "face",
+            "seams",
+            (
+                Diff("(face: Face<'_>", "<Surface: Faced>(face: &Surface", MODEL),
+                Diff("MassError", "PatchFail", FAIL),
+                Diff("face.uv_cover()", "face.cover()", "the function of the trait `Faced`"),
+                Diff("s.box_over(within_ends(s, uv))", "s.reach_within(uv, flux)", "one function of the trait `Faced` is the three calls: the box, its cut and `reach`"),
+                Diff("reach(&far, flux)", "far", "the same: `far` is the reach of the box here"),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "speeds",
+            "face",
+            "speeds",
+            (
+                Diff("(face: Face<'_>", "<Surface: Evaluated>(face: &Surface", MODEL),
+                Diff("[u, v]: [Ivl; 2]", "at: [Ivl; 2]", NAMED),
+                Diff("MassError", "PatchFail", FAIL),
+                Diff("", "let [u, v] = at;", NAMED),
+                Diff("face.surface()", "face", MODEL),
+            ),
+        ),
         # The types
         *(Pair("enclose", f"struct {n}", "lib", f"slits::struct {n}") for n in ("Slits", "Passed")),
         Pair("vector3d", "struct Point3", "lib", "strip::struct Point3", (Diff("<T = f64>", "", POINT), *(Diff("T", "f64", POINT) for _ in range(3)))),
@@ -247,6 +276,8 @@ CRATE = Crate(
         "slits::eval": "the function of `Evaluated` by its Rust name",
         "slits::rough": "the function of `Seamed` by its Rust name",
         "slits::patch": "the functions of `Seamed` and of `Cut` by their Rust names",
+        "Extent2d": "a model of `scx_num::extent2d::Extent2d`: `from_bounds`, and each other function gives one of the four numbers",
+        "Faced": "a premise: the box of the loops, and the reach of the surface over a box",
         "strip::crosses": "the function of `Lined` by its Rust name",
         "strip::torn": "the function of `Lined` by its Rust name",
         "strip::Memo": "a premise: the coefficients of the curves, and `largest`, `taylor` and `ruled_part`",
