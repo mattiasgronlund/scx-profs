@@ -1,0 +1,186 @@
+//! The basis functions of one knot span and the sums over a net, over a number type that spans a range: `values_over` of
+//! `crates/scx-nurbs/src/eval_over.rs` and `about`, `moved`, `tensor` and `join` of `crates/scx-nurbs-surface/src/eval_over.rs`.
+//!
+//! The functions follow the Rust files line by line. `Real` is an `f64` whose operations need no proof that they
+//! give no NaN.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use interval::Ring;
+use knots::KnotVector;
+use trig::Ranged;
+
+type Real = MaybeNan<f64>;
+
+const NAN: Real = MaybeNan::new(f64::NAN);
+
+/// `KnotVector::window`: a function here, because `KnotVector` is a type of `knots`.
+/// The knots `U[span+1-p..=span]` and `U[span+1..=span+p]` the basis at `span` reads: `p` each.
+#[total]
+pub fn window(kv: &KnotVector, span: usize) -> Option<(&[Real], &[Real])>
+    requires { kv.now.degree ≤ span + 1 }
+    requires { span + kv.now.degree < 2 ^ 64 }
+    ensures {
+        elim result [
+          | Some (below, above) ↦ specs.IsWindow kv.now.degree kv.now.knots span below.now above.now
+          | None ↦ length kv.now.knots ≤ span + kv.now.degree
+        ]
+    }
+    ensures sound { specs.IsKnots kv.now.degree kv.now.knots kv.now.domain }
+{
+    let p = kv.degree();
+    let below = kv.knots().get(span + 1 - p..=span)?;
+    let above = kv.knots().get(span + 1..=span + p)?;
+    Some((below, above))
+}
+
+/// `KnotVector::values_over`: a function here, because `KnotVector` is a type of `knots`, which does not know `Ranged`.
+#[total]
+pub fn basis_at<level l, T: Ranged<l>, const N: usize>(kv: &KnotVector, span: usize, u: T) -> Option<[T; N]>
+where l >= 1, logic l,
+    requires { span + kv.now.degree < 2 ^ 64 }
+    ensures { specs.KnotBasisOf T-Ring.Place T-Ring.holds T-Ring.lifted T-Div.gives T-Ring.Divided kv.now.degree kv.now.knots N span u result }
+{
+    if kv.degree() >= N || span < kv.degree() {
+        return None;
+    }
+    let window = window(kv, span)?;
+    let mut n = [T::lift(0.0); N];
+    values_over(window, u, &mut n);
+    Some(n)
+}
+
+#[inline(never)]
+#[total]
+fn repeat<T: Copy, const N: usize>(value: &T) -> [T; N]
+    ensures { result ≡ specs.replicate N value.now }
+{
+    [*value; N]
+}
+
+#[total]
+fn filled<T: Copy, const N: usize>(value: &T) -> [T; N]
+    ensures { result ≡ specs.replicate N value.now }
+{
+    if size_of::<T>() > 64 {
+        repeat(value)
+    } else {
+        [*value; N]
+    }
+}
+
+/// [`crate::basis::values_into`] over `T`, its knot differences [`Ranged::gap`].
+#[total]
+fn values_over<level l, T: Ranged<l>, const N: usize>(window: (&[Real], &[Real]), u: T, n: &mut [T; N])
+where l >= 1, logic l,
+    ensures { specs.BasisOf T-Ring.Place T-Ring.holds T-Div.gives T-Ring.Divided window.0.now window.1.now u N n.new }
+{
+    let (below, above) = window;
+    let zero = T::lift(0.0);
+    let mut left = filled::<_, N>(&zero);
+    let mut right = filled::<_, N>(&zero);
+    for (l, &k) in left.iter_mut().zip(below.iter().rev()) {
+        *l = u - T::lift(k);
+    }
+    for (r, &k) in right.iter_mut().zip(above) {
+        *r = T::lift(k) - u;
+    }
+    *n = filled::<_, N>(&zero);
+    if let Some(first) = n.first_mut() {
+        *first = T::lift(1.0);
+    }
+    let p = above.len();
+    for j in 1..=p {
+        let mut saved = zero;
+        let mut pairs = right.iter().zip(left.iter().take(j).rev()).enumerate();
+        for value in n.iter_mut().take(j + 1) {
+            if let Some((i, (&rr, &ll))) = pairs.next() {
+                let high = above.get(i).copied().unwrap_or(NAN);
+                let low = below.get(p + i - j).copied().unwrap_or(NAN);
+                let delta = T::gap(rr, ll, high, low);
+                let temp = *value;
+                *value = saved + temp * (rr / delta);
+                saved = temp * (ll / delta);
+            } else {
+                *value = saved;
+            }
+        }
+    }
+}
+
+/// `q - o` of a point, or `q - w o` of a weighted one, about `o`; `q` itself for no `o`.
+#[total]
+fn about<level l, T: Ranged<l>, const D: usize>(q: &[Real; D], w: Real, o: Option<[Real; D]>) -> [T; D]
+where l >= 1, logic l,
+    ensures { specs.AboutOf T-Ring.Place T-Ring.holds T-Ring.lifted T-Sub.gives T-Mul.gives q.now w o result }
+{
+    let mut r = q.map(T::lift);
+    if let Some(o) = o {
+        for (x, &b) in r.iter_mut().zip(&o) {
+            *x = if w == 1.0 {
+                *x - T::lift(b)
+            } else {
+                *x - T::lift(w) * T::lift(b)
+            };
+        }
+    }
+    r
+}
+
+/// `s + o`, or `s` for no `o`.
+#[total]
+fn moved<level l, T: Ranged<l>, const D: usize>(mut s: [T; D], o: Option<[Real; D]>) -> [T; D]
+where l >= 1, logic l,
+    ensures { specs.MovedOf T-Ring.Place T-Ring.holds T-Ring.lifted T-Add.gives s o result }
+{
+    if let Some(o) = o {
+        for (x, &b) in s.iter_mut().zip(&o) {
+            *x = *x + T::lift(b);
+        }
+    }
+    s
+}
+
+/// `Σ_i nu[i] Σ_j nv[j] net[first + (i, j)]`, inner sum first.
+#[total]
+fn tensor<level l, T: Ranged<l>, const D: usize>(
+    net: impl Fn(usize, usize) -> Option<[T; D]> + Drop + Unconditional,
+    first: (usize, usize),
+    nu: &[T],
+    nv: &[T],
+) -> Option<[T; D]>
+where l >= 1, logic l,
+    requires { first.0 + length nu.now ≤ 2 ^ 64 }
+    requires { first.1 + length nv.now ≤ 2 ^ 64 }
+    ensures { specs.SumsOver T-Ring.Place T-Ring.holds (λ i j. impl-Fn-Fn.post net (i, j)) first.0 first.1 nu.now nv.now result }
+{
+    let (i0, j0) = first;
+    let zero = T::lift(0.0);
+    let mut s = [zero; D];
+    for (i, &a) in nu.iter().enumerate() {
+        let mut t = [zero; D];
+        for (j, &b) in nv.iter().enumerate() {
+            let q = net(i0 + i, j0 + j)?;
+            for (t, x) in t.iter_mut().zip(q) {
+                *t = *t + b * x;
+            }
+        }
+        for (s, t) in s.iter_mut().zip(t) {
+            *s = *s + a * t;
+        }
+    }
+    Some(s)
+}
+
+#[total]
+fn join<level l, T: Ranged<l>, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D]
+where l >= 1, logic l,
+    ensures { specs.Joined T-Ranged.joined a b result }
+{
+    for (x, y) in a.iter_mut().zip(b) {
+        *x = x.join(y);
+    }
+    a
+}
