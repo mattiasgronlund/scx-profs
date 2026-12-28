@@ -175,9 +175,10 @@ UNIT = Unit(
         "`Triangulation::new`, `Triangulation::new_cached`: that the budget after an error is the same. For each input and each budget, one gives `Ok`"
         " if and only if the other gives `Ok` (`decides`), the errors are equal (`blames`), and for `Ok` the triangulations and the budgets are equal"
         " (`makes`, `same`)",
-        "`Triangulation::new`, `Triangulation::new_cached`: that a second copy of a segment changes only the counts of the sides, and not the mesh or the budget."
-        " The counts can change the triangles: a side with two uses does not divide inside from outside. The order of the segments, and the end at which"
-        " each one starts, have no effect (`any_order`)",
+        "`Triangulation::new`, `Triangulation::new_cached`, for `Lenient::Yes`: that one more use of a segment changes only the counts of the sides, and not"
+        " the mesh or the budget. For `Lenient::No`, `twice` promises this, for each place in the list and for the two directions. The counts can change the"
+        " triangles: a side with two uses does not divide inside from outside. `Tri::c` counts to 255 and then stays there, so for more than 255 uses of a"
+        " side the count does not tell odd from even",
         "`Triangulation::insert`, `refine_kept`, `refine_kept_observing`: for a mesh with too few free names for the new triangles, no promise says when they give"
         " the error `Lost`. `check_size` counts only the points. If there are names, and the triangles cover each place one time, `Lost` is impossible"
         " (`Declines` in `specs/Meshes.antt`, `Halts` in `specs/Refine.antt`). `Triangulation::new` gives such a mesh, and the other functions keep it",
