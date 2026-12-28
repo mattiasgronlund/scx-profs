@@ -23,7 +23,7 @@ LOOPED = "a function of the trait `Looped`: its promise is a premise"
 MODEL_CURVES = "the curves are type parameters: the text reads them only by the functions of the traits"
 
 CRATE = Crate(
-    commit="97c503a0a4",
+    commit="2572d42bf56530dbdaec9ebc6d428d0f8e444a6a",
     rust={
         "enclose": "crates/scx-mass/src/enclose.rs",
         "breaks": "crates/scx-mass/src/breaks.rs",
