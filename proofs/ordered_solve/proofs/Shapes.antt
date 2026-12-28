@@ -1,0 +1,121 @@
+-- The solve of a storage with a good shape does not stop with `InvalidShape`: each band and the shared system have their sizes.
+from RattleGenerated.Prelude use Err, None, Option, Some, ThisTarget
+mod Shapes ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use max, suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.ordered_solve.crate.proofs.Fitting use Fit, Near, block_fits
+from Rattle.ordered_solve.crate.proofs.Pairs use reach_near
+from Rattle.ordered_solve.crate.proofs.Shared use set_length
+from Rattle.ordered_solve.crate.proofs.Spots use filled_long, gates_long, marks_long, places_law
+from Rattle.ordered_solve.crate.proofs.Sums use Each
+from Rattle.ordered_solve.specs.Blocks use
+    Dealt, Eliminated, Key, Part, Reduced, Sides, System, Table, deal, dealing, dealt, dotted, file, item, lower, lower_cell, mark, owner_of, owners, reach, run, shared, spots
+from Rattle.ordered_solve.specs.Contracts use BandStarts, BlockSolves, Dense, InShape, Stops, at, doubles, unplaced
+from Rattle.ordered_solve.specs.Places use is_owner, members
+from Rattle.ordered_solve.specs.Results use one_shape
+from Rattle.ordered_solve.types use BlockNormal, SolveError
+from Rattle.std.specs.Collections.BTree use keys
+from RattleFloats.Ieee use Float
+from native.List use get_or, length, replicate, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The sizes of the shared system
+
+cells_long : (m i : ℕ) (r : List (ℕ × Float)) (z : Table doubles) (a : List Float) → length (run (lower_cell doubles m i r) a z) ≡ length a
+cells_long m i r [] a = refl
+cells_long m i r (zj ∷ z) a = cells_long m i r z (lower_cell doubles m i r a zj) ∙ set_length _ _ _
+
+abbrev Sized : (s s' : System doubles) → Type 0
+Sized s s' = (length s'.0 ≡ length s.0) × (length s'.1 ≡ length s.1)
+
+lowers_long : (m : ℕ) (g : List Float) (z : Table doubles) (l : Sides doubles) (s : System doubles) → Sized s (run (lower doubles m g z) s l)
+lowers_long m g z [] s = (refl, refl)
+lowers_long m g z (e ∷ l) s =
+    let (one, two) = lowers_long m g z l (lower doubles m g z s e) in (one ∙ cells_long m e.0 e.1 z s.0, two ∙ set_length _ _ _)
+
+reduced_long : (b : List Float) (m : ℕ) (start : System doubles) (interior : List (List ℕ)) (blocks couple : List (List (Key × Float)))
+    → (p : ℕ) (s : System doubles) (parts : List (Part doubles)) → Reduced doubles b m start interior blocks couple p s parts → Sized start s
+reduced_long b m start interior blocks couple nil s parts (is, _) = (ap (λ s. length s.0) is, ap (λ s. length s.1) is)
+reduced_long b m start interior blocks couple (suc p) s parts (before, old, part, reduced, out, _) =
+    let (one, two) = reduced_long b m start interior blocks couple p before old reduced in
+    let (one', two') = by (length (get_or interior p [])) (map (item doubles b) (get_or interior p [])) out in (one' ∙ one, two' ∙ two)
+  where
+    by : (k : ℕ) (r : List Float) → Eliminated doubles m k r (get_or blocks p []) (get_or couple p []) part before s → Sized before s
+    by nil r (_, is) = (ap (λ s. length s.0) is, ap (λ s. length s.1) is)
+    by (suc k) r (_, _, _, is) =
+        let (one, two) = lowers_long m part.0 part.1 (run (file doubles) [] (get_or couple p [])) before in
+        (ap (λ s. length s.0) is ∙ one, ap (λ s. length s.1) is ∙ two)
+
+deals_long : (own : List (Option ℕ)) (place : List ℕ) (m : ℕ) (l : List (Key × Float)) (s : Dealt doubles) → length (run (deal doubles own place m) s l).0 ≡ length s.0
+deals_long own place m [] s = refl
+deals_long own place m (e ∷ l) s = deals_long own place m l (deal doubles own place m s e) ∙ by (owner_of own e.0.0) (owner_of own e.0.1) where
+  by : (o o' : Option ℕ) → length (dealing doubles m o o' (get_or place e.0.0 0, get_or place e.0.1 0) e.1 s).0 ≡ length s.0
+  by None None = set_length _ _ _
+  by None (Some _) = refl
+  by (Some _) None = refl
+  by (Some _) (Some _) = refl
+
+map_long : {A B : Type 0} (f : A → B) (l : List A) → length (map f l) ≡ length l
+map_long f [] = refl
+map_long f (x ∷ l) = ap suc (map_long f l)
+
+-- ---- The band of a patch
+
+members_few : (p : ℕ) (l : List (Option ℕ)) (x : ℕ) → length (members p l x) ≤ length l
+members_few p [] x = omega
+members_few p (o ∷ l) x = by (is_owner p o) (members_few p l (x + 1)) where
+  by : (t : Bool) → length (members p l (x + 1)) ≤ length l → length (cond t (x ∷ members p l (x + 1)) (members p l (x + 1))) ≤ suc (length l)
+  by true few = omega only few
+  by false few = omega only few
+
+near_fit : (k : ℕ) (l : List (Key × Float)) → Each (Fit k) l → Each (Near k) l
+near_fit k [] all = tt
+near_fit k (e ∷ l) ((row, column), all) = (omega only (row, column), near_fit k l all)
+
+-- ---- The whole solve
+
+pub accepted_blocks : (m : BlockNormal) → length m.owner ≤ 18000 → (b : List Float) → InShape m b → BlockSolves m b (Err SolveError.InvalidShape) → ⊥
+accepted_blocks m few b shape (inl (_, off)) = one_shape m b shape off
+accepted_blocks m few b shape (inr (_, inl is)) = grind only is
+accepted_blocks m few b shape (inr (_, inr (inl (_, is)))) = grind only is
+accepted_blocks m few b (_, _, inside) (inr (_, inr (inr (_, inl (p, _, _, stops))))) = by stops
+  where
+    mine : List ℕ
+    mine = get_or (spots doubles m.owner m.entries b unplaced).1 p []
+    blk : List (Key × Float)
+    blk = get_or (dealt doubles m.owner m.entries b unplaced).1 p []
+    marks : List Bool
+    marks = run (mark m.owner) (replicate (length m.owner) false) (keys m.entries)
+    own_long : length (owners doubles m.owner m.entries b unplaced) ≡ length m.owner
+    own_long = gates_long m.owner marks (sym (marks_long m.owner (keys m.entries) (replicate (length m.owner) false) ∙ filled_long (length m.owner) false))
+    small : length mine ≤ 18000
+    small =
+        let (lists, _, _) = places_law doubles m.owner m.entries b unplaced in
+        let one = members_few p (owners doubles m.owner m.entries b unplaced) 0 in
+        omega only (ap length (lists p), one, own_long, few)
+    thin : reach doubles blk ≤ 18000
+    thin = let one = reach_near (length mine) blk (near_fit (length mine) blk (block_fits m.owner m.entries b unplaced inside p)) in omega only (one, small)
+    by : Stops (length mine) (map (at b) mine) blk (get_or (dealt doubles m.owner m.entries b unplaced).2 p []) SolveError.InvalidShape → ⊥
+    by (inl is) = grind only is
+    by (inr (inl (inl (_, is)))) = grind only is
+    by (inr (inl (inr (inl (_, wide, _))))) = omega only (wide, thin)
+    by (inr (inl (inr (inr (_, _, is))))) = grind only is
+    by (inr (inr (inl (_, is, _)))) = grind only is
+    by (inr (inr (inr (_, is, _, _)))) = grind only is
+accepted_blocks m few b shape (inr (_, inr (inr (_, inr (inl (s, parts, left, _, dense)))))) = by dense
+  where
+    S : List ℕ
+    S = shared doubles m.owner m.entries b unplaced
+    fits : (length s.0 ≡ length S * length S) × (length s.1 ≡ length S)
+    fits =
+        let (one, two) = reduced_long _ _ _ _ _ _ _ s parts left in
+        (one ∙ deals_long _ _ _ m.entries _ ∙ filled_long _ _, two ∙ map_long _ S)
+    by : Dense s.0 s.1 (length S) (Err SolveError.InvalidShape) → ⊥
+    by (inl (_, is)) = grind only is
+    by (inr (inl (_, off, _))) = off fits
+    by (inr (inr (inl (_, _, is, _)))) = grind only is
+    by (inr (inr (inr (_, _, is, _)))) = grind only is
+accepted_blocks m few b shape (inr (_, inr (inr (_, inr (inr (is, _)))))) = grind only is
