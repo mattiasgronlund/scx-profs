@@ -516,3 +516,110 @@ fn run_hull(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
     }
     Some(Hull { point, d })
 }
+
+/// `Hull::join`, and the closure `add` of `hull_with`: the boxes so far with one more.
+#[total]
+fn joined<level l>(all: Option<Hull>, h: Hull) -> Hull
+where l >= 1, logic l,
+    ensures joins { specs.JoinsHull all h result }
+{
+    match all {
+        None => h,
+        Some(a) => Hull {
+            point: Box2 { x: a.point.x.hull(h.point.x), y: a.point.y.hull(h.point.y) },
+            d: Box2 { x: a.d.x.hull(h.d.x), y: a.d.y.hull(h.d.y) },
+        },
+    }
+}
+
+/// The closure `each` of `spans`: span by span.
+#[total]
+fn each<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
+{
+    let knots = curve.knot_vector().knots();
+    let mut all: Option<Hull> = None;
+    let mut s = s0;
+    while s <= s1 {
+        let (a, b) = (*knots.get(s)?, *knots.get(s + 1)?);
+        if a < b {
+            let h = piece(curve, s, a, b)?;
+            all = Some(joined(all, h));
+        }
+        s += 1;
+    }
+    all
+}
+
+/// The hull boxes of a polynomial curve's whole spans `s0..=s1`. The Rust text first asks the curve's cache (`run_hull_boxes`) for a long run; that is not here.
+#[total]
+fn spans<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { s0 ≤ s1 × curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
+{
+    if s0 == s1 {
+        return each(curve, s0, s1);
+    }
+    match run_hull(curve, s0, s1) {
+        Some(h) => Some(h),
+        None => each(curve, s0, s1),
+    }
+}
+
+/// [`hull`] of a curve without weights, with the derivative.
+#[total]
+fn hull_with<level l>(curve: &NurbsCurve, a: Real, b: Real) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullWith curve.now a b h }
+{
+    if !(a.is_finite() && b.is_finite() && a < b) {
+        return None;
+    }
+    let kv = curve.knot_vector();
+    let knots = kv.knots();
+    let first = kv.span(a, Approach::Above).ok()?;
+    let last = kv.span(b, Approach::Below).ok()?;
+    let mut all: Option<Hull> = None;
+    let mut run: Option<(usize, usize)> = None;
+    let mut s = first;
+    while s <= last.max(first) {
+        let (lo, hi) = (*knots.get(s)?, *knots.get(s + 1)?);
+        if lo >= hi {
+            s += 1;
+            continue;
+        }
+        let (x, y) = (if s == first { a } else { a.max(lo) }, if s == last { b } else { b.min(hi) });
+        if x >= y {
+            s += 1;
+            continue;
+        }
+        if x == lo && y == hi {
+            let e = if *knots.get(last + 1)? == b { last } else { last.saturating_sub(1).max(s) };
+            let end = *knots.get(e + 1)?;
+            let s1 = s + knots.get(s..=e + 1)?.partition_point(|&k| k < end).max(1) - 1;
+            run = Some(match run {
+                None => (s, s1),
+                Some((s0, _)) => (s0, s1),
+            });
+            s = e + 1;
+            continue;
+        }
+        if let Some((s0, s1)) = run {
+            run = None;
+            all = Some(joined(all, spans(curve, s0, s1)?));
+        }
+        all = Some(joined(all, piece(curve, s, x, y)?));
+        s += 1;
+    }
+    if let Some((s0, s1)) = run {
+        all = Some(joined(all, spans(curve, s0, s1)?));
+    }
+    let h = all?;
+    if h.point.x.is_finite() && h.point.y.is_finite() && h.d.x.is_finite() && h.d.y.is_finite() { Some(h) } else { None }
+}
