@@ -120,7 +120,7 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
   period 2, gives no [2.5, 3]). Only tests call it.
 - `Extent1d::contains_periodic_value`: it can hold a value that is outside, because it counts the rounded length of `[min, min + period]` (`period_not_length`). For [1023.1, 1023.6],
-  the period 1, the tolerance 1e-9 and the value -998976.3999999432, the result is `contained: true`, but the value is 5.7e-8 outside. Also, 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-boolean` and `scx-local` call it with angles, where this cannot
+  the period 1, the tolerance 1e-9 and the value -998976.3999999432, the result is `contained: true`, but the value is 5.7e-8 outside. Also, 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-blend` and `scx-surface` call it too. `scx-boolean` and `scx-local` call it with angles, where this cannot
   occur. For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
   wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. No clause says what `contained: false` means, and the contract
   of `are_disjoint_periodic` is only the formula of the code.
@@ -238,13 +238,13 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - "Keeps the bits of plain doubles too where every number on the way is 0 or normal in them" is true if the exact result of each operation is 0 or normal (`same_rows`). It is
     false if only the rounded numbers are: the axes (1e-100, 0, 0), (1e-170, 1, 0), (0, 1e-170, 1).
 - `square_vectors`: an infinite entry can give `true`, for example (inf, 0, 0) and (1, 1, 1). The laws are for finite vectors.
-- `Frame::transformed` (measured with the real Rust code):
-  - "`None` when the image is not finite or `a` flattens the frame" is false: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives `None` for k = 2^511, 2^600,
-    2^-400 and 2^-540.
-  - "A scale by any positive number keeps the axes to the bit" is false: a scale 2^e of the frame with z (1,2,3) and the hint (1,0,0.5) gives `None` for e = -1023 to
-    -359 and 516 to 1020. `scx-surface` (`edit.rs`) then says `MapFlattens`.
-  - The shear X to (k,0,0), Y to (0,k,0), Z to (k,0,k) on `WORLD` gives `None` for k = 9e-7 and a frame for k = 1e-6, and `is_regular(0.1)` is `Yes` for both.
-    `Frame::new` refuses a normal shorter than 1e-12, and the normal has the size k^2. A product of 38 turns with the scale 2^-20 also gives `None`.
+- `Frame::transformed`, "`None` when the image is not finite", is false for the images of the axes (SCX `110c9fc9a5`, `specs/ImageCases.antt`):
+  - The map with the columns (1.7e308, 0.5, 0), (1.7e308, -0.5, 0), (0, 0, 1) gives a frame for a frame turned by 45 degrees, and the image of z is infinite.
+  - `f64::MAX` times the identity gives the same frame for x = (1, 0, -1e-17) and z = (1e-17, 0, 1.0000000000000002).
+  - True is: an infinite image of the origin gives `None` (`infinite_origin_none`).
+  The older examples are repaired by #1026. I measured them again with the landed code: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives a frame for each k = 2^e
+  from e = -1074 to 1021, a scale 2^e of the frame with z (1,2,3) and the hint (1,0,0.5) keeps the axes to the bit from e = -1074 to 1023, and the shear X to (k,0,0),
+  Y to (0,k,0), Z to (k,0,k) gives a frame for each k = 2^e from e = -1074 to 1023.
 - `Frame::half_turn_about_x`, "the negated y to the bit": `WORLD` gives (+0,-1,+0), and the negated y is (-0,-1,-0). `Frame::turned`, "z kept": only up to rounding.
 
 ### `triangle_point_distance_2d` (`line.rs`)
@@ -323,7 +323,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   `A = U diag(w) V^T` with orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence.
 - `ordered_solve`: `specs/Halves.antt` says which entries each storage reads: `Band` reads the upper half, `Dense` reads the lower half, and `BlockNormal` reads a set that depends
   on the owners. `BlockNormal` does not read an entry with a shared row and an inner column. `OneOfTwo` proves that no storage loses an entry of a caller who adds both halves.
-- `ordered_solve`: `Band` and `Dense` refuse the same entries (`Marks.antt`). `BlockNormal` also refuses a 0 outside the matrix; https://github.com/tangency-labs/scx/pull/1070 repairs this. Open: that they have a solution for the same matrices, as the doc comment of `Dense`
+- `ordered_solve`: `Band` and `Dense` refuse the same entries (`Marks.antt`). An entry of 0 outside
+  the matrix does not set the mark of `BlockNormal` (SCX #1070). `MarkLaw` includes this storage: the mark is true exactly when a call had a value other than 0 (a NaN counts)
+  outside the matrix, and then each result is `InvalidShape`. If the mark is false and the right side has the correct length, the solve does not give `InvalidShape`. Open: that they have a solution for the same matrices, as the doc comment of `Dense`
   says; 2,000,000 random cases show no difference. `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
@@ -355,8 +357,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   each finite ratio from 0 on. The scale is an exact power of two (`specs/ScaleExact.antt`). An entry that the scale flushes to 0 has room in the term of 256 units.
 - `Frame::turned` always gives a frame for a finite angle, a finite origin, and axes `x` and `z` within 2^-7 of unit and of square (`turn_exists`). Open: a bound
   between the old and the new z axis.
-- `Frame::transformed` gives a frame for each map that fulfils `IsFull a k` (`image_exists`); for a similarity, this is a scale from about 2^-18 to 2^240. Open: the
-  largest range. The code gives a frame for more maps.
+- `Frame::transformed` gives a frame with the right sense for each map that fulfils `IsFull a k` (`image_exists`): the largest entry is at least 2^-900, the images are
+  finite, and the exact determinant is at least 2^-12 of the cube of the largest entry. For a similarity, this is each scale from 2^-900 whose images are finite. Open: smaller
+  entries, and flatter maps (`transformed_there` gives a frame for some of them, but not the sense).
 - `Affine::about`, branch with the factor 0.125: finite and within 3/2^50 * M + 2^-960 of the exact translation, if this is at most 2^1023 and the entries are at
   most 1 + 2^-40 (`about_lands`). Open: larger entries.
 - `plane_frames`: `rectangle_corner` has no law on exact numbers. The contracts of `orthonormal_frame` and `centroid_and_mean_radius` do not name all parts of the error.
