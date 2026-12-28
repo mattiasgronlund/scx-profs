@@ -216,13 +216,15 @@ pub struct Accumulator<O> {
     options: SolveOptions,
     best_sq: Real,
     solutions: Vec<Solution<O>>,
+    settled: Option<Join>,
+    loose: Vec<usize>,
 }
 
 impl<O: SolutionObject> Accumulator<O> {
     #[must_use]
     #[total]
     pub fn new(options: SolveOptions) -> Self
-        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = [] } }
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = []; settled = None; loose = [] } }
     {
         Self::with_solutions(options, Vec::new())
     }
@@ -230,7 +232,7 @@ impl<O: SolutionObject> Accumulator<O> {
     #[must_use]
     #[total]
     pub fn with_solutions(options: SolveOptions, solutions: Vec<Solution<O>>) -> Self
-        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = solutions } }
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = solutions; settled = None; loose = [] } }
     {
         let none = if options.operation.maximizes() {
             ZERO
@@ -242,6 +244,8 @@ impl<O: SolutionObject> Accumulator<O> {
             options,
             best_sq,
             solutions,
+            settled: None,
+            loose: Vec::new(),
         }
     }
 
@@ -279,14 +283,26 @@ impl<O: SolutionObject> Accumulator<O> {
 
     #[total]
     pub fn push(&mut self, solution: Solution<O>)
-        ensures { self.new ≡ record self.old { solutions = self.old.solutions ++ solution ∷ [] } }
+        ensures { self.new ≡ record self.old { solutions = self.old.solutions ++ solution ∷ []; loose = self.old.loose ++ length self.old.solutions ∷ [] } }
+        ensures known { specs.Known O-PartialEq.eq self.old → specs.Known O-PartialEq.eq self.new }
     {
+        self.loose.push(self.solutions.len());
         self.solutions.push(solution);
     }
 
     #[total]
     pub fn add_sorted(&mut self, solution: &Solution<O>, key: SortKey, join: Join)
-        ensures { self.new ≡ specs.added_sorted O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals O-SolutionObject.zone key join solution.now self.old }
+        ensures {
+            specs.Known O-PartialEq.eq self.old
+            → specs.Alike self.new (specs.added_sorted O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals O-SolutionObject.zone key join solution.now self.old)
+        }
+        ensures known { specs.Known O-PartialEq.eq self.old → specs.Known O-PartialEq.eq self.new }
+        ensures apart {
+            specs.Known O-PartialEq.eq self.old
+            → specs.is_intersect self.old.options.operation ≡ false
+            → specs.is_new_sorted O-PartialEq.eq O-SolutionObject.counts O-SolutionObject.intervals solution.now self.old ≡ true
+            → specs.Apart O-PartialEq.eq self.old.options.operation join self.new.solutions
+        }
     {
         let larger = self.options.operation.maximizes();
         self.add_sorted_by(solution, key, join, |a, b| identical(a, b, larger));
@@ -303,7 +319,16 @@ impl<O: SolutionObject> Accumulator<O> {
         requires { (pair : _) → F-Fn.pre same pair }
         ensures {
             (test : _) → ((a b : _) (r : _) → F-Fn.post same (a, b) r → r ≡ test a.now b.now)
-            → self.new ≡ specs.added_by O-PartialEq.eq O-SolutionObject.zone test key join solution.now self.old
+            → specs.Known O-PartialEq.eq self.old
+            → specs.Alike self.new (specs.added_by O-PartialEq.eq O-SolutionObject.zone test key join solution.now self.old)
+        }
+        ensures known { specs.Known O-PartialEq.eq self.old → specs.Known O-PartialEq.eq self.new }
+        ensures apart {
+            (test : _) → ((a b : _) (r : _) → F-Fn.post same (a, b) r → r ≡ test a.now b.now)
+            → specs.Known O-PartialEq.eq self.old
+            → specs.is_intersect self.old.options.operation ≡ false
+            → specs.is_new test solution.now self.old ≡ true
+            → specs.Apart O-PartialEq.eq self.old.options.operation join self.new.solutions
         }
     {
         let op = self.options.operation;
@@ -312,7 +337,10 @@ impl<O: SolutionObject> Accumulator<O> {
             return;
         }
         // duplicates (values within SM_EFF_ZERO_SQRT and parameters within a scaled zero)
-        for held in &mut self.solutions {
+        for i in 0..self.solutions.len() {
+            let Some(held) = self.solutions.get_mut(i) else {
+                break;
+            };
             if let Pairing::Identical(prefer) = same(solution, held) {
                 let mut kept = match prefer {
                     Prefer::First => *solution,
@@ -321,6 +349,7 @@ impl<O: SolutionObject> Accumulator<O> {
                 kept.contact = held.contact.merged(solution.contact);
                 kept.shared_contact = None;
                 *held = kept;
+                self.loose.push(i);
                 return;
             }
         }
@@ -331,6 +360,7 @@ impl<O: SolutionObject> Accumulator<O> {
                 ensures { result ≡ specs.goes_before (specs.maximizes op.now) key.now solution.now held.now }
             { goes_before(op.maximizes(), key, solution, held) })
             .unwrap_or(self.solutions.len());
+        self.loose = after_insert(&self.loose, at, self.solutions.len());
         self.solutions.insert(at, *solution);
         self.join_ranges(join);
         if self.options.keep == Keep::Best {
@@ -374,29 +404,65 @@ impl<O: SolutionObject> Accumulator<O> {
 
     #[total]
     fn join_ranges(&mut self, join: Join)
-        ensures { self.new ≡ record self.old { solutions = specs.all_joined O-PartialEq.eq self.old.options.operation join self.old.solutions } }
+        ensures kept { (self.new.options ≡ self.old.options) × (self.new.best_sq ≡ self.old.best_sq) × (self.new.settled ≡ Some join) }
+        ensures {
+            specs.Known O-PartialEq.eq self.old
+            → (self.new.solutions ≡ specs.all_joined O-PartialEq.eq self.old.options.operation join self.old.solutions)
+              × specs.Settled O-PartialEq.eq self.old.options.operation join self.new.loose self.new.solutions
+        }
+        ensures none_loose { specs.is_intersect self.old.options.operation ≡ false → self.new.loose ≡ [] }
+    {
+        if self.settled != Some(join) {
+            self.settled = Some(join);
+            self.loose = (0..self.solutions.len()).collect();
+        }
+        while self.join_first(join) {}
+    }
+
+    #[total]
+    fn join_first(&mut self, join: Join) -> bool
+        ensures kept { (self.new.options ≡ self.old.options) × (self.new.best_sq ≡ self.old.best_sq) × (self.new.settled ≡ self.old.settled) }
+        ensures fewer { result ≡ true → length self.old.solutions ≡ 1 + length self.new.solutions }
+        ensures {
+            specs.Settled O-PartialEq.eq self.old.options.operation join self.old.loose self.old.solutions
+            → ((result, self.new.solutions) ≡ specs.try_rows O-PartialEq.eq self.old.options.operation join (length self.old.solutions) 0 self.old.solutions)
+              × specs.Settled O-PartialEq.eq self.old.options.operation join self.new.loose self.new.solutions
+        }
+        ensures none_loose { specs.is_intersect self.old.options.operation ≡ false → result ≡ false → self.new.loose ≡ [] }
     {
         let op = self.options.operation;
-        let mut done = false;
-        while !done && self.solutions.len() < 100 && !self.solutions.is_empty() {
-            done = true;
-            'outer: for k in 0..self.solutions.len() {
-                for j in k + 1..self.solutions.len() {
-                    let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
-                        break;
-                    };
-                    let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
-                        break;
-                    };
-                    if let Some(combined) = combine(op, min, max, join) {
-                        *min = combined;
-                        self.solutions.remove(j);
-                        done = false;
-                        break 'outer;
-                    }
+        let n = self.solutions.len();
+        let mut split = Vec::new();
+        for k in 0..n {
+            let mut all = self.loose.contains(&k);
+            let mut j = next_loose(&self.loose, all, k + 1, n);
+            while j < n {
+                let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
+                    break;
+                };
+                let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
+                    break;
+                };
+                let kind = max.kind();
+                if let Some(combined) = combine(op, min, max, join) {
+                    *min = combined;
+                    self.solutions.remove(j);
+                    self.loose = after_remove(&self.loose, j);
+                    self.loose.push(k);
+                    return true;
                 }
+                if max.kind() != kind {
+                    all = true;
+                    self.loose.push(k);
+                    self.loose.push(j);
+                    split.push(k);
+                    split.push(j);
+                }
+                j = next_loose(&self.loose, all, j + 1, n);
             }
         }
+        self.loose = split;
+        false
     }
 
     #[total]
@@ -422,6 +488,52 @@ impl<O: SolutionObject> Accumulator<O> {
             self.solutions.pop();
         }
     }
+}
+
+#[total]
+fn next_loose(loose: &[usize], all: bool, from: usize, end: usize) -> usize
+    ensures { specs.NextLoose loose.now all from end result }
+{
+    if all {
+        return from;
+    }
+    let mut next = end;
+    for &i in loose {
+        if from <= i && i < next {
+            next = i;
+        }
+    }
+    next
+}
+
+#[total]
+fn after_insert(loose: &[usize], at: usize, len: usize) -> Vec<usize>
+    ensures { result ≡ at ∷ specs.raised at len loose.now }
+{
+    let mut raised = vec![at];
+    for &i in loose {
+        if i < at {
+            raised.push(i);
+        } else if i < len {
+            raised.push(i + 1);
+        }
+    }
+    raised
+}
+
+#[total]
+fn after_remove(loose: &[usize], at: usize) -> Vec<usize>
+    ensures { result ≡ specs.lowered at loose.now }
+{
+    let mut lowered = Vec::new();
+    for &i in loose {
+        if i < at {
+            lowered.push(i);
+        } else if at < i {
+            lowered.push(i - 1);
+        }
+    }
+    lowered
 }
 
 #[total]
@@ -791,7 +903,9 @@ pub fn record_nodes<T, O: SolutionObject, const N: usize>(
 ) -> Next
     requires { N ≤ specs.MAX_OBJECTS }
     ensures { result ≡ types.Next.Done }
-    ensures adds { found.new ≡ record found.old { solutions = found.old.solutions ++ specs.of_nodes branch.now.ids ∷ [] } }
+    ensures adds {
+        found.new ≡ record found.old { solutions = found.old.solutions ++ specs.of_nodes branch.now.ids ∷ []; loose = found.old.loose ++ length found.old.solutions ∷ [] }
+    }
 {
     found.push(Solution::nodes(*branch.ids()));
     Next::Done
