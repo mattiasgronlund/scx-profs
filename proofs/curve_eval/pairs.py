@@ -115,16 +115,15 @@ CRATE = Crate(
             "lib",
             "control",
             (
-                Diff("|k: usize| -> Option<Homog<D>> {", "fn control(curve: &NurbsCurve, k: usize, o: Point2) -> Option<Homog> {", HEAD + ". Each call of the lane gives the origin `o`"),
-                Diff("match curve.weights() { Some(w) => *w.get(k)? * norm, None => 1.0, }", "1.0", WEIGHTS),
+                Diff("|k: usize| -> Option<Homog<D>> {", "fn control(curve: &NurbsCurve, k: usize, norm: f64, o: Point2) -> Option<Homog> {", HEAD + ". Each call of the lane gives the origin `o`"),
                 Diff(
                     """let p = match (about, curve.weighted_points()) { (Some(o), Some(wp)) => less(wp.get(k)?, (w, norm), &o), (Some(o), None) => {
                     let mut x = curve.points().get(k)?.map(Ivl::from); for (x, o) in x.iter_mut().zip(o) { *x = (*x - Ivl::from(o)) * Ivl::from(w); } x }
                     (None, Some(wp)) => wp.get(k)?.map(|x| Ivl::from(x * norm)), (None, None) => curve.points().get(k)?.map(Ivl::from), };""",
-                    "let x = *curve.points().get(k)?;",
-                    WEIGHTS + ". " + XY,
+                    """let p = match curve.weighted_points() { Some(wp) => { let [x, y] = less_of(*wp.get(k)?, w, norm, o); Box2 { x, y } } None => { let x = *curve.points().get(k)?;
+                    Box2 { x: (Ivl::from(x.x) - Ivl::from(o.x)) * Ivl::from(w), y: (Ivl::from(x.y) - Ivl::from(o.y)) * Ivl::from(w) } } };""",
+                    "each call of the lane gives the origin `o`: the two cases without it are not here. " + XY,
                 ),
-                Diff("p,", "p: Box2 { x: (Ivl::from(x.x) - Ivl::from(o.x)) * Ivl::from(w), y: (Ivl::from(x.y) - Ivl::from(o.y)) * Ivl::from(w) },", XY),
             ),
             ("|k: usize| -> Option<Homog<D>> {", "Some(Homog { p, w: Ivl::from(w) }) }"),
         ),
@@ -136,11 +135,11 @@ CRATE = Crate(
             (
                 Diff(
                     "let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1]; let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };",
-                    """fn controls_of(curve: &NurbsCurve, first: usize, o: Point2) -> Option<[Homog; 32]> { let p = curve.knot_vector().degree(); let none = Ivl::from(0.0);
+                    """fn controls_of(curve: &NurbsCurve, first: usize, norm: f64, o: Point2) -> Option<[Homog; 32]> { let p = curve.knot_vector().degree(); let none = Ivl::from(0.0);
                     let mut d = [Homog { p: Box2 { x: none, y: none }, w: none }; 32];""",
                     HEAD + ". `blossoms` has the second line",
                 ),
-                Diff("*d.get_mut(i)? = control(first + i)?; }", "let h = control(curve, first + i, o)?; *d.get_mut(i)? = h; } Some(d) }", END),
+                Diff("*d.get_mut(i)? = control(first + i)?; }", "let h = control(curve, first + i, norm, o)?; *d.get_mut(i)? = h; } Some(d) }", END),
             ),
             ("let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];", "control(first + i)?; }"),
         ),
@@ -173,8 +172,8 @@ CRATE = Crate(
                 Diff("Homog<D>", "Homog", DIMENSION),
                 Diff("curve.degree()", "curve.knot_vector().degree()", "the same: `NurbsCurve::degree`"),
                 Diff("curve.knots()", "curve.knot_vector().knots()", "the same: `NurbsCurve::knots`"),
-                Diff("let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];", "", "the block `controls_of`"),
-                Diff("for i in 0..=p { *d.get_mut(i)? = control(first + i)?; }", "let mut d = controls_of(curve, first, o)?;", "the block `controls_of`"),
+                Diff("let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];", "let norm = exact_norm(curve, first, first + p)?;", "the block `controls_of`. The Rust function `blossoms` has the line for `norm`, as `exact_norm(curve, first..=first + p)?`"),
+                Diff("for i in 0..=p { *d.get_mut(i)? = control(first + i)?; }", "let mut d = controls_of(curve, first, norm, o)?;", "the block `controls_of`"),
                 Diff(Cut("let weights = |lo: f64", "(hi - u) / span) } };", "d355a7676ab5462b"), "", BLOCK),
                 Diff("let [d0, d1, ..] = d;", "let (d0, d1) = (*d.get(0)?, *d.get(1)?);", "the first two entries of an array of 32"),
                 Diff("Vec::with_capacity(count)", "Vec::new()", "the capacity does not change a value"),

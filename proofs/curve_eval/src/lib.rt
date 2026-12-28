@@ -344,34 +344,47 @@ fn level(curve: &NurbsCurve, s: usize, lead: usize, d: &mut [Homog; 32], r: usiz
     Some(())
 }
 
-/// The closure `control` of `blossoms` for a curve without weights, about `o`.
+/// The closure `control` of `blossoms`, about `o`.
 #[total]
-fn control(curve: &NurbsCurve, k: usize, o: Point2) -> Option<Homog>
+fn control(curve: &NurbsCurve, k: usize, norm: Real, o: Point2) -> Option<Homog>
     requires { specs.CurveWell curve.now }
     requires { specs.FinitePoint o }
-    ensures { elim result [ Some h ↦ specs.IsControl curve.now o k h | None ↦ ⊤ ] }
+    requires { specs.WeightsWell curve.now }
+    requires { specs.ScalesAll curve.now k k norm }
+    ensures { elim result [ Some h ↦ specs.IsControl (specs.frame curve.now norm o) k h | None ↦ ⊤ ] }
 {
-    let w = ONE;
-    let x = *curve.points().get(k)?;
-    Some(Homog {
-        p: Box2 { x: (Ivl::from(x.x) - Ivl::from(o.x)) * Ivl::from(w), y: (Ivl::from(x.y) - Ivl::from(o.y)) * Ivl::from(w) },
-        w: Ivl::from(w),
-    })
+    let w = match curve.weights() {
+        Some(w) => *w.get(k)? * norm,
+        None => ONE,
+    };
+    let p = match curve.weighted_points() {
+        Some(wp) => {
+            let [x, y] = less_of(*wp.get(k)?, w, norm, o);
+            Box2 { x, y }
+        }
+        None => {
+            let x = *curve.points().get(k)?;
+            Box2 { x: (Ivl::from(x.x) - Ivl::from(o.x)) * Ivl::from(w), y: (Ivl::from(x.y) - Ivl::from(o.y)) * Ivl::from(w) }
+        }
+    };
+    Some(Homog { p, w: Ivl::from(w) })
 }
 
 /// The first loop of `blossoms_of`: the control points of the span.
 #[total]
-fn controls_of(curve: &NurbsCurve, first: usize, o: Point2) -> Option<[Homog; 32]>
+fn controls_of(curve: &NurbsCurve, first: usize, norm: Real, o: Point2) -> Option<[Homog; 32]>
     requires { specs.CurveWell curve.now }
     requires { first + curve.now.knots.degree < 2 ^ 64 }
     requires { specs.FinitePoint o }
-    ensures { elim result [ Some d ↦ (length d ≡ 32) × specs.HasControls curve.now o first (curve.now.knots.degree + 1) d | None ↦ ⊤ ] }
+    requires { specs.WeightsWell curve.now }
+    requires { specs.ScalesAll curve.now first (first + curve.now.knots.degree) norm }
+    ensures { elim result [ Some d ↦ (length d ≡ 32) × specs.HasControls (specs.frame curve.now norm o) first (curve.now.knots.degree + 1) d | None ↦ ⊤ ] }
 {
     let p = curve.knot_vector().degree();
     let none = Ivl::from(ZERO);
     let mut d = [Homog { p: Box2 { x: none, y: none }, w: none }; 32];
     for i in 0..=p {
-        let h = control(curve, first + i, o)?;
+        let h = control(curve, first + i, norm, o)?;
         *d.get_mut(i)? = h;
     }
     Some(d)
@@ -404,7 +417,8 @@ where l >= 1, logic l,
     requires { specs.NotEmpty curve.now s }
     requires { specs.FinitePoint o }
     requires { IsFinite a × IsFinite b }
-    ensures { elim result [ Some q ↦ specs.Bezier curve.now s o a b derivative 0 q × (length q ≡ specs.points_of derivative curve.now.knots.degree) | None ↦ ⊤ ] }
+    requires { specs.WeightsWell curve.now }
+    ensures { elim result [ Some q ↦ (n : _) × specs.IsPower n × specs.Bezier curve.now s (specs.frame curve.now n o) a b derivative 0 q × (length q ≡ specs.points_of derivative curve.now.knots.degree) | None ↦ ⊤ ] }
 {
     let p = curve.knot_vector().degree();
     if p > MAX_DEGREE {
@@ -412,8 +426,9 @@ where l >= 1, logic l,
     }
     let knots = curve.knot_vector().knots();
     let first = s.checked_sub(p)?;
+    let norm = exact_norm(curve, first, first + p)?;
     let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
-    let mut d = controls_of(curve, first, o)?;
+    let mut d = controls_of(curve, first, norm, o)?;
     let left = *knots.get(s)?;
     let right = *knots.get(s + 1)?;
     let at_a = weights(left, right, a, p <= lead);
@@ -509,6 +524,7 @@ where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { specs.NotEmpty curve.now s }
     requires { IsFinite a × IsFinite b × specs.Less a b }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullOver curve.now s a b h }
 {
     let p = curve.knot_vector().degree();
@@ -596,6 +612,7 @@ fn each<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
 {
     let knots = curve.knot_vector().knots();
@@ -618,6 +635,7 @@ fn spans<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { s0 ≤ s1 × curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
 {
     let p = curve.degree();
@@ -649,6 +667,7 @@ fn hull_with<level l>(curve: &NurbsCurve, a: Real, b: Real) -> Option<Hull>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { specs.InDomain curve.now a b }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullWith curve.now a b h }
 {
     if !(a.is_finite() && b.is_finite() && a < b) {
@@ -793,6 +812,7 @@ fn exact(x: Real, norm: Real) -> bool
 #[total]
 fn exact_norm(curve: &NurbsCurve, start: usize, last: usize) -> Option<Real>
     ensures { elim result [ Some n ↦ specs.ScalesAll curve.now start last n | None ↦ ⊤ ] }
+    ensures power { (n : _) → result ≡ Some n → specs.IsPower n }
 {
     let (Some(weights), Some(weighted)) = (curve.weights(), curve.weighted_points()) else {
         return Some(ONE);
