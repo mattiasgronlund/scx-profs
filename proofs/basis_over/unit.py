@@ -40,7 +40,8 @@ UNIT = Unit(
     not_proved=(
         "the entries of `KnotVector::values_over` past the degree are 0: `Take<IterMut>` gives no fact about the entries that a drop leaves",
         "how wide a result is: the contracts of `values_over` and `tensor` say which numbers a result holds, so they also permit the whole line",
-        "`KnotVector::values_over` for a `span` of `usize::MAX - p` or more: `basis_at` has the premise that `span + p` is less than 2^64",
+        "`KnotVector::values_over` for the `span` `usize::MAX`: `window` computes `span + 1`, so `basis_at` has the premise that it is less than 2^64",
+        "that a result has no NaN end: `join` drops the numbers of a second interval with a NaN end, and `join_holds` has that premise",
         "a span with no length: the promise of `basis_at` is only for `U[span] < U[span + 1]`",
     ),
 )
