@@ -3,14 +3,14 @@ from Prim.Native.Nat use ◌^◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
 from Rattle.ranges.specs.Carried use nan_right
 from Rattle.ranges.specs.Contracts use Valid
-from Rattle.ranges.specs.Formulas use again, corrected, count, eff_zero, is_outside, moved, near_end, snapped, stepped, turned, wrapped
+from Rattle.ranges.specs.Formulas use corrected, count, eff_zero, is_outside, lies_in, moved, near_end, residue, settled, snapped, stepped, turned, wrapped
 from Rattle.ranges.specs.Landed use one_of, reached
 from Rattle.ranges.specs.Turns use not_outside, total
 from Rattle.ranges.types use Extent1d
 from RattleFloats.Ieee use Float, eq, fin, finite, inf, is_nan, le, lt, nan
 from RattleFloats.Value use IsFinite, val
 from reals.Rational.Rat use abs, computes, nat, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use refl, subst⁻¹, ◌≡◌
 
@@ -19,7 +19,11 @@ from std.Path use refl, subst⁻¹, ◌≡◌
 -- Only the snap to an end occurs. Without a snap the value comes back, as the documentation says.
 pub wrapped_stays : (a b v : Float) → le (b -ᶠ a) eff_zero ≡ false → eq (snapped a b v +ᶠ (b -ᶠ a)) (snapped a b v) ≡ true
     → wrapped a b v ≡ snapped a b v
-wrapped_stays a b v long still = rw (long, still) refl
+wrapped_stays a b v long still = rw (long, still) (same (lies_in a b (snapped a b v)))
+  where
+    same : (c : Bool) {x y : Float} → cond (c || true) x y ≡ x
+    same true = refl
+    same false = refl
 
 -- For the interval [0, 1] that occurs at 2^53.
 pub stays_example : wrapped (lit 0x0000000000000000) (lit 0x3FF0000000000000) (lit 0x4340000000000000) ≡ lit 0x4340000000000000
@@ -38,30 +42,37 @@ high_end = lit 0x3FE40F67D78FF7B7
 abbrev many : Float
 many = lit 0x43340F68403DA9CD
 
--- One pass gives 0.7462388591379912, which is outside of the interval by more than 0.119. Thus the second pass is necessary.
+-- One pass gives 0.7462388591379912, which is outside of the interval by more than 0.119. `residue` gives 0.3476656177684667.
 one_pass_is_not_enough :
     (eq (many +ᶠ (high_end -ᶠ low_end)) many ≡ false) × (stepped low_end high_end (high_end -ᶠ low_end) many ≡ lit 0x3FE7E13050E01092)
-    × (val high_end + 119 // 1000 ≤ val (lit 0x3FE7E13050E01092)) × (le low_end (wrapped low_end high_end many) ≡ true)
-    × (le (wrapped low_end high_end many) high_end ≡ true)
+    × (val high_end + 119 // 1000 ≤ val (lit 0x3FE7E13050E01092))
+    × (residue low_end high_end (high_end -ᶠ low_end) many ≡ lit 0x3FD640274A9096C0) × (wrapped low_end high_end many ≡ lit 0x3FD640274A9096C0)
 unfolding val
 one_pass_is_not_enough = (refl, refl, unfold computes in tt, refl, refl)
 
 -- ---- One pass, where it is enough
 
--- The answer with only the first pass
+-- The answer without `residue`
 abbrev pub once : (a b v : Float) → Float
 once a b v =
     let p = b -ᶠ a in
     let w = snapped a b v in
-    cond (le p eff_zero) v (cond (eq (w +ᶠ p) w) w (snapped a b (stepped a b p w)))
+    cond (le p eff_zero) v (cond (lies_in a b w || eq (w +ᶠ p) w) w (snapped a b (stepped a b p w)))
 
--- The second pass has no effect if the first one gives a value that is not finite, or is in the interval up to 1e-12, as the
+-- `residue` has no effect if the first pass gives a value that is not finite, or is in the interval up to 1e-12, as the
 -- code tests it. There is no condition on the numbers.
 pub once_enough : (a b v : Float)
     → let m = stepped a b (b -ᶠ a) (snapped a b v) in
       (finite m ≡ false) ⊎ ((lt m (a -ᶠ eff_zero) ≡ false) × (lt (b +ᶠ eff_zero) m ≡ false))
     → wrapped a b v ≡ once a b v
-once_enough a b v (inl lost) = rw lost refl
+once_enough a b v (inl lost) = rw (lost, none (lt m (a -ᶠ eff_zero) || lt (b +ᶠ eff_zero) m)) refl
+  where
+    m : Float
+    m = stepped a b (b -ᶠ a) (snapped a b v)
+
+    none : (c : Bool) → (c && false) ≡ false
+    none true = refl
+    none false = refl
 once_enough a b v (inr (low, high)) = rw (not_outside a b (stepped a b (b -ᶠ a) (snapped a b v)) low high) refl
 
 -- The interval is [0, 1e300] and the value is the lowest double: the length of the periods overflows, and the answer is infinity.
@@ -87,10 +98,10 @@ count_lost (inf false) enough = refl
 count_lost (inf true) enough = refl
 count_lost (nan _ _ _) enough = refl
 
-after_nan : (a b p m : Float) → is_nan m ≡ true → is_nan (snapped a b (again a b p (corrected a b p m))) ≡ true
-after_nan a b p (nan _ _ _) _ = grind_qf
-after_nan a b p (inf _) never = absurd (grind only never)
-after_nan a b p (fin _ _ _) never = absurd (grind only never)
+after_nan : (a b p t w m : Float) → is_nan m ≡ true → is_nan (snapped a b (settled a b t w (corrected a b p m))) ≡ true
+after_nan a b p t w (nan _ _ _) _ = grind_qf
+after_nan a b p t w (inf _) never = absurd (grind only never)
+after_nan a b p t w (fin _ _ _) never = absurd (grind only never)
 
 not_still : (w : Float) → IsFinite w → eq (w +ᶠ inf false) w ≡ false
 not_still (fin _ _ _) _ = refl
@@ -102,7 +113,7 @@ not_still (nan _ _ _) never = absurd never
 pub overflow_nan : (a b v : Float) → IsFinite a → IsFinite b → IsFinite v → b -ᶠ a ≡ inf false
     → (lt (snapped a b v) a ≡ true) ⊎ ((lt (snapped a b v) a ≡ false) × (lt b (snapped a b v) ≡ true)) → is_nan (wrapped a b v) ≡ true
 overflow_nan a b v A B V long outside =
-    subst⁻¹ (λ p. is_nan (cond (le p eff_zero) v (turned a b p w)) ≡ true) long (rw (not_still w W) (after_nan a b (inf false) _ (lost outside)))
+    subst⁻¹ (λ p. is_nan (cond (le p eff_zero) v (turned a b p p w)) ≡ true) long (rw (out outside, not_still w W) (after_nan a b (inf false) (inf false) w _ (lost outside)))
   where
     w : Float
     w = snapped a b v
@@ -113,6 +124,10 @@ overflow_nan a b v A B V long outside =
       | inr (inl is) ↦ subst⁻¹ IsFinite is B
       | inr (inr is) ↦ subst⁻¹ IsFinite is V
     ]
+
+    out : (lt w a ≡ true) ⊎ ((lt w a ≡ false) × (lt b w ≡ true)) → lies_in a b w ≡ false
+    out (inl low) = grind_qf only low
+    out (inr (_, high)) = grind_qf only high
 
     lost : (lt w a ≡ true) ⊎ ((lt w a ≡ false) × (lt b w ≡ true)) → is_nan (moved a b (inf false) w) ≡ true
     lost (inl low) = rw low (nan_right w _ (count_lost (a -ᶠ w) (λ k. le (a -ᶠ eff_zero) (w +ᶠ k *ᶠ inf false))))

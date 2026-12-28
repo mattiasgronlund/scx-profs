@@ -63,7 +63,7 @@ impl FloatTests for Real {
         self.abs() < INFINITY
     }
 
-    /// The Rust function panics when `min <= max` is false. The only call here has two constants.
+    /// The Rust function panics when `min <= max` is false. The callers show that it is true.
     #[inline]
     #[total]
     fn clamp(self, min: Self, max: Self) -> Self {
@@ -657,7 +657,7 @@ impl Extent1d {
     pub fn periodic_wrap(&self, v: Real) -> Real
         ensures { result ≡ specs.wrapped self.now.min self.now.max v }
     {
-        wrap(self.min, self.max, v)
+        wrap(self.min, self.max, self.length(), v)
     }
 
     #[total]
@@ -695,8 +695,8 @@ impl Extent1d {
         let (lo, hi) = ordered(self.min, self.min + period);
         let this_min = self.min;
         let this_max = self.max;
-        let mut other_min = wrap(lo, hi, other.min);
-        let mut other_max = wrap(lo, hi, other.max);
+        let mut other_min = wrap(lo, hi, period.abs(), other.min);
+        let mut other_max = wrap(lo, hi, period.abs(), other.max);
         // a piece of the answer: `None` where a non-finite `period` left an end non-finite
         let piece = |a: Real, b: Real| -> Result<Self>
             ensures { specs.IsPiece a b result }
@@ -799,7 +799,7 @@ impl Extent1d {
         let (lo, hi) = ordered(self.min, self.min + period);
         let mut map = v;
         if !(v >= lo - zero && v <= hi + zero) {
-            map = wrap(lo, hi, v);
+            map = wrap(lo, hi, period.abs(), v);
         }
 
         contained = map > self.min - zero && map < self.max + zero;
@@ -864,8 +864,8 @@ impl Extent1d {
 }
 
 #[total]
-fn wrap(min: Real, max: Real, v: Real) -> Real
-    ensures { result ≡ specs.wrapped min max v }
+fn wrap(min: Real, max: Real, turn: Real, v: Real) -> Real
+    ensures { result ≡ specs.wrapped_by min max turn v }
 {
     let period = max - min;
     if period <= EFF_ZERO {
@@ -878,12 +878,13 @@ fn wrap(min: Real, max: Real, v: Real) -> Real
     if (v - max).abs() < EFF_ZERO {
         v = max;
     }
-    if v + period == v {
+    if (min <= v && v <= max) || v + period == v {
         return v;
     }
+    let far = v;
     v = turned_in(min, max, period, v);
-    if v.is_finite() && (v < min - EFF_ZERO || v > max + EFF_ZERO) {
-        v = turned_in(min, max, period, v);
+    if (v < min - EFF_ZERO || v > max + EFF_ZERO) && v.is_finite() {
+        v = residue(min, max, turn, far);
     }
     if (v - min).abs() < EFF_ZERO {
         v = min;
@@ -892,6 +893,36 @@ fn wrap(min: Real, max: Real, v: Real) -> Real
         v = max;
     }
     v
+}
+
+// The value of `[min, max]` that is whole periods from `v`, from the exact remainders of `v` and `min`.
+// The `clamp` of Rust panics if `min <= max` is false: `wrap` calls this only when `min <= max` is true.
+#[total]
+fn residue(min: Real, max: Real, period: Real, v: Real) -> Real
+    requires { specs.le min max ≡ true }
+    ensures { result ≡ specs.residue min max period v }
+{
+    let near = v % period;
+    let (mut past, lost) = two_sum(near, -(min % period));
+    if past >= period {
+        past -= period;
+    }
+    for _ in 0..2 {
+        if past < 0.0 {
+            past += period;
+        }
+    }
+    if past == 0.0 {
+        return if lost < 0.0 || (lost == 0.0 && v > max) {
+            max
+        } else {
+            min
+        };
+    }
+    if min <= near && near <= max {
+        return near;
+    }
+    (min + past).clamp(min, max)
 }
 
 // `v` moved by whole periods to `[min, max]`.
