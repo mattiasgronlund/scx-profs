@@ -1,0 +1,338 @@
+-- How near the result of `Affine::inverse` is to the exact inverse, for each finite map and each result that `inverse` gives.
+--
+-- `Δ` is the exact determinant, `P` is the sum of the sizes of its six products, and `M` is the sum of the sizes of the two products of
+-- one cofactor. `u` is 2^-53 and `η` is 2^-1075, half of the least double. An entry `r` of the result and the exact entry `x` have
+--
+--     |r - x| * |Δ| <= 6 u P |r| + 5 u M + 2 η P
+--
+-- There is no premise on `Δ`. A reader who wants the size of the error looks at `P / |Δ|`, which is 1 for the identity and large for a
+-- map that is nearly flat. Where `12 u P <= |Δ|`, `reader_limit` gives
+--
+--     |r - x| <= 22 u (P / |Δ|) (M / |Δ|) + 4 η P / |Δ|
+--
+-- `M / |Δ|` is at least `|x|`. This is a good limit for a map that is not nearly flat. For the worst map that `is_regular` permits, it says
+-- almost nothing about the digits of an entry: `|Δ| / P` can be 3.25 u (a map from the real code), and the entry can then have no
+-- correct digit as far as this law says. The largest error that a trial found there is 0.23 of the entry. What is proved for each
+-- result is `|Δ| > 7/5 u P` (`regular_far` in `specs/RegularMap.antt`).
+from Prim.Native.Nat use ◌^◌
+from Rattle.affine.specs.Conditioning use Linear, Triple, image
+from Rattle.affine.specs.Contracts use FiniteA, Inverted
+from Rattle.affine.specs.Decided use zero_is
+from Rattle.affine.specs.Determinant use Near, abs_most, c2, c3, step, tiny_up, unit
+from Rattle.affine.specs.Entries use near_of
+from Rattle.affine.specs.Formulas use columns, first, identity, no_vector, second, third
+from Rattle.affine.specs.ImageExists use linear_of
+from Rattle.affine.specs.Images use product_rounds, size_up, sum_rounds
+from Rattle.affine.specs.InverseError use calculated_rows, cross_size, determinant_size, exact_cross, exact_determinant, from_exact, inverse_error
+from Rattle.affine.specs.OneVerdict use good_vector
+from Rattle.affine.specs.Products use Gap, same_determinant
+from Rattle.affine.specs.RegularMap use GoodV, regular_far, yes_is_question
+from Rattle.affine.specs.Wide use calculated_inverse
+from Rattle.affine.specs.WideError use determinant_part
+from Rattle.affine.specs.WideRange use DoublesV
+from Rattle.affine.types use Affine
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg as neg_float, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌
+from Rattle.fmath_shared.specs.Steps use tiny, ◌≤±◌
+from Rattle.vectors.specs use FiniteV, zero
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float, binary64, fin, inf, nan
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, underflow_error, val
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as Laws
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-≤, neg-≤-abs, ≤-abs
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `X` is the exact inverse of the linear part of `m`: it takes the image of each vector back to the vector.
+abbrev pub IsExactInverse : Linear → Affine → Type 0
+IsExactInverse X m = (v : Triple) → image X (image (linear_of m) v) ≡ v
+
+-- One entry `r` of the result with the exact entry `x`
+abbrev pub entry_limit : (P : ℚ) (r : Float) (M : ℚ) → ℚ
+entry_limit P r M = determinant_part * P * abs (val r) + 5 // (2 ^ 53) * M + nat 2 * underflow_error binary64 * P
+
+abbrev pub EntryLimit : (m : Affine) (r : Float) (x M : ℚ) → Type 0
+EntryLimit m r x M = abs (val r - x) * abs (exact_determinant m) ≤ entry_limit (determinant_size m) r M
+
+-- The nine entries of the linear part of `w`. The rows of the inverse come from the pairs of columns of `m`.
+abbrev pub IsNearInverse : (m w : Affine) → Linear → Type 0
+IsNearInverse m w X =
+    let bc = cross_size (second m) (third m) in
+    let ca = cross_size (third m) (first m) in
+    let ab = cross_size (first m) (second m) in
+    (EntryLimit m (first w).x X.first.x bc.x × EntryLimit m (first w).y X.first.y ca.x × EntryLimit m (first w).z X.first.z ab.x)
+    × (EntryLimit m (second w).x X.second.x bc.y × EntryLimit m (second w).y X.second.y ca.y × EntryLimit m (second w).z X.second.z ab.y)
+    × (EntryLimit m (third w).x X.third.x bc.z × EntryLimit m (third w).y X.third.y ca.z × EntryLimit m (third w).z X.third.z ab.z)
+
+-- ---- The exact inverse
+vec_path : {a b : Triple} → a ≡ b → (a.x ≡ b.x) × (a.y ≡ b.y) × (a.z ≡ b.z)
+vec_path p = (ap (λ t. t.x) p, ap (λ t. t.y) p, ap (λ t. t.z) p)
+
+-- The exact entries are cofactors over the determinant.
+abbrev Cofactors : Affine → Linear → Type 0
+Cofactors m X =
+    let D = exact_determinant m in
+    let bc = exact_cross (second m) (third m) in
+    let ca = exact_cross (third m) (first m) in
+    let ab = exact_cross (first m) (second m) in
+    ((X.first.x * D ≡ bc.x) × (X.first.y * D ≡ ca.x) × (X.first.z * D ≡ ab.x))
+    × ((X.second.x * D ≡ bc.y) × (X.second.y * D ≡ ca.y) × (X.second.z * D ≡ ab.y))
+    × ((X.third.x * D ≡ bc.z) × (X.third.y * D ≡ ca.z) × (X.third.z * D ≡ ab.z))
+
+cofactors : (m : Affine) (X : Linear) → IsExactInverse X m → Cofactors m X
+cofactors m X is =
+    let bc = exact_cross (second m) (third m) in
+    let ca = exact_cross (third m) (first m) in
+    let ab = exact_cross (first m) (second m) in
+    let (a, b, c) = vec_path (is (record { x = bc.x; y = ca.x; z = ab.x })) in
+    let (d, e, f) = vec_path (is (record { x = bc.y; y = ca.y; z = ab.y })) in
+    let (g, h, i) = vec_path (is (record { x = bc.z; y = ca.z; z = ab.z })) in
+    ( (lin a (reify atom) unfold follows in tt, lin b (reify atom) unfold follows in tt, lin c (reify atom) unfold follows in tt)
+    , (lin d (reify atom) unfold follows in tt, lin e (reify atom) unfold follows in tt, lin f (reify atom) unfold follows in tt)
+    , (lin g (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt, lin i (reify atom) unfold follows in tt) )
+
+-- The exact inverse exists where the determinant is not 0. So the laws below say something for each result of `inverse`.
+abbrev pub exact_inverse : Affine → Linear
+exact_inverse m =
+    let d = inv (exact_determinant m) in
+    let bc = exact_cross (second m) (third m) in
+    let ca = exact_cross (third m) (first m) in
+    let ab = exact_cross (first m) (second m) in
+    record {
+      first = record { x = bc.x * d; y = ca.x * d; z = ab.x * d };
+      second = record { x = bc.y * d; y = ca.y * d; z = ab.y * d };
+      third = record { x = bc.z * d; y = ca.z * d; z = ab.z * d };
+    }
+
+pub is_exact : (m : Affine) → ¬ (exact_determinant m ≡ 𝟘) → IsExactInverse (exact_inverse m) m
+is_exact m some_ v =
+    let one_ : exact_determinant m * inv (exact_determinant m) ≡ 𝟙 = Laws.mul-inv _ some_ in
+    let x : (image (exact_inverse m) (image (linear_of m) v)).x ≡ v.x = lin (multiple v.x one_) (reify atom) unfold follows in tt in
+    let y : (image (exact_inverse m) (image (linear_of m) v)).y ≡ v.y = lin (multiple v.y one_) (reify atom) unfold follows in tt in
+    let z : (image (exact_inverse m) (image (linear_of m) v)).z ≡ v.z = lin (multiple v.z one_) (reify atom) unfold follows in tt in
+    λ i. record { x = x i; y = y i; z = z i }
+
+-- ---- The law for the code
+doubles_of : (x y z t : Vec3 Float) → DoublesV x → DoublesV y → DoublesV z → (w : Affine) → Inverted (columns x y z t) w → GoodV x × GoodV y × GoodV z
+doubles_of x y z t X Y Z w (regular, _, _) =
+    let is = yes_is_question (columns x y z t) zero regular in
+    (good_vector x X (grind only (is)), good_vector y Y (grind only (is)), good_vector z Z (grind only (is)))
+
+-- The determinant of a map with a result: more than 7/5 of 2^-53 of the sizes of its products
+pub inverted_far : (x y z t : Vec3 Float) → DoublesV x → DoublesV y → DoublesV z → (w : Affine) → Inverted (columns x y z t) w
+    → 7 // 5 * unit * determinant_size (columns x y z t) < abs (exact_determinant (columns x y z t))
+inverted_far x y z t X Y Z w is =
+    let (A, B, C) = doubles_of x y z t X Y Z w is in
+    let far = (regular_far x y z t A B C zero (lin zero_is (reify atom) unfold follows in tt) is.0).1 in
+    subst (λ d. 7 // 5 * unit * determinant_size (columns x y z t) < abs d) (same_determinant (columns x y z t)) far
+
+-- Each entry of each result of `inverse` is near the entry of the exact inverse.
+pub inverse_limit : (x y z t : Vec3 Float) → DoublesV x → DoublesV y → DoublesV z → (w : Affine) → Inverted (columns x y z t) w
+    → (X : Linear) → IsExactInverse X (columns x y z t) → IsNearInverse (columns x y z t) w X
+inverse_limit x y z t A B C w is X exact =
+    let m = columns x y z t in
+    let (GA, GB, GC) = doubles_of x y z t A B C w is in
+    let (_, same, F) = is in
+    let (Fx, Fy, Fz, _) : FiniteA (calculated_inverse m) = subst FiniteA same F in
+    let near = inverse_error m GA GB GC Fx.0 in
+    let (k1, k2, k3) = cofactors m X exact in
+    let D = exact_determinant m in
+    let P = determinant_size m in
+    let (bc, ca, ab) = near in
+    subst (λ w. IsNearInverse m w X) (sym same)
+      ( (from_exact D P _ _ _ _ k1.0 (bc.0 Fx.0), from_exact D P _ _ _ _ k1.1 (ca.0 Fx.1), from_exact D P _ _ _ _ k1.2 (ab.0 Fx.2))
+      , (from_exact D P _ _ _ _ k2.0 (bc.1 Fy.0), from_exact D P _ _ _ _ k2.1 (ca.1 Fy.1), from_exact D P _ _ _ _ k2.2 (ab.1 Fy.2))
+      , (from_exact D P _ _ _ _ k3.0 (bc.2 Fz.0), from_exact D P _ _ _ _ k3.1 (ca.2 Fz.1), from_exact D P _ _ _ _ k3.2 (ab.2 Fz.2)) )
+
+-- ---- The form for a reader
+cofactor_most : (p q r s : ℚ) → abs (p * q - r * s) ≤ abs (p * q) + abs (r * s)
+cofactor_most p q r s =
+    let a = p * q in
+    let b = r * s in
+    abs_most _ _ (lin (≤-abs ℚ_algebra a & neg-≤-abs ℚ_algebra b) (reify atom) unfold follows in tt)
+      (lin (neg-≤-abs ℚ_algebra a & ≤-abs ℚ_algebra b) (reify atom) unfold follows in tt)
+
+-- The limit with exact numbers only
+abbrev pub ReaderLimit : (m : Affine) (r : Float) (x M : ℚ) → Type 0
+ReaderLimit m r x M =
+    let D = abs (exact_determinant m) in
+    let P = determinant_size m in
+    abs (val r - x) * D * D ≤ 22 // (2 ^ 53) * P * M + nat 4 * underflow_error binary64 * P * D
+
+abbrev pub IsNearReader : (m w : Affine) → Linear → Type 0
+IsNearReader m w X =
+    let bc = cross_size (second m) (third m) in
+    let ca = cross_size (third m) (first m) in
+    let ab = cross_size (first m) (second m) in
+    (ReaderLimit m (first w).x X.first.x bc.x × ReaderLimit m (first w).y X.first.y ca.x × ReaderLimit m (first w).z X.first.z ab.x)
+    × (ReaderLimit m (second w).x X.second.x bc.y × ReaderLimit m (second w).y X.second.y ca.y × ReaderLimit m (second w).z X.second.z ab.y)
+    × (ReaderLimit m (third w).x X.third.x bc.z × ReaderLimit m (third w).y X.third.y ca.z × ReaderLimit m (third w).z X.third.z ab.z)
+
+step_two : (e d x M P η : ℚ) → e * d ≤ 12 // 1 * unit * P * x + 10 // 1 * unit * M + nat 4 * η * P → x * d ≤ M → 𝟘 ≤ d → 𝟘 ≤ P → 𝟘 ≤ M → d ≤ P
+    → e * d * d ≤ 22 // (2 ^ 53) * P * M + nat 4 * η * P * d
+step_two e d x M P η h x_most d_up P_up M_up small = lin (h ✕ d_up & P_up ✕ x_most & M_up ✕ small) (reify atom) unfold follows in tt
+
+pub reader_step : (r x K M P D η : ℚ) → x * D ≡ K → abs K ≤ M → abs D ≤ P → 12 // 1 * unit * P ≤ abs D
+    → abs (r - x) * abs D ≤ determinant_part * P * abs r + 5 // (2 ^ 53) * M + nat 2 * η * P
+    → abs (r - x) * abs D * abs D ≤ 22 // (2 ^ 53) * P * M + nat 4 * η * P * abs D
+reader_step r x K M P D η is most small apart limit =
+    let d_up = size_up D in
+    let P_up : 𝟘 ≤ P = lin (d_up & small) (reify atom) unfold follows in tt in
+    let M_up : 𝟘 ≤ M = lin (most & size_up K) (reify atom) unfold follows in tt in
+    let x_most : abs x * abs D ≤ M = lin (most & ap abs is & abs-mul ℚ_algebra x D) (reify atom) unfold follows in tt in
+    let r_most : abs r ≤ abs x + abs (r - x) =
+      abs_most _ _ (lin (≤-abs ℚ_algebra x & ≤-abs ℚ_algebra (r - x)) (reify atom) unfold follows in tt)
+        (lin (neg-≤-abs ℚ_algebra x & neg-≤-abs ℚ_algebra (r - x)) (reify atom) unfold follows in tt) in
+    let u_up : 𝟘 ≤ unit = //_nonneg 1 (2 ^ 53) in
+    let e_up = size_up (r - x) in
+    let D_most_ : abs (r - x) * abs D ≤ 12 // 1 * unit * P * abs x + 10 // 1 * unit * M + nat 4 * η * P =
+      lin (limit & P_up ✕ r_most & apart ✕ e_up) (reify atom) unfold follows in tt in
+    step_two (abs (r - x)) (abs D) (abs x) M P η D_most_ x_most d_up P_up M_up small
+
+determinant_most : (m : Affine) → abs (exact_determinant m) ≤ determinant_size m
+determinant_most m =
+    let a = first m in
+    let b = second m in
+    let c = third m in
+    let one_ : (v p q r s : ℚ) → (v * (p * q - r * s) ≤ abs v * (abs (p * q) + abs (r * s))) × (neg (v * (p * q - r * s)) ≤ abs v * (abs (p * q) + abs (r * s))) = λ v p q r s.
+      let k = p * q - r * s in
+      let w = size_up v ✕ cofactor_most p q r s & abs-mul ℚ_algebra v k in
+      (lin (w & ≤-abs ℚ_algebra (v * k)) (reify atom) unfold follows in tt, lin (w & neg-≤-abs ℚ_algebra (v * k)) (reify atom) unfold follows in tt) in
+    let i = one_ (val a.x) (val b.y) (val c.z) (val b.z) (val c.y) in
+    let j = one_ (val a.y) (val b.z) (val c.x) (val b.x) (val c.z) in
+    let k = one_ (val a.z) (val b.x) (val c.y) (val b.y) (val c.x) in
+    abs_most _ _ (lin (i.0 & j.0 & k.0) (reify atom) unfold follows in tt) (lin (i.1 & j.1 & k.1) (reify atom) unfold follows in tt)
+
+-- The nine entries, for a map that is not nearly flat
+pub reader_limit : (x y z t : Vec3 Float) → DoublesV x → DoublesV y → DoublesV z → (w : Affine) → Inverted (columns x y z t) w
+    → (X : Linear) → IsExactInverse X (columns x y z t)
+    → 12 // 1 * unit * determinant_size (columns x y z t) ≤ abs (exact_determinant (columns x y z t)) → IsNearReader (columns x y z t) w X
+reader_limit x y z t A B C w is X exact apart =
+    let m = columns x y z t in
+    let ((a, b, c), (d, e, f), (g, h, i)) = inverse_limit x y z t A B C w is X exact in
+    let (k1, k2, k3) = cofactors m X exact in
+    let small = determinant_most m in
+    let go : (r : Float) (x K M : ℚ) → x * exact_determinant m ≡ K → abs K ≤ M → EntryLimit m r x M → ReaderLimit m r x M = λ r x K M is most near.
+      reader_step (val r) x K M (determinant_size m) (exact_determinant m) (underflow_error binary64) is most small apart near in
+    ( (go _ _ _ _ k1.0 (cofactor_most _ _ _ _) a, go _ _ _ _ k1.1 (cofactor_most _ _ _ _) b, go _ _ _ _ k1.2 (cofactor_most _ _ _ _) c)
+    , (go _ _ _ _ k2.0 (cofactor_most _ _ _ _) d, go _ _ _ _ k2.1 (cofactor_most _ _ _ _) e, go _ _ _ _ k2.2 (cofactor_most _ _ _ _) f)
+    , (go _ _ _ _ k3.0 (cofactor_most _ _ _ _) g, go _ _ _ _ k3.1 (cofactor_most _ _ _ _) h, go _ _ _ _ k3.2 (cofactor_most _ _ _ _) i) )
+
+-- ---- The translation
+turned : (y : Float) → IsFinite (neg_float y) → IsFinite y × (val (neg_float y) ≡ neg (val y))
+turned y F = by_float y F
+  where
+    by_float : (y : Float) → IsFinite (neg_float y) → IsFinite y × (val (neg_float y) ≡ neg (val y))
+    by_float (nan _ _ _) h = absurd h
+    by_float (inf _) h = absurd h
+    by_float (fin s n e) h = (tt, (neg_val (fin s n e) tt).1)
+
+-- The value of `inverse` for one coordinate of the translation is `-(t1 r1 + t2 r2 + t3 r3)`, with five roundings.
+summed : (q1 q2 q3 Q1 Q2 Q3 a b c s r : ℚ) → Near a q1 → Near b q2 → Near c q3 → Near s (a + b) → Near r (s + c) → abs q1 ≡ Q1 → abs q2 ≡ Q2 → abs q3 ≡ Q3
+    → r - (q1 + q2 + q3) ≤± c3 * (Q1 + Q2 + Q3) + 6 // 1 * tiny
+summed q1 q2 q3 Q1 Q2 Q3 a b c s r n1 n2 n3 n4 n5 i1 i2 i3 =
+    let z1 : 𝟘 ≤ Q1 = lin (size_up q1 & i1) (reify atom) unfold follows in tt in
+    let z2 : 𝟘 ≤ Q2 = lin (size_up q2 & i2) (reify atom) unfold follows in tt in
+    let z3 : 𝟘 ≤ Q3 = lin (size_up q3 & i3) (reify atom) unfold follows in tt in
+    let l1 = ≤-abs ℚ_algebra q1 in
+    let l2 = ≤-abs ℚ_algebra q2 in
+    let l3 = ≤-abs ℚ_algebra q3 in
+    let g1 = neg-≤-abs ℚ_algebra q1 in
+    let g2 = neg-≤-abs ℚ_algebra q2 in
+    let g3 = neg-≤-abs ℚ_algebra q3 in
+    let n4' = step s (a + b) ((𝟙 + unit) * (Q1 + Q2) + 2 // 1 * tiny) n4
+      (abs_most _ _ (lin (n1.1 & n2.1 & l1 & l2 & i1 & i2) (reify atom) unfold follows in tt)
+        (lin (n1.0 & n2.0 & g1 & g2 & i1 & i2) (reify atom) unfold follows in tt)) in
+    let n5' = step r (s + c) ((𝟙 + c2) * (Q1 + Q2 + Q3) + 5 // 1 * tiny) n5
+      (abs_most _ _ (lin (n4'.1 & n1.1 & n2.1 & n3.1 & l1 & l2 & l3 & i1 & i2 & i3 & z1 & z2 & z3 & tiny_up) (reify atom) unfold follows in tt)
+        (lin (n4'.0 & n1.0 & n2.0 & n3.0 & g1 & g2 & g3 & i1 & i2 & i3 & z1 & z2 & z3 & tiny_up) (reify atom) unfold follows in tt)) in
+    ( lin (n5'.0 & n4'.0 & n1.0 & n2.0 & n3.0 & i1 & i2 & i3 & z1 & z2 & z3 & tiny_up) (reify atom) unfold follows in tt
+    , lin (n5'.1 & n4'.1 & n1.1 & n2.1 & n3.1 & i1 & i2 & i3 & z1 & z2 & z3 & tiny_up) (reify atom) unfold follows in tt )
+
+dot_error : (t1 t2 t3 r1 r2 r3 : Float) → IsFinite (neg_float ((t1 *ᶠ r1 +ᶠ t2 *ᶠ r2) +ᶠ t3 *ᶠ r3))
+    → abs (val (neg_float ((t1 *ᶠ r1 +ᶠ t2 *ᶠ r2) +ᶠ t3 *ᶠ r3)) + (val r1 * val t1 + val r2 * val t2 + val r3 * val t3))
+        ≤ c3 * (abs (val r1) * abs (val t1) + abs (val r2) * abs (val t2) + abs (val r3) * abs (val t3)) + 6 // 1 * underflow_error binary64
+dot_error t1 t2 t3 r1 r2 r3 F =
+    let a = t1 *ᶠ r1 in
+    let b = t2 *ᶠ r2 in
+    let c = t3 *ᶠ r3 in
+    let (W, back) = turned _ F in
+    let (S, C, n5) = sum_rounds (a +ᶠ b) c W in
+    let (A, B, n4) = sum_rounds a b S in
+    let n1 = near_of _ _ (product_rounds t1 r1 A).2 in
+    let n2 = near_of _ _ (product_rounds t2 r2 B).2 in
+    let n3 = near_of _ _ (product_rounds t3 r3 C).2 in
+    let out = summed _ _ _ _ _ _ _ _ _ _ _ n1 n2 n3 (near_of _ _ n4) (near_of _ _ n5) (abs-mul ℚ_algebra (val t1) (val r1)) (abs-mul ℚ_algebra (val t2) (val r2)) (abs-mul ℚ_algebra (val t3) (val r3)) in
+    abs_most _ _ (lin (out.0 & back) (reify atom) unfold follows in tt) (lin (out.1 & back) (reify atom) unfold follows in tt)
+
+-- One coordinate `p` of the translation, with the entries `r` of its row, the exact entries `x` and the sizes `M` of their cofactors
+abbrev pub ShiftLimit : (m : Affine) (p : Float) (r1 r2 r3 : Float) (x1 x2 x3 M1 M2 M3 : ℚ) → Type 0
+ShiftLimit m p r1 r2 r3 x1 x2 x3 M1 M2 M3 =
+    let D = abs (exact_determinant m) in
+    let P = determinant_size m in
+    let t1 = abs (val m.shift.x) in
+    let t2 = abs (val m.shift.y) in
+    let t3 = abs (val m.shift.z) in
+    let S = abs (val r1) * t1 + abs (val r2) * t2 + abs (val r3) * t3 in
+    abs (val p - neg (x1 * val m.shift.x + x2 * val m.shift.y + x3 * val m.shift.z)) * D
+      ≤ (determinant_part * P + c3 * D) * S + 5 // (2 ^ 53) * (M1 * t1 + M2 * t2 + M3 * t3)
+        + underflow_error binary64 * (nat 2 * P * (t1 + t2 + t3) + 6 // 1 * D)
+
+-- The exact translation of the inverse is `-(X t)`.
+abbrev pub IsNearShift : (m w : Affine) → Linear → Type 0
+IsNearShift m w X =
+    let bc = cross_size (second m) (third m) in
+    let ca = cross_size (third m) (first m) in
+    let ab = cross_size (first m) (second m) in
+    ShiftLimit m w.shift.x (first w).x (second w).x (third w).x X.first.x X.second.x X.third.x bc.x bc.y bc.z
+    × ShiftLimit m w.shift.y (first w).y (second w).y (third w).y X.first.y X.second.y X.third.y ca.x ca.y ca.z
+    × ShiftLimit m w.shift.z (first w).z (second w).z (third w).z X.first.z X.second.z X.third.z ab.x ab.y ab.z
+
+-- The error of the sum and the errors of the three entries together
+joined : (p r1 r2 r3 x1 x2 x3 t1 t2 t3 M1 M2 M3 P D η : ℚ) → 𝟘 ≤ D
+    → abs (p + (r1 * t1 + r2 * t2 + r3 * t3)) ≤ c3 * (abs r1 * abs t1 + abs r2 * abs t2 + abs r3 * abs t3) + 6 // 1 * η
+    → abs (r1 - x1) * D ≤ determinant_part * P * abs r1 + 5 // (2 ^ 53) * M1 + nat 2 * η * P
+    → abs (r2 - x2) * D ≤ determinant_part * P * abs r2 + 5 // (2 ^ 53) * M2 + nat 2 * η * P
+    → abs (r3 - x3) * D ≤ determinant_part * P * abs r3 + 5 // (2 ^ 53) * M3 + nat 2 * η * P
+    → abs (p - neg (x1 * t1 + x2 * t2 + x3 * t3)) * D
+        ≤ (determinant_part * P + c3 * D) * (abs r1 * abs t1 + abs r2 * abs t2 + abs r3 * abs t3) + 5 // (2 ^ 53) * (M1 * abs t1 + M2 * abs t2 + M3 * abs t3)
+          + η * (nat 2 * P * (abs t1 + abs t2 + abs t3) + 6 // 1 * D)
+joined p r1 r2 r3 x1 x2 x3 t1 t2 t3 M1 M2 M3 P D η D_up near e1 e2 e3 =
+    let q = p + (r1 * t1 + r2 * t2 + r3 * t3) in
+    let one_ = λ (r x t : ℚ). abs-mul ℚ_algebra (r - x) t in
+    let a = (r1 - x1) * t1 in
+    let b = (r2 - x2) * t2 in
+    let c = (r3 - x3) * t3 in
+    let split : abs (p - neg (x1 * t1 + x2 * t2 + x3 * t3)) ≤ abs q + abs a + abs b + abs c =
+      abs_most _ _ (lin (≤-abs ℚ_algebra q & neg-≤-abs ℚ_algebra a & neg-≤-abs ℚ_algebra b & neg-≤-abs ℚ_algebra c) (reify atom) unfold follows in tt)
+        (lin (neg-≤-abs ℚ_algebra q & ≤-abs ℚ_algebra a & ≤-abs ℚ_algebra b & ≤-abs ℚ_algebra c) (reify atom) unfold follows in tt) in
+    lin (split ✕ D_up & near ✕ D_up & e1 ✕ size_up t1 & e2 ✕ size_up t2 & e3 ✕ size_up t3 & multiple D (one_ r1 x1 t1) & multiple D (one_ r2 x2 t2) & multiple D (one_ r3 x3 t3))
+      (reify atom) unfold follows in tt
+
+shift_step : (m : Affine) (r1 r2 r3 : Float) (x1 x2 x3 M1 M2 M3 : ℚ) → EntryLimit m r1 x1 M1 → EntryLimit m r2 x2 M2 → EntryLimit m r3 x3 M3
+    → (p : Float) → p ≡ neg_float ((m.shift.x *ᶠ r1 +ᶠ m.shift.y *ᶠ r2) +ᶠ m.shift.z *ᶠ r3) → IsFinite p → ShiftLimit m p r1 r2 r3 x1 x2 x3 M1 M2 M3
+shift_step m r1 r2 r3 x1 x2 x3 M1 M2 M3 e1 e2 e3 p is F =
+    let t1 = m.shift.x in
+    let t2 = m.shift.y in
+    let t3 = m.shift.z in
+    let near = subst⁻¹ (λ q. abs (val q + (val r1 * val t1 + val r2 * val t2 + val r3 * val t3))
+        ≤ c3 * (abs (val r1) * abs (val t1) + abs (val r2) * abs (val t2) + abs (val r3) * abs (val t3)) + 6 // 1 * underflow_error binary64) is
+          (dot_error t1 t2 t3 r1 r2 r3 (subst IsFinite is F)) in
+    joined (val p) (val r1) (val r2) (val r3) x1 x2 x3 (val t1) (val t2) (val t3) M1 M2 M3 (determinant_size m) (abs (exact_determinant m)) (underflow_error binary64)
+      (size_up _) near e1 e2 e3
+
+-- Each coordinate of the translation is near the exact one.
+pub shift_limit : (x y z t : Vec3 Float) → DoublesV x → DoublesV y → DoublesV z → (w : Affine) → Inverted (columns x y z t) w
+    → (X : Linear) → IsExactInverse X (columns x y z t) → IsNearShift (columns x y z t) w X
+shift_limit x y z t A B C w is X exact =
+    let m = columns x y z t in
+    let (_, same, F) = is in
+    let c = calculated_inverse m in
+    let ((a, b, c'), (d, e, f), (g, h, i)) : IsNearInverse m c X = subst (λ w. IsNearInverse m w X) same (inverse_limit x y z t A B C w is X exact) in
+    let (_, _, _, (Fx, Fy, Fz)) : FiniteA c = subst FiniteA same F in
+    subst (λ w. IsNearShift m w X) (sym same)
+      ( shift_step m _ _ _ _ _ _ _ _ _ a d g c.shift.x refl Fx
+      , shift_step m _ _ _ _ _ _ _ _ _ b e h c.shift.y refl Fy
+      , shift_step m _ _ _ _ _ _ _ _ _ c' f i c.shift.z refl Fz )

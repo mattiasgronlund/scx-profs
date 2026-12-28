@@ -1,35 +1,39 @@
 -- The error of `Affine::inverse` against the exact inverse. The exact entry `x` is a cofactor `K` over the determinant `Δ`, so the law
--- gives a limit for `r * Δ - K`. `P` and `M` are the sums of the sizes of the terms of `Δ` and `K`. The premise says that `Δ` is not
--- extremely near 0 compared with its terms. Without it, the determinant as calculated can be 0.
+-- gives a limit for `r * Δ - K`. `P` and `M` are the sums of the sizes of the terms of `Δ` and `K`. The premise says that one entry of
+-- the result is finite, so the determinant as calculated is not 0. `specs/InverseLimit.antt` has the law for the result of the code.
 from Rattle.affine.specs.Formulas use first, second, third
+from Rattle.affine.specs.Images use product_rounds
 from Rattle.affine.specs.Shapes use crossed
-from Rattle.affine.specs.Wide use Rows, calculated_inverse, is_plain, plain_rows, turned_back, wide_negated, wide_rows
+from Rattle.affine.specs.Wide use Rows, calculated_inverse, each, is_plain, plain_rows, scaled_by, turned_back, wide_negated, wide_rows
 from Rattle.affine.specs.WideDouble use double_nought
 from Rattle.affine.specs.WideError use IsNear, cofactor_near, cofactor_part, determinant_near, determinant_part, double_near, entry_error, over_near
-from Rattle.affine.specs.WideFree use free_double, free_product, free_quotient, free_rows, free_sum, free_wide, frees
+from Rattle.affine.specs.WideFree use free_double, free_new, free_product, free_quotient, free_rows, free_sum, free_wide, frees
 from Rattle.affine.specs.WideLaws use HasDigits, IsNought, IsNumber, amount, negated_law, one_good, product_law, quotient_law, sum_law
 from Rattle.affine.specs.WidePlain use cross_grid, inner_grid, plain_vector_grid, plain_fair
 from Rattle.affine.specs.WideRange use no_overflow
 from Rattle.affine.specs.WideSame use AllStand, AreGood, Stands, cross_stands, determinant_of, digits_in, entries, entry, inner_stands, same_rows
-from Rattle.affine.specs.WideSign use digits_some_amount, nought_amount
+from Rattle.affine.specs.WideSign use digits_some_amount, nought_amount, sign, zero_known
 from Rattle.affine.types use Affine, Wide
 from Rattle.fmath_dd.specs.Sums use size
 from Rattle.fmath_shared.specs.Steps use to_abs
 from Rattle.small_matrix.specs.Contracts use float
 from Rattle.vectors.specs use one
-from Rattle.affine.specs.Formulas use identity
-from RattleFloats.Tracking use tests
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌/◌ as ◌/ᶠ◌
 from Rattle.vectors.types use Vec3
 from Prim.Native.Nat use ◌^◌
-from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Ieee use Float, binary64, fin, inf, nan
+from RattleIntegers.Integer use pos, ℤ
+from RattleFloats.Proofs.ErrorFree use Good
 from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
 from RattleFloats.Value use IsFinite, underflow_error, unit_error, val
 from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
 from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
 use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr
-from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst₂, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ---- The exact numbers
 abbrev pub exact_cross : Vec3 Float → Vec3 Float → Vec3 ℚ
@@ -145,23 +149,40 @@ row_near w D s K M Δ P ((X, x), (Y, y), (Z, z)) near S over = (one_entry w.x _ 
     one_entry : (v : Wide) (k t : ℚ) → IsNumber v → IsNear cofactor_part t (amount v) k → EntryNear Δ P (free_double v s) k t
     one_entry v k t V n F = entry_error _ (amount v) (amount s) (amount D) k t Δ P n near over (last_near v s V S F)
 
-not_none : (w q e : ℚ) → abs (w - q) ≤ e → e < abs q → ¬ (w ≡ 𝟘)
-not_none w q e near apart z =
-    let most : abs q ≤ e = to_abs _ _ (lin (size (w - q) & near & z) (reify atom) unfold follows in tt, lin (size (w - q) & near & z) (reify atom) unfold follows in tt) in
-    lin (most & apart) (reify atom) unfold follows in tt
+-- One over 0 is not finite.
+over_zero : (x d : Float) → Good d → val d ≡ 𝟘 → ¬ IsFinite (x /ᶠ d)
+over_zero x d D none F = by_float x (subst (λ y. IsFinite (x /ᶠ y)) (zero_known d D none) F)
+  where
+    by_float : (x : Float) → ¬ IsFinite (x /ᶠ fin (sign d) 0 (pos 0))
+    by_float (nan _ _ _) h = h
+    by_float (inf _) h = h
+    by_float (fin _ n _) h = cond_ind (λ r. IsFinite r → ⊥) (eqb n 0) _ _ (λ _ k. k) (λ _ k. k) h
+
+-- A number that is not finite stays so in `Wide`.
+stays : (q : Float) (k n : ℤ) → ¬ IsFinite q → ¬ IsFinite (scaled_by (free_new q k).m n)
+stays (fin _ _ _) k n bad _ = bad tt
+stays (inf _) k n bad h = h
+stays (nan _ _ _) k n bad h = h
+
+-- An entry of the result is finite only where the calculated determinant is not 0.
+some_digits : (w D : Wide) → IsNumber D → IsFinite (free_double w (free_quotient (free_wide one) D)) → HasDigits D
+some_digits w D (inl H) _ = H
+some_digits w D (inr (G, none, _)) F =
+    absurd (stays ((free_wide one).m /ᶠ D.m) _ _ (over_zero (free_wide one).m D.m G none) (product_rounds _ _ F).1)
 
 -- Each entry of `inverse_wide` is near the exact one.
 pub wide_error : (m : Affine) → AreGood (first m) → AreGood (second m) → AreGood (third m)
-    → determinant_part * determinant_size m < abs (exact_determinant m) → RowsNear m (wide_rows m)
-wide_error m A B C apart =
+    → IsFinite (wide_rows m).bc.x → RowsNear m (wide_rows m)
+wide_error m A B C some_ =
+    let same = no_overflow m ((A.0.1, A.1.1, A.2.1), (B.0.1, B.1.1, B.2.1), (C.0.1, C.1.1, C.2.1)) in
     let a = entries (first m) A in
     let b = entries (second m) B in
     let c = entries (third m) C in
     let BC = cross_near _ _ _ _ b c in
     let (N, near) = dot_near _ _ _ _ _ a BC in
-    let H = digits_in _ (not_none _ _ _ near.0 apart) N in
+    let H = some_digits (crossed frees (each free_wide (second m)) (each free_wide (third m))).x _ N (subst (λ r. IsFinite r.bc.x) same some_) in
     let (S, over) = over_digits _ H in
-    subst (RowsNear m) (sym (no_overflow m ((A.0.1, A.1.1, A.2.1), (B.0.1, B.1.1, B.2.1), (C.0.1, C.1.1, C.2.1))))
+    subst (RowsNear m) (sym same)
       (row_near _ _ _ _ _ _ _ BC near S over, row_near _ _ _ _ _ _ _ (cross_near _ _ _ _ c a) near S over, row_near _ _ _ _ _ _ _ (cross_near _ _ _ _ a b) near S over)
 
 -- ---- The two ways of `inverse`
@@ -174,27 +195,23 @@ rows_are m = refl
 
 -- Each entry of `inverse` is near the exact one, for the two ways.
 pub inverse_error : (m : Affine) → AreGood (first m) → AreGood (second m) → AreGood (third m)
-    → determinant_part * determinant_size m < abs (exact_determinant m) → RowsNear m (calculated_rows m)
-inverse_error m A B C apart = go (is_plain m) refl
+    → IsFinite (calculated_rows m).bc.x → RowsNear m (calculated_rows m)
+inverse_error m A B C some_ = go (is_plain m) refl some_
   where
-    way : is_plain m ≡ true → ¬ (val (determinant_of m) ≡ 𝟘)
-    way is =
+    way : is_plain m ≡ true → IsFinite (plain_rows m).bc.x → ¬ (val (determinant_of m) ≡ 𝟘)
+    way is F none =
         let (bc, BC) = cross_grid (second m) (third m) (plain_vector_grid (second m) B (grind only (is))) (plain_vector_grid (third m) C (grind only (is))) in
         let (inner_, _) = inner_grid (first m) (crossed float (second m) (third m)) (plain_vector_grid (first m) A (grind only (is))) BC in
         let a = entries (first m) A in
         let b = entries (second m) B in
         let c = entries (third m) C in
-        let (_, _, same, _) = inner_stands _ _ _ _ a (cross_stands _ _ _ _ b c bc) inner_ in
-        let (_, near) = dot_near _ _ _ _ _ a (cross_near _ _ _ _ b c) in
-        λ z. not_none _ _ _ near.0 apart (same ∙ z)
-    go : (p : Bool) → is_plain m ≡ p → RowsNear m (cond p (plain_rows m) (wide_rows m))
-    go true is = subst (RowsNear m) (same_rows m A B C (plain_fair m A B C is (way is))) (wide_error m A B C apart)
-    go false is = wide_error m A B C apart
-
--- The premise is possible: the identity meets it.
-apart_identity : determinant_part * determinant_size identity < abs (exact_determinant identity)
-unfolding tests
-apart_identity = λ h. h
+        let (G, _, _, _) = inner_stands _ _ _ _ a (cross_stands _ _ _ _ b c bc) inner_ in
+        over_zero one (determinant_of m) G none (product_rounds _ _ F).1
+    go : (p : Bool) → is_plain m ≡ p → IsFinite (cond p (plain_rows m) (wide_rows m)).bc.x → RowsNear m (cond p (plain_rows m) (wide_rows m))
+    go true is F =
+        let same = same_rows m A B C (plain_fair m A B C is (way is F)) in
+        subst (RowsNear m) same (wide_error m A B C (subst⁻¹ (λ r. IsFinite r.bc.x) same F))
+    go false is F = wide_error m A B C F
 
 -- An exact entry `x` has `x * Δ ≡ K`. So the limit is one for the difference from `x`.
 pub from_exact : (Δ P r K M x : ℚ) → x * Δ ≡ K → abs (r * Δ - K) ≤ determinant_part * P * abs r + 5 // (2 ^ 53) * M + nat 2 * underflow_error binary64 * P
