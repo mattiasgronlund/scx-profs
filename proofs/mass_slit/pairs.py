@@ -24,11 +24,21 @@ CRATE = Crate(
     commit="ccb5e8e6ef",
     rust={
         "enclose": "crates/scx-mass/src/enclose.rs",
+        "breaks": "crates/scx-mass/src/breaks.rs",
         "tseries": "crates/scx-mass/src/tseries.rs",
         "vector3d": "crates/scx-num/src/vector3d.rs",
     },
-    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt"},
+    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt"},
     consts=(
+        Const("MAX_PATCHES", "enclose", "cut"),
+        Const(
+            "COUNTED",
+            "breaks",
+            "cut",
+            "const COUNTED: f64 = 4_503_599_627_370_496.0;",
+            "const COUNTED: Real = 4_503_599_627_370_496.0;",
+            "the constant is in the function `told` in Rust, and in the file in Rattle",
+        ),
         Const("strip::STRIP_ORDER", "enclose", "lib"),
         Const(
             "slits::SMALL",
@@ -194,6 +204,32 @@ CRATE = Crate(
             ),
             ("if past.off.hi != 0.0 || past.step.hi != 0.0", "either_way(off, w); }"),
         ),
+        # The cuts of a net in a range
+        Pair(
+            "breaks",
+            "told",
+            "cut",
+            "told",
+            (
+                Diff("(period, base): (f64, f64), (lo, hi): (f64, f64)", "net: (f64, f64), range: (f64, f64)", NAMED),
+                Diff("", "let ((period, base), (lo, hi)) = (net, range);", NAMED),
+                Diff("const COUNTED: f64 = 4_503_599_627_370_496.0;", "", "the constant is in the file in Rattle"),
+                Diff("crate::enclose::MAX_PATCHES", "MAX_PATCHES", "the same constant"),
+            ),
+        ),
+        Pair(
+            "breaks",
+            "cuts",
+            "cut",
+            "cuts",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("(lo, hi): (f64, f64)", "range: (f64, f64)", NAMED),
+                Diff("", "let (lo, hi) = range;", NAMED),
+                Diff("cuts_within(period, [base, last], (lo, hi)).len() as f64", "counted(cuts_within(period, [base, last], (lo, hi)).len())", "`counted` is `as f64` for each length of a list that a memory can have"),
+            ),
+        ),
+        Pair("enclose", "long", "cut", "long", (Diff("", "<Surface: Cut>", SURFACE),)),
         # What is between the sides of the lines of a face
         Pair("enclose", "cap_area", "face", "cap_area"),
         Pair("enclose", "Slits::widened", "face", "Slits::widened", (Diff("|x| (x.lo, x.hi)", "|x: Ivl| (x.lo, x.hi)", "the type of a closure"),)),
@@ -276,6 +312,7 @@ CRATE = Crate(
         "slits::eval": "the function of `Evaluated` by its Rust name",
         "slits::rough": "the function of `Seamed` by its Rust name",
         "slits::patch": "the functions of `Seamed` and of `Cut` by their Rust names",
+        "counted": "`as f64` for a length of at most `2^53`",
         "Extent2d": "a model of `scx_num::extent2d::Extent2d`: `from_bounds`, and each other function gives one of the four numbers",
         "Faced": "a premise: the box of the loops, and the reach of the surface over a box",
         "strip::crosses": "the function of `Lined` by its Rust name",
