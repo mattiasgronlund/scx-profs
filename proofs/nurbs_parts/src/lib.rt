@@ -14,7 +14,7 @@
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
-use basis_over::{about, basis_at, moved, tensor};
+use basis_over::{about, basis_at, join, moved, tensor};
 use extents::Extent2d;
 use interval::Ring;
 use knots::{Approach, KnotVector};
@@ -62,6 +62,10 @@ where l >= 1, logic l,
 /// How far out a copy is read: at `2^50` periods the doubles are a quarter of a period apart at most.
 const FURTHEST_COPY: Real = MaybeNan::new((1_u64 << 50) as f64);
 const HALF: Real = 0.5;
+/// The scratch widths of the basis: 8 covers the degrees met in practice, 32 every degree
+/// `MAX_DEGREE` allows.
+const SMALL: usize = 8;
+const FULL: usize = 32;
 const MOST_COPIES: i64 = 4096;
 
 /// `rem_euclid` of `f64`, which `MaybeNan<f64>` does not have.
@@ -101,6 +105,8 @@ pub struct NurbsSurface<const D: usize> {
     ghost sound: { specs.IsPeriod u (specs.period_at period 0) × specs.IsPeriod v (specs.period_at period 1) },
     /// What `check_net` and `check_weights` give in `new` and in `from_homogeneous`.
     ghost checked: { specs.IsChecked u v points rational },
+    /// The length of a `Vec` is a `usize`. The contract of `KnotVector` does not say it.
+    ghost short: { specs.AreShort u v },
 }
 
 /// The weights of a rational surface, and its homogeneous points `w P`, each the shape of
@@ -136,6 +142,89 @@ where l >= 1,
 }
 
 impl<const D: usize> NurbsSurface<D> {
+    /// `S(u, v)` at `uv = [u, v]` over a scalar, on the pieces `side` picks at a knot of a
+    /// point parameter. In an interval an enclosure of `S` over the box `u × v`, the end pieces continued outside the
+    /// domain. A parameter that is not finite gives `Ranged::undefined` in every coordinate.
+    #[must_use]
+    #[total]
+    pub fn point_over<level l, T: Ranged<l>>(&self, uv: [T; 2], side: [Approach; 2]) -> [T; D]
+    where l >= 1, logic l,
+        ensures {
+            specs.IsOver T-Ranged.has_ends T-Ranged.clips T-Ranged.joined
+                (specs.ValueAt T-Ring.Place T-Ring.holds T-Ranged.clips) (specs.MovedAt T-Ring.Place T-Ring.holds T-Ring.lifted T-Mul.gives T-Add.gives)
+                (specs.AllFrom T-Ring.lifted T-Add.gives T-Sub.gives T-Mul.gives T-Ranged.clips T-Ranged.joined) T-Ranged.anything
+                D self.now uv side (specs.Piece T-Ring.Place T-Ring.holds T-Div.gives T-Ring.Divided self.now None) result
+        }
+    {
+        self.over_pieces(uv, side, |u, v, wide| {
+            if wide {
+                self.point_piece::<T, FULL>(u, v)
+            } else {
+                self.point_piece::<T, SMALL>(u, v)
+            }
+        })
+    }
+
+    /// `S(u, v) - o` over a scalar.
+    #[must_use]
+    #[total]
+    pub fn point_less<level l, T: Ranged<l>>(&self, uv: [T; 2], side: [Approach; 2], o: [Real; D]) -> [T; D]
+    where l >= 1, logic l,
+        ensures {
+            specs.IsOver T-Ranged.has_ends T-Ranged.clips T-Ranged.joined
+                (specs.ValueAt T-Ring.Place T-Ring.holds T-Ranged.clips) (specs.MovedAt T-Ring.Place T-Ring.holds T-Ring.lifted T-Mul.gives T-Add.gives)
+                (specs.AllFrom T-Ring.lifted T-Add.gives T-Sub.gives T-Mul.gives T-Ranged.clips T-Ranged.joined) T-Ranged.anything
+                D self.now uv side (specs.Piece T-Ring.Place T-Ring.holds T-Div.gives T-Ring.Divided self.now (Some o)) result
+        }
+    {
+        self.over_pieces(uv, side, |u, v, wide| {
+            if wide {
+                self.piece_less::<T, FULL>(u, v, &o)
+            } else {
+                self.piece_less::<T, SMALL>(u, v, &o)
+            }
+        })
+    }
+
+    /// The join of `piece` over the pieces `uv` meets, each with the parameters clipped to it and
+    /// whether a degree asks for the wide scratch; undefined where one of them is.
+    #[total]
+    fn over_pieces<level l, T: Ranged<l>>(
+        &self,
+        uv: [T; 2],
+        side: [Approach; 2],
+        piece: impl Fn((usize, T), (usize, T), bool) -> Option<[T; D]> + Drop,
+    ) -> [T; D]
+    where l >= 1, logic l,
+        requires { (x y : _) (wide : _) → x.0 + 1 < 2 ^ 64 → y.0 + 1 < 2 ^ 64 → impl-Fn-Fn.pre piece (x, y, wide) }
+        ensures {
+            specs.IsOver T-Ranged.has_ends T-Ranged.clips T-Ranged.joined
+                (specs.ValueAt T-Ring.Place T-Ring.holds T-Ranged.clips) (specs.MovedAt T-Ring.Place T-Ring.holds T-Ring.lifted T-Mul.gives T-Add.gives)
+                (specs.AllFrom T-Ring.lifted T-Add.gives T-Sub.gives T-Mul.gives T-Ranged.clips T-Ranged.joined) T-Ranged.anything
+                D self.now uv side (λ x y. impl-Fn-Fn.post piece (x, y, specs.is_wide self.now)) result
+        }
+    {
+        let undefined = [T::undefined(); D];
+        let [u, v] = uv;
+        let (Some(us), Some(vs)) = (
+            self.parts(ParamAxis::U, u, side[0]),
+            self.parts(ParamAxis::V, v, side[1]),
+        ) else {
+            return undefined;
+        };
+        let wide = self.degree(ParamAxis::U).max(self.degree(ParamAxis::V)) >= SMALL;
+        let mut all: Option<[T; D]> = None;
+        for &(su, u) in &us {
+            for &(sv, v) in &vs {
+                let Some(p) = piece((su, u), (sv, v), wide) else {
+                    return undefined;
+                };
+                all = Some(all.map_or(p, |acc| join(acc, p)));
+            }
+        }
+        all.unwrap_or(undefined)
+    }
+
     /// The knot vector of a direction.
     #[total]
     pub const fn knot_vector(&self, axis: ParamAxis) -> &KnotVector

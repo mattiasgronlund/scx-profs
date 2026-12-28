@@ -2,7 +2,10 @@
 """What `compare.py` compares for the crate `nurbs_parts`."""
 from units import Unit
 
-OVER = ("add", "at_value", "pieces", "NurbsSurface::origin", "NurbsSurface::parts", "NurbsSurface::piece_less", "NurbsSurface::point_piece")
+OVER = (
+    "add", "at_value", "pieces", "NurbsSurface::origin", "NurbsSurface::over_pieces", "NurbsSurface::parts", "NurbsSurface::piece_less",
+    "NurbsSurface::point_less", "NurbsSurface::point_over", "NurbsSurface::point_piece",
+)
 SURFACE = ("copies_met", "degree", "domain", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "points", "turns_to", "weighted_points", "weights")
 
 UNIT = Unit(
@@ -28,10 +31,11 @@ UNIT = Unit(
     # - Finite points: `check_finite` in `check_net` of `new`, and `check_finite(&points, NotFinite)` of `from_homogeneous`.
     # - Finite products: `check_finite(&weighted, WeightedNotFinite)` of `new`, and `check_net` of `from_homogeneous`.
     # - Weights that are finite and above 0: `check_weights` in the two.
+    # Its invariant `short` is a fact of `Vec`: a length is a `usize`. The contract of `KnotVector` in the crate `knots` does not say it.
     # `from_valid_parts` and `set_point` are only for the crate, and they check nothing: their callers must give the same.
     structs={("lib", "NurbsSurface"): "surface", ("lib", "Rational"): "surface"},
     enums={("lib", "ParamAxis"): "surface"},
-    consts={("lib", "MOST_COPIES"): "surface"},
+    consts={("lib", "MOST_COPIES"): "surface", ("lib", "FULL"): "eval_over", ("lib", "SMALL"): "eval_over"},
     rattle_only={
         ("lib", "Remainder"): "trait Remainder: Copy { fn rem_euclid(self, other: Self) -> Self; }",
         ("lib", "<f64 as Remainder>"): "impl Remainder for f64"
@@ -84,13 +88,14 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use basis_over::{about, basis_at, moved, tensor}; use extents::Extent2d; use interval::Ring;'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use basis_over::{about, basis_at, join, moved, tensor}; use extents::Extent2d; use interval::Ring;'
         " use knots::{Approach, KnotVector}; use nurbs_net::Net; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
-    # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
+    # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
     # - A piece holds the place (`home`) of each double of the range (`range_held`). For a range below a period that `wrapped` moves,
-    #   this needs `Fair`: `Margin`, or a domain that starts at most 2^48 periods from 0 with usual sizes. The second condition is
-    #   only about the domain. Thus it includes a range over two cuts, and one that is almost a period long (`specs/WitnessFar.antt`).
+    #   this needs `Fair`: `Margin`, or a period of 2^-1000 to 2^946 with a low end of the domain of at most 2^996 in size. The second
+    #   condition is only about the domain. Thus it includes a range over two cuts, one that is almost a period long
+    #   (`specs/WitnessFar.antt`), and a domain that starts more than 2^48 periods from 0 (`specs/Far.antt`, `specs/WitnessDistant.antt`).
     # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it. For
     #   a range of a period or longer, the pieces hold each number of the domain (`every_held`). `cut` is a rounding of the ends.
     # - The high limit of a piece is `max(b, fl(a + p))` (`range_sits`), and `a + p` can round above `b` (`past_end`).
@@ -101,10 +106,6 @@ UNIT = Unit(
     #   The domain from 0 to 1, the range from 1 to 1.5 and the side `Above` lose the copy 1 of 1 (`copy_lost`).
     # - `None` only "for a range too many periods out". The difference of an end and `a` can overflow: the domain from -8e307 to
     #   8e307 and the range from 1e308 to 1.5e308 give `None`, one period out. This is a test of the Rust code, not a proof here.
-    # These points of the promise are open:
-    # - Places on a domain that starts more than 2^48 periods from 0, when `Margin` is false. Such a domain has few doubles.
-    # - Places and copies for values above 2^1000, or on a domain with a low end above 2^996 or a period above 2^946.
-    not_proved=(
-        *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces")),
-    ),
+    # This point of the promise is open:
+    # - Places and copies for values above 2^1000, on a domain with a low end above 2^996, or with a period above 2^946 or below 2^-1000.
 )
