@@ -173,7 +173,7 @@ UNIT = Unit(
         "`InsertionCache`: the promise that each block is true (`Sound`) is an invariant of the type, thus no caller must show it. Rust has only the comment for it",
         "`Triangulation::new`, `Triangulation::new_cached`: that they give the same error. If the counter of the budget is not above its limit at the start,"
         " one gives `Ok` if and only if the other gives `Ok` (`decides`), and then the meshes and the budgets are equal (`makes`, `same`)."
-        " No promise says which index `NotFinite`, `NoSuchPoint` and `Duplicate` name, or which of `Exhausted` and `Crossing` comes",
+        " No promise says which index `NotFinite`, `NoSuchPoint` and `Duplicate` name, or, for a good input (`Enters`), which of `Exhausted` and `Crossing` comes",
         "`Triangulation::new`, `Triangulation::new_cached`: that a segment that occurs two times has no effect. The order of the segments, and the end at which"
         " each one starts, have no effect (`any_order`)",
         "`Triangulation::insert`, `refine_kept`, `refine_kept_observing`: for a mesh with too few free names for the new triangles, no promise says when they give"
