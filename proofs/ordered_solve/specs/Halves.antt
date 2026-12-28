@@ -3,19 +3,22 @@
 -- `Band` reads the entries `r ≤ s`, and `Dense` reads the entries `s ≤ r`.
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌⊞◌
-from Rattle.ordered_solve.specs.Contracts use AnswersIn, BandAdds, Dense, cell, has_place, in_band, tall
+from Rattle.ordered_solve.specs.Blocks use Key, owner_of, owners
+from Rattle.ordered_solve.specs.Contracts use AnswersIn, BandAdds, Dense, cell, doubles, has_place, in_band, tall, unplaced
 from Rattle.ordered_solve.specs.Marks use BandPuts, DensePuts, Put
-from Rattle.ordered_solve.types use Band-Type, Dense-Type, SolveError, Storage
+from Rattle.ordered_solve.types use Band-Type, BlockNormal, Dense-Type, SolveError, Storage
+from Rattle.std.specs.Collections.BTree use keys
 from RattleFloats.Ieee use Float
-from RattleGenerated.Prelude use Result
-from native.Bool use leb
+from RattleGenerated.Prelude use None, Option, Result, Some
+from RattleLanguage.Options use any
+from native.Bool use eqb, leb
 from native.List use length
-from std.Bool use Bool, cond, not, true, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 
--- The calls that pass a test, in their order
-abbrev pub kept : (Put → Bool) → List Put → List Put
+-- The items that pass a test, in their order
+abbrev pub kept : {E : Type 0} → (E → Bool) → List E → List E
 kept t [] = []
 kept t (e ∷ l) = cond (t e) (e ∷ kept t l) (kept t l)
 
@@ -51,3 +54,42 @@ DenseHalf =
     ((n : ℕ) (a a' b : List Float) (result : Result (List Float) SolveError) → SameLower n a a' → Dense a b n result → Dense a' b n result)
     × ((l : List Put) (a b b' : Dense-Type) → DensePuts l a b → DensePuts (kept (dense_reads a.n a.bw) l) a b'
         → SameAnswers (Storage.Dense b) (Storage.Dense b'))
+
+-- ---- `BlockNormal`
+
+-- `BlockNormal::solve` reads an entry by the owners that are left after the marks, `own`:
+-- · shared row and shared column: only the lower half `s ≤ r`, from the dense solve,
+-- · shared row and interior column: no entry,
+-- · interior row and shared column: each entry,
+-- · interior row and interior column, in the block of one patch: only the upper half `r ≤ s`, from `Band::add`.
+abbrev pub reads_by : Option ℕ → Option ℕ → Key → Bool
+reads_by None None k = leb k.1 k.0
+reads_by None (Some _) k = false
+reads_by (Some _) None k = true
+reads_by (Some _) (Some _) k = leb k.0 k.1
+
+abbrev pub block_reads : List (Option ℕ) → Key → Bool
+block_reads own k = reads_by (owner_of own k.0) (owner_of own k.1) k
+
+-- The key or its mirror is in the list.
+abbrev pub is_pair : (k q : Key) → Bool
+is_pair k q = (eqb q.0 k.0 && eqb q.1 k.1) || (eqb q.0 k.1 && eqb q.1 k.0)
+
+abbrev pub paired : Key → List Key → Bool
+paired k l = any (is_pair k) l
+
+-- The entries that `BlockNormal::solve` of `m` reads, in the order of the map
+abbrev pub block_owners : BlockNormal → List (Option ℕ)
+block_owners m = owners doubles m.owner m.entries [] unplaced
+
+abbrev pub reads_of : BlockNormal → List (Key × Float) → List (Key × Float)
+reads_of m = kept (λ e. block_reads (block_owners m) e.0)
+
+-- Two storages have the same permitted results if they have the same entries at the places that the solve reads. An entry
+-- at a place that is not read can have any value, and it can be absent if its mirror is there. The place itself must be
+-- known: an entry between two patches makes both coordinates shared, and an entry in a block can make the band wider.
+abbrev pub BlockHalf : Type 0
+BlockHalf =
+    (m m' : BlockNormal) → m.owner ≡ m'.owner → m.invalid_shape ≡ m'.invalid_shape
+    → ((k : Key) → paired k (keys m.entries) ≡ paired k (keys m'.entries))
+    → reads_of m m.entries ≡ reads_of m m'.entries → SameAnswers (Storage.Blocks m) (Storage.Blocks m')
