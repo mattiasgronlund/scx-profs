@@ -120,7 +120,7 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
   period 2, gives no [2.5, 3]). Only tests call it.
 - `Extent1d::contains_periodic_value`: it can hold a value that is outside, because it counts the rounded length of `[min, min + period]` (`period_not_length`). For [1023.1, 1023.6],
-  the period 1, the tolerance 1e-9 and the value -998976.3999999432, the result is `contained: true`, but the value is 5.7e-8 outside. Also, 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-blend` and `scx-surface` call it too. `scx-boolean` and `scx-local` call it with angles, where this cannot
+  the period 1, the tolerance 1e-9 and the value -998976.3999999432, the result is `contained: true`, but the value is 5.7e-8 outside. Also, 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-blend` and `scx-surface` call it through `Extent2d::contains_periodic_point`. `scx-boolean` and `scx-local` call it with angles, where this cannot
   occur. For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
   wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. No clause says what `contained: false` means, and the contract
   of `are_disjoint_periodic` is only the formula of the code.
