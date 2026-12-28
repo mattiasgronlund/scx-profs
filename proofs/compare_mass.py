@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # Written for solidcorex. Apache-2.0.
-"""Compares functions of `scx-mass` (Rust) with their proved copies (Rattle).
+"""Compares functions of `scx-mass`, and of the crates that it calls (Rust), with their proved copies (Rattle).
 
     compare_mass.py --scx DIR [--files] [--crate NAME ...] [--list] [--self-test]
 
-`DIR` is an SCX checkout. Each crate `mass_*` with a file `pairs.py` is about one commit of SCX, which `pairs.py` names. The program reads
+`DIR` is an SCX checkout. Each crate with a file `pairs.py` is about one commit of SCX, which `pairs.py` names. The program reads
 the Rust text of that commit with `git show`. With `--files` it reads the files of `DIR` as they are. `--list` prints each accepted
 difference with its reason.
 
@@ -58,7 +58,7 @@ How to add a crate `mass_new`:
     before you accept it.
  5. Run with `--self-test`. It must see each change. Then put the crate in the table of `MASS.md`.
 
-The program finds each `mass_*/pairs.py`, so there is no list to change.
+The program finds each `*/pairs.py` beside it, so there is no list to change.
 """
 import argparse
 import hashlib
@@ -662,7 +662,7 @@ def main():
             ).stdout
         return cache[commit, path]
 
-    names = args.crate or sorted(p.parent.name for p in HERE.glob("mass_*/pairs.py"))
+    names = args.crate or sorted(p.parent.name for p in HERE.glob("*/pairs.py"))
     rows, tested, bad = [], [0, 0, 0], []
     for name in names:
         try:

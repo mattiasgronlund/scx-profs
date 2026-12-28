@@ -2,7 +2,7 @@
 # Written for solidcorex. Apache-2.0.
 # check.sh RATTLE [SCX]: compares the Rust and the Rattle text, and then checks the proofs.
 # RATTLE is a checkout of https://github.com/anthropics/rattle with a compiler (rattle/build/rattle).
-# SCX is an SCX checkout that has the commits of the files `mass_*/pairs.py`: then it also compares the crates of `scx-mass`.
+# SCX is an SCX checkout that has the commits of the files `*/pairs.py`: then it also compares the crates of `scx-mass`.
 # BAZEL names the Bazel program (default: bazel). See README.md.
 set -euo pipefail
 commit=3237c1496bb7566637d2bacf51c67d8c984d4e56
