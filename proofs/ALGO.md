@@ -1,13 +1,12 @@
 # Proofs of `scx-algo`: state
 
-The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-landed4`
-of SCX, which is not public. It contains the public `main` up to `8e6aa1924a`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
+The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-landed6`
+of SCX, which is not public. It contains the public `main` up to `060e1ef338`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
 
 - `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
 - `scx-num`: `predicates.rs` (SCX PR #877, a draft, has this text), and `Expansion::pow2` in `expansion.rs`, which has an assert and a wrapping addition.
 
-All other files of the two crates have the text of `8e6aa1924a`, but for `polynomial.rs`, `point_grid.rs`, `frame.rs` and
-`ordered_solve.rs`, which have the text of the public `main` `110c9fc9a5`.
+All other files of the two crates have the text of `060e1ef338`.
 
 The comparison agrees with this text for each unit. The last part of this file says what this means, and which functions the program does not accept.
 
@@ -55,7 +54,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `cdt` | `cdt` | part: `triangulate` and `triangulate_as` end and do not panic for at most 2^29 - 2 points, and the triangles do not overlap. After `new`, `new_cached` and `insert`, and in the mesh of `triangulate`, each side that no segment uses is locally Delaunay. Thus no circle of a triangle holds a corner that a segment does not hide. `split` keeps this if its own side is locally Delaunay without its segments; in general it does not. `refine_kept` ends, keeps the points and the constrained sides, adds at most `most` points, and keeps the mesh locally Delaunay. When it ends before `most`, each triangle that it had to improve passes the test of the angle, or has one of four causes to stay: no circumcentre, an area below `least_area`, a refused circumcentre, or a circumcentre that is already a point of the mesh. The test of the angle has a limit for the rounding error. The triangles with one of these causes are exactly the region of the last mesh. No new point is at the place of an old one. `InsertionCache::build` gives the same mesh and the same use of the budget as the insertions without a cache, and the new cache is true again. No caller must show anything for this. An error is the first error of the insertions without a cache, and the cache stays as it was. `new_cached` has each promise of `new`. `new` gives `TooFar` only for a coordinate above 7e306. `new`, `new_cached`, `triangulate` and `triangulate_as` never give `Lost`. If each earlier call on the mesh gave `Ok`, `insert`, `split` and `refine_kept` do not give `Lost` while there are names for the new triangles. For each input and each budget, `new_cached` gives `Ok` if and only if `new` gives `Ok`. For `Ok`, the triangulations and the budgets are equal. For `Err`, the errors and the budgets are equal: the tests of the input take nothing, `Crossing` leaves the work of the one run up to the crossing, and `Exhausted` leaves the counter one unit above the limit, or one unit above its first place, if it was above the limit before. The order of the segments, and the end at which each segment starts, do not change the result. `triangulate` and `triangulate_as` name the run of `new`: the triangles come from its mesh, the input has one result or one error, and the only other error is `Parity`. A walk that stops costs nothing. A walk that goes round costs one unit for 16 triangles, rounded up. No walk of `new` goes round, and the look of `takes` for a finite point is free. With `Lenient::No`, one more use of a segment, in one of its two directions, gives `Ok` too, with the same points, triangles, neighbours and budget; only the number of the segments of a side changes. Open: which of two crossing segments stays with `Lenient::Yes`, the effect of one more use of a segment for `Lenient::Yes`, the budget of `triangulate` after an error that is not `Parity`, and that the order of the points does not change the triangles |
 | `box_tree` | `box_tree` | proved, but not that the centre of an `Item` is 0 past the last axis. The library of Rattle does not have two laws for `zip` that this needs |
 | `point_set` | `point_set` | proved: `convex_hull` gives the hull of its two passes over the points in the order of `total_cmp`, if no coordinate is a NaN. `tighten` gives it only finite points, so the hull in `tight_pbox` and `tight_pbox_about` is always the one of the points in this order. Open: the order for a coordinate that is a NaN, because Rattle keeps the bits of a NaN open |
-| `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption. At `Cancelled`, a hook gives the error, or some thread sets the flag. `may_contain` keeps each pair of points that satisfies the operation, with a margin of 2^-46 of the largest coordinate (2^-45 for the two operations around an axis and for those with a normal and a direction, and 2^-44 for the signed distance). Thus the promise says nothing for the tolerance 1e-9 and coordinates from 70377 on (35188 around an axis). For the three operations with a normal and a direction, the coordinates must be at most 4600 |
+| `global_solve`, `solution` | same names | proved; the promises of the hooks of the caller are an assumption. At `Cancelled`, a hook gives the error, or some thread sets the flag. For each operation with a sphere test, `may_contain` gives `false` only if no pair of points of the two boxes satisfies the operation, for each finite box and each finite tolerance, also 0. `Rayfire` and `SignedPivotMinimize` need a unit vector. The directed operations have the promise for vectors with fields of at most 2^124. `specs/Reaches.antt` has the conditions. `Intersect` and `IntersectionTest` have the same promise. `Minimize`, `Maximize` and `AtDistance` have it with a margin of about 2^-49 of the distance, for distances of at most 2^509 |
 | `local_solve_nd` | `local_solve_nd` | proved; `solve` needs `N * max_iter < 2^64` |
 | `geom/{plane, line, segment_band, ball, polygon}` | `geom` | proved |
 | `geom/{footprint, polyline}` | `geom` | proved, but not that `path_runs_inside` and `simplify` end (contracts of `Flatten` and `Peekable` in the library) |
@@ -111,12 +110,9 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
   A very large domain can give `Root(-inf)`, or a call of the function at a point that is not finite.
   A step that is not finite has the same effect on a half line and in the unbounded domain: `t * t - 2` from the guess 1e200 gives `Best(NaN)`,
   and all 361 calls but the first are at an infinity or a NaN. The constant answer (1e300, 1e-11) from the guess 1 gives `Best(-inf)`.
-- `global_solve::may_contain`: `PerspectiveIntersect` can refuse a true intersection. The three operations with a normal and a direction do not use the
-  tolerance. They have a fixed margin of 1e-6 for a square, which is less than the rounding for coordinates of about 1e5: there, a test refused 9,144 of 600,000
-  pairs of boxes with a common corner. The smallest coordinate of such a refused pair that was found is 18023. `Rayfire` needs a unit direction.
-  `Rayfire`, `SignedPivotMinimize` and `RotatedProjectedIntersect` have no margin for the rounding: with the tolerance 1e-9, two boxes with a common corner
-  are refused for a pivot of size 1e7, and `Rayfire` refuses pairs near the limit of the tolerance from size 1000.
-  SCX PR #1061 (open) repairs these margins and uses the tolerance. It does not repair `PerspectiveIntersect`, and `Rayfire` still needs a unit direction.
+- `global_solve::may_contain`: `Rayfire` needs a unit direction and `SignedPivotMinimize` needs a unit axis; the documents of SCX say this now. With a
+  shorter direction or a longer axis, the test can refuse a pair that counts. `Minimize`, `Maximize` and `AtDistance` have no margin for the rounding:
+  with the tolerance 0 they can refuse a pair at the best or at the exact distance.
 - `solve_quadratic` gives `[0, 0]` for `[5e-324, -5.94e-8, 1.78e308]`: `2 * c2` overflows.
 - `expansion.rs` says that products of any degree are exact. The exponent has the type `i32`, so this is false after 22 squarings of 2^1000.
 - `Triangle::distance` gives an interval that starts at 0 for a flat triangle, also when the distance is not 0. The interval holds the distance.
@@ -170,10 +166,10 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-28, all 79 units agree with the text of the first
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-28, all 80 units agree with the text of the first
 paragraph, and the command with `--part algo` ends with exit code 0.
 
-The units have 2326 functions whose text the program accepts, and 24 functions in `different`. A function
+The units have 2345 functions whose text the program accepts, and 24 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
 these functions have the same text, but they call a function of `different`. The crates with the most of them are `arcs2d` and `mass_sum` (4 each). `cdt` has two: `refine_kept` and `refine_kept_observing`.
 
