@@ -9,7 +9,7 @@ from Rattle.hash_table.crate.proofs.Clearing use clear_at, cleared
 from Rattle.hash_table.specs.Contracts use Adds, Removes, facts, member, out, taken_out
 from Rattle.hash_table.specs.Placing use Paired
 from Rattle.hash_table.types use BucketItem, HashTable, PointItem
-from native.List use get_elem?
+from native.List use get_elem?, length-append, length-map
 from std.Bool use Bool, cond, false, true
 from std.List use map
 from std.Option use some-injective
@@ -26,29 +26,29 @@ facts_from [] _ _ never = absurd (grind only never)
 facts_from (x ∷ _) zero f at = (x, refl, some-injective (facts x) f at)
 facts_from (_ ∷ l) (suc n) f at = facts_from l n f at
 
--- More point items do not change the records.
-pub paired_wider : (t : HashTable) (k m : ℕ) → k ≤ m → Paired t k → Paired t m
-paired_wider t k m more (own, one) = (λ n r at. ((own n r at).0, omega ((own n r at).1, more)), one)
+-- Each record is for one point item, and no two records are for the same one.
+abbrev pub Owned : HashTable → ℕ → Type 0
+Owned t count =
+    ((n : ℕ) (r : BucketItem) → get_elem? t.bucket_items n ≡ Some r → (r.item ≡ Some r.item_id) × r.item_id < count)
+    × ((n k : ℕ) (r s : BucketItem) → get_elem? t.bucket_items n ≡ Some r → get_elem? t.bucket_items k ≡ Some s → r.item_id ≡ s.item_id → n ≡ k)
+
+pub owned : (t : HashTable) (k : ℕ) → Paired t k → Owned t k
+owned t k (long, own) =
+    ((λ n r at. ((own n r at).0 ∙ ap (λ i. Some i) (sym (own n r at).1), omega ((own n r at).1, long, at_bound t.bucket_items n at))),
+      λ n j r s at at' same. sym (own n r at).1 ∙ same ∙ (own j s at').1)
 
 -- The new record is for the new point item.
 pub paired_more : (old new : HashTable) (k b : ℕ) → Paired old k → map facts new.bucket_items ≡ map facts old.bucket_items ++ (Some b, Some k, k) ∷ []
     → Paired new (k + 1)
-paired_more old new k b (own, one) is =
-    ((λ n r at. elim (split n r at) [
+paired_more old new k b (long, own) is =
+    (sym (length-map new.bucket_items facts) ∙ ap length is ∙ length-append (map facts old.bucket_items) _ ∙ ap (λ n. n + 1) (length-map old.bucket_items facts ∙ long),
+      λ n r at. elim (split n r at) [
         | inl (q, before, same) ↦
-          let (item, low) = own n q before in
-          (ap (λ f. f.1) (sym same) ∙ item ∙ ap (λ f. Some f.2) same, omega (low, ap (λ f. f.2) same))
-        | inr (_, same) ↦ (ap (λ f. f.1) same ∙ ap (λ f. Some f.2) (sym same), omega (ap (λ f. f.2) same))
-      ]),
-      λ n j r s at at' id. elim (split n r at) [
-        | inl (q, before, same) ↦ elim (split j s at') [
-            | inl (q', before', same') ↦ one n j q q' before before' (ap (λ f. f.2) same ∙ id ∙ ap (λ f. f.2) (sym same'))
-            | inr (_, same') ↦ absurd (omega ((own n q before).1, ap (λ f. f.2) same, id, ap (λ f. f.2) same'))
-          ]
-        | inr (last, same) ↦ elim (split j s at') [
-            | inl (q', before', same') ↦ absurd (omega ((own j q' before').1, ap (λ f. f.2) same', id, ap (λ f. f.2) same))
-            | inr (last', _) ↦ last ∙ sym last'
-          ]
+          let (item, id) = own n q before in
+          (ap (λ f. f.1) (sym same) ∙ item, ap (λ f. f.2) (sym same) ∙ id)
+        | inr (last, same) ↦
+          let here : n ≡ k = last ∙ length-map old.bucket_items facts ∙ long in
+          (ap (λ f. f.1) same ∙ ap (λ i. Some i) (sym here), ap (λ f. f.2) same ∙ sym here)
       ])
   where
     split : (n : ℕ) (r : BucketItem) → get_elem? new.bucket_items n ≡ Some r
@@ -59,9 +59,9 @@ paired_more old new k b (own, one) is =
         | inr (last, same) ↦ inr (last, same)
       ]
 
-pub paired_added : (old new : HashTable) (k b : ℕ) (r : Result ⊤ NumError) → Adds old k b k new r → Paired old k → Paired new (k + 1)
-paired_added old new k b (Ok _) (_, _, is, _) paired = paired_more old new k b paired is
-paired_added old new k b (Err _) (_, same, _) paired = subst (λ t. Paired t (k + 1)) (sym same) (paired_wider old k (k + 1) omega paired)
+pub paired_added : (old new : HashTable) (k b : ℕ) (r : Result ⊤ NumError) (v : ⊤) → r ≡ Ok v → Adds old k b k new r → Paired old k → Paired new (k + 1)
+paired_added old new k b (Ok _) _ _ (_, _, is, _) paired = paired_more old new k b paired is
+paired_added old new k b (Err _) _ never _ _ = absurd (grind only never)
 
 -- The number of the buckets stays.
 pub resized : (old new : HashTable) (item b id : ℕ) (r : Result ⊤ NumError) → Adds old item b id new r → (n : ℕ)
@@ -72,15 +72,11 @@ resized old new _ b _ (Ok _) (low, _, _, _) n (inr none) = absurd (omega (low, a
 
 -- A removed record keeps its item and its id.
 pub paired_less : (old new : HashTable) (k n : ℕ) (indices : List ℕ) → Paired old k → Removes old indices new n → Paired new k
-paired_less old new k _ indices (own, one) (_, long, _, each, _, _) =
-    ((λ n s at.
+paired_less old new k _ indices (count, own) (_, long, _, each, _, _) =
+    (long ∙ count,
+      λ n s at.
         let (r, before, item, id) = back n s at in
-        let (own_item, low) = own n r before in
-        (item ∙ own_item ∙ ap (λ i. Some i) (sym id), omega (low, id))),
-      λ n j s u at at' same.
-        let (r, before, _, id) = back n s at in
-        let (q, before', _, id') = back j u at' in
-        one n j r q before before' (sym id ∙ same ∙ id'))
+        (item ∙ (own n r before).0, id ∙ (own n r before).1))
   where
     kept_facts : (buckets : List (Option ℕ)) (c : Bool) (f : Option ℕ × Option ℕ × ℕ)
         → ((cond c (out buckets f) f).1 ≡ f.1) × ((cond c (out buckets f) f).2 ≡ f.2)
