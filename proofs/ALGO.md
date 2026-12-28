@@ -1,12 +1,21 @@
 # Proofs of `scx-algo`: state
 
-The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-landed2`
-of SCX, which is not public. It contains the public `main` up to `1b3b7bdc94`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
+The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-landed3`
+of SCX, which is not public. It contains the public `main` up to `9a0694406f`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
 
 - `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
 - `scx-num`: `predicates.rs` (SCX PR #877, a draft, has this text), and `Expansion::pow2` in `expansion.rs`, which has an assert and a wrapping addition.
 
-All other files of the two crates have the text of `1b3b7bdc94`.
+All other files of the two crates have the text of `9a0694406f`.
+
+The proofs do not have all of this text yet, and the comparison agrees for 54 of the 76 units:
+
+- `affine` has the older `Affine::inverse`, and `plane_frames` the older `own_direction`. SCX #950 changed the two.
+- `datum` has an older test for parallel directions.
+- 19 more units fail only because `math.rs` has new items for #950 that no unit names: the type `Wide` with its operations, `Mul` of `Affine`, and one
+  import. The comparison finds no other difference in these units: `arcs2d`, `cylinder_circle`, `extents`, `geom`, `global_solve`, `line_rest`,
+  `local_solve1d`, `local_solve_nd`, `matrix`, `ode`, `periodic_extent1d`, `placement_chain`, `polynomial`, `pseudo_box`, `ranges`, `solution`, `tolerances`,
+  `trig` and `vectors`.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py` or in `proofs/units.py`.
 `python3 proofs/compare.py` alone needs no other repository.

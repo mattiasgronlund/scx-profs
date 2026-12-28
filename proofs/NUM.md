@@ -2,7 +2,8 @@
 
 Coverage at `15d2deb`: 1515 of the 1603 functions outside `fmath` (94.5 %), and 94.6 % of the lines.
 
-"The text agrees" means that `python3 proofs/compare.py --scx DIR --part algo` finds no difference. `ALGO.md` says which Rust text `DIR` has. A crate can have
+"The text agrees" means that `python3 proofs/compare.py --scx DIR --part algo` finds no difference. `ALGO.md` says which Rust text `DIR` has, and which units
+do not agree now because of the new `Affine::inverse` on SCX `main`. A crate can have
 functions that no rule of the tool accepts: its `unit.py` names each of them with the cause (for example 2 functions of `dense` and 4 of `arcs2d`).
 
 The numbers are code lines in function bodies, without comments and tests. `ALGO.md` has the state of `line` and of the first part of `matrix`.
@@ -35,18 +36,20 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 | `jet/interval.rs` | 29 | 158 | proved, with laws of analysis; the text agrees |
 | `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | proved (crate `jet_surface`); the text agrees but for `SurfaceJet::iter` |
 | `union_find.rs` | 2 | 18 | proved; the text agrees |
-| `matrix.rs` | 33 | 795 | proved, but `sv_decompose` has no promise on the product `U W V^T`; the text agrees |
+| `matrix.rs` | 33 | 795 | proved; for `sv_decompose` the promise on the product `U W V^T` is only for exact numbers (`factors_law`); the text agrees |
 
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
-Proofs exist for the changes to `scx-num` in the open SCX PRs #950, #970, #976, #997, #1011 and #1026, but they are not in this repository yet. They are for the
+SCX #950 and #970 are on `main`. The proofs here have the new text of `Vec3::rotate_vec_about_axis` and `Matrix::sv_decompose` (#950) and of `Matrix::jacobi`
+(#970). They do not have the new `Affine::inverse` and `own_direction` of #950 yet, and `ALGO.md` says what this does to the comparison.
+
+Proofs exist for the changes to `scx-num` in the open SCX PRs #976, #997, #1011 and #1026, but they are not in this repository yet. They are for the
 text of each PR, with limits that the unit files will name. The changes of these PRs in other crates have no proof, and a text that changes before it lands
 needs a new proof.
 
-The PRs change these functions: #950 `Affine::inverse`, `Vec3::rotate_vec_about_axis`, `own_direction` and `Matrix::sv_decompose`; #970 `Matrix::jacobi`;
-#976, on top of #894, `dual_qp`; #997 `Extent1d::periodic_wrap`; #1011 `ParamDomain::wrapped`; #1026 `Frame::transformed`. The proofs here are about the texts
-before these PRs.
+The PRs change these functions: #976, on top of #894, `dual_qp`; #997 `Extent1d::periodic_wrap`; #1011 `ParamDomain::wrapped`; #1026 `Frame::transformed`.
+The proofs here are about the texts before these PRs.
 
 All of `frame.rs` is proved in the crate `affine`. `cone_bound_to`, `same`, `count_u8`, `count_str` and the rest of `line.rs` (crate `line_rest`) are proved.
 
@@ -60,7 +63,7 @@ value it gives.
 `certified.rs` is complete (crate `certified`, 18 functions), and the text agrees.
 
 The SCX issue https://github.com/tangency-labs/scx/issues/878 is about `Affine::inverse`, `rotate_vec_about_axis` and `sv_decompose`. The SCX pull request
-https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direction`. The proofs of the four functions must follow when it is on `main`.
+https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direction`. It is on `main`. The proofs of `Affine::inverse` and `own_direction` must follow.
 
 ## Differences between doc comments and code
 
@@ -84,6 +87,7 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   repaired it. Other promises have conditions too: the laws in `proofs/periodic_extent1d` name them. Only comparison tests call this module and `transform.rs`.
 - `InvSqrtSeries::update` asks that `x` holds the lower coefficients. It also needs that the lower coefficients are computed before or in the same
   call: x = 1 + 2s with the order 2 before the order 1 gives 1, -1, 0, and the correct series is 1, -1, 3/2. Only tests call it.
+- The next three items are about the text before SCX #950, which repaired them and is on `main`.
 - `Affine::inverse` gives `Some` with a map that is not finite for a uniform scale of 1e-103, and entries of 0 for 1e103: the test of `is_regular` scales
   the entries, and the determinant after it does not.
 - `Vec3::rotate_vec_about_axis`: "`axis` need not be unit length" is false for a very short or a very long axis. A quarter turn of Y about
@@ -156,7 +160,7 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   0x1.6aea5a0a056f1p+1019, 0x1.e766e99ac3499p+1023) has an exact length that rounds to infinity, and the answer is `f64::MAX`. The opposite case exists too.
   `Affine::transformed_box` gives `None` also for infinite entries and for an overflow, and `Affine::apply_axis` refuses the finite direction (1e200, 1e200, 0).
 - `Vec3::rotate_vec_about_axis` gives the vector back without a turn if its part square to the axis is shorter than 1e-12: (1e-13, 0, 0) about Z by 90 degrees
-  stays (1e-13, 0, 0). The doc comment does not say this. The absolute error is at most 2e-12.
+  stays (1e-13, 0, 0). Since #950 the doc comment says this. The absolute error is at most 2e-12.
 - `UnitVec3`: "its square within `EFF_ZERO_SQ` of 1" is false: `(3, 1, 2).normalized()` is 8.9e-17 from 1, and the limit is 1e-24. The proved limit is 2^-49.
   `Frame::from_axes` accepts an axis that is 9.15 * 2^-52 from 1, which is outside 2^-49.
 - `Vec3::make_unit_ortho_vectors` with a reference that is almost parallel to `self`: the first and the third axis are not square. A real case has a dot product of
@@ -225,7 +229,8 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   point (2s, s, 0) gives 0.0 for s = 1e78, 1e100 and 1e153, but pi/4 for 1e77 and 1e160. A line of 1e150 with a gap of 1e160 gives (NaN, NaN). Only tests call it.
 - `certified::scaled`: the bound is too small by the relative part 1.85e-17 for some products of size 2^-970 or less (`gamma(1) * |value|` is subnormal).
 
-- `Affine::inverse` (SCX #950, repeated with the real Rust code):
+- `Affine::inverse` (an earlier text of SCX #950, repeated with the real Rust code). In this item, `main` is the text before #950. The text that landed is
+  different again, and these cases were not repeated with it:
   - The calculated determinant can be exactly 0 for a map with the verdict `Yes` (cancellation; two such maps are known). `main` then gives infinite entries, #950 gives
     `None`. It can be 0 or have the wrong sign only if the exact scaled determinant is at most 247/2^53. This is proved for the text of #950, but the proof is not in
     this repository yet. No map with a wrong sign is known.

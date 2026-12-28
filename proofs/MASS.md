@@ -4,10 +4,16 @@ The subject is the certified volume of SCX: `enclose_volume` and `volume_sign` i
 must be in it. These proofs are work in progress. **There is no proof yet that a complete range holds the volume of a body.** The proofs cover
 the parts below, and each crate builds with no open goal.
 
-The Rust text is that of SCX commit `3c5dafa1b9`, but for the crates that are about repairs. The repairs are pull requests that are not in SCX
-`main` yet: `mass_closed` is about SCX #962, `mass_slivers` about SCX #1020, `mass_joins` about SCX #1020 and #1029, and `mass_strip` and `mass_patch`
-about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. `mass_cuts` is about SCX commit
-`ccb5e8e6ef`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a closed net. The file `pairs.py` of a crate has the commit.
+`mass_sum`, `mass_series` and `mass_closed` have the text of SCX `main` at `9a0694406f`. The repair SCX #962 of `closed.rs` is on `main`, with a change by the
+maintainers (`f97ba8891c`), and `mass_closed` is about that commit.
+
+The other crates are about repairs in pull requests that are open: `mass_slivers` about SCX #1020, `mass_joins` about SCX #1020 and #1029, and `mass_strip` and
+`mass_patch` about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. `mass_cuts` and
+`mass_slit` are about SCX commit `ccb5e8e6ef`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a closed net, and that of a slit
+in a face. `curve_eval` is about SCX #1080. The file `pairs.py` of a crate has the commit.
+
+The text of `breaks.rs`, `enclose.rs` and `patch.rs` on `main` differs from that of these crates by the open pull requests and by one more change: SCX #927
+put the method `Surface::net` in the place of the function `net_of`. The two have the same result.
 
 A separate review looked for contracts that say less than their text. Three clauses were repaired. "Proved" here never
 means that a range is narrow: the whole line is always a correct answer.
@@ -25,6 +31,7 @@ means that a range is narrow: the whole line is always a correct answer.
 | `breaks.rs`: `told` and `net_lines`; `enclose.rs`: `rough`, `long`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line of any copy of the net is inside a part (see below). For a surface that is not a net, nothing is said about its lines | yes, `pairs.py` |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | yes, `pairs.py` |
 | `enclose.rs`: `slivers`, `net_range`, `spans_over` and `span_range` | `mass_slivers` | the range of a sliver holds its part of the cell, also with a corner of the trim inside (see below) | yes, `pairs.py` |
+| `patch.rs`: `coeffs2`, with `hodograph_boxes` of `crates/scx-curve/src/hull.rs` and the other functions that it calls | `curve_eval` | for a continuous curve without weights and a range with a length in the domain, the ranges hold the point and the derivatives of the curve, also on the two sides of a knot inside. A curve with weights, and `Curve2::OnChart`, are not covered | `pairs.py` compares only `hodograph_boxes` and two short functions. The other functions have a proof, but no program compares their text |
 | `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | yes, `pairs.py` |
 
 `DIR` is an SCX checkout that has the commits. Two programs compare the Rust text with the proved text, token by token:
@@ -112,7 +119,8 @@ The contracts have the text of `cuts` and `long` of the code, not a premise in t
 - `specs/Witness.antt`: an example with a corner inside a sliver meets all premises.
 
 **Open premise:** `Spanwise` in `specs/Curve.antt`. It says that `patch::coeffs2` returns such a hull. Its place in the code is `centred_in` (`patch.rs`),
-`Curve2::enclose_derivs_over`, `NurbsCurve::pieces` and `hull_with`. No proof has the text of these functions. The range of `span_g` over one knot span of the
+`Curve2::enclose_derivs_over`, `NurbsCurve::pieces` and `hull_with`. `curve_eval` has a copy of these functions for a curve without weights, and `spanwise_of` in its
+`specs/Path.antt` proves `Spanwise` for that copy. For other curves the premise is open. The range of `span_g` over one knot span of the
 surface is a premise too, and so is a sum in `span_range` that does not overflow.
 
 `mass_cuts` is about the lines of a net with a period. A line on the copy `m` is the float `k + m * period` of an inner knot `k`, if it is strictly between
