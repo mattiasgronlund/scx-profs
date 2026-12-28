@@ -1,0 +1,242 @@
+-- What `plane_nearest_points` gives: the steps of the code in its order, from the power of two of the largest difference to
+-- the plane. The code scales with `scale_by_pow2`, and the promise of that function is a relation and not a formula. So this
+-- is a relation too: it names the scaled values, and each other value is a formula of them.
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, lit
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.datum.specs.Formulas use Answer, ForMade, finite_points, frame, linear_of, next, or_error, plane_through_points
+from Rattle.affine.types use Frame
+from Rattle.datum.specs.Clear use IsNormalOfPoints
+from Rattle.datum.specs.Frames use Good
+from Rattle.datum.specs.Held use AimsFromPoints, HoldsThree, IfOk
+from Rattle.datum.specs.Refused use DecidesOnLine, PlaneThroughPointsFails
+from Rattle.datum.types use DatumError, Tolerances
+from Rattle.fmath_dd.specs.Promises use power
+from Rattle.plane_nearest.specs.Formulas use count_of, epsilon, first_well_away, measured, most_of, spreads, sum_of, two, widest
+from Rattle.plane_nearest.types use FittedPlane
+from Rattle.rational.specs.Scaling use IsScaledBy
+from Rattle.vectors.specs.Formulas use cross, direction, dot, gap, has_direction, length, minus, moved, one, plus, reversed, root, scaled, zero
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, binary64, eq, finite, le, lt
+from RattleFloats.Value use IsFinite, least_normal, val
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, ◌≤ℤ◌
+from native.List use length as count
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, 𝟘, ◌≤◌, ◌<◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from RattleLanguage.Options use all, any
+from std.List use List, map, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- Steps that can fail
+
+-- After a step that fails, its error is the answer. After a step with a value, the answer is as `F` tells of that value.
+abbrev pub Then : {A B : Type 0} → Answer A → (A → Answer B → Type 0) → Answer B → Type 0
+Then (Ok a) F r = F a r
+Then (Err e) _ r = r ≡ Err e
+
+-- This error if the test does not hold
+abbrev pub test : Bool → DatumError → Answer (Unit {0})
+test true _ = Ok tt
+test false e = Err e
+
+-- ---- The scale
+
+-- 2 ^ e is the power of two next to the size, and not above it. For a subnormal size `e` is -1023, so 2 ^ e is above it.
+pub record IsTopPower (size : Float) (e : ℤ) : Type 0 where
+  pub finite : IsFinite size
+  pub some : 𝟘 < val size
+  pub least : negsuc 1022 ≤ℤ e
+  pub most : e ≤ℤ pos 1023
+  pub above : val size < nat 2 Q.* power e
+  pub normal : least_normal binary64 ≤ val size → power e ≤ val size
+  pub subnormal : val size < least_normal binary64 → e ≡ negsuc 1022
+
+abbrev pub IsScaledVector : Vec3 Float → ℤ → Vec3 Float → Type 0
+IsScaledVector v e w = IsScaledBy v.x e w.x × IsScaledBy v.y e w.y × IsScaledBy v.z e w.z
+
+-- Each vector is the difference from the first point to the point at the same place, times 2 ^ -e.
+abbrev pub EachFrom : Point3 Float → ℤ → List (Point3 Float) → List (Vec3 Float) → Type 0
+EachFrom first e [] [] = Unit {0}
+EachFrom first e (p ∷ points) (q ∷ from_first) = IsScaledVector (gap p first) (neg_ℤ e) q × EachFrom first e points from_first
+EachFrom first e _ _ = ⊥
+
+-- ---- The centroid
+
+abbrev pub sums_of : List (Vec3 Float) → Vec3 Float
+sums_of list = record { x = sum_of (map (λ q. q.x) list); y = sum_of (map (λ q. q.y) list); z = sum_of (map (λ q. q.z) list); }
+
+abbrev pub centre_of : ℕ → List (Vec3 Float) → Vec3 Float
+centre_of n from_first = scaled (sums_of from_first) (one / count_of n)
+
+abbrev pub centred : ℕ → List (Vec3 Float) → List (Vec3 Float)
+centred n from_first = map (λ q. minus q (centre_of n from_first)) from_first
+
+-- ---- The rounding of the coordinates
+
+-- The least double above 0
+abbrev pub least_double : Float
+least_double = lit 1
+
+-- The largest size of a coordinate, and 0 for a coordinate that all points share
+abbrev pub size_along : (Point3 Float → Float) → Point3 Float → List (Point3 Float) → Float
+size_along of first points = cond (all (λ p. eq (of p) (of first)) points) zero (most_of (map (λ p. abs (of p)) points))
+
+abbrev pub IsRoundingAlong : (Point3 Float → Float) → Point3 Float → ℤ → List (Point3 Float) → Float → Type 0
+IsRoundingAlong of first e points r =
+    (a b : Float) × IsScaledBy (size_along of first points * epsilon) (neg_ℤ e) a × IsScaledBy least_double (neg_ℤ e) b × (r ≡ a + epsilon + b)
+
+abbrev pub IsRounding : Point3 Float → ℤ → List (Point3 Float) → Vec3 Float → Type 0
+IsRounding first e points r =
+    IsRoundingAlong (λ p. p.x) first e points r.x × IsRoundingAlong (λ p. p.y) first e points r.y × IsRoundingAlong (λ p. p.z) first e points r.z
+
+abbrev pub sizes : Vec3 Float → Vec3 Float
+sizes v = record { x = abs v.x; y = abs v.y; z = abs v.z; }
+
+abbrev pub rounding_along : Vec3 Float → Vec3 Float → Float
+rounding_along rounding axis = dot (sizes axis) rounding
+
+-- Rounding may be all that the two sizes differ by.
+abbrev pub is_same : Vec3 Float → ℕ → Float × Vec3 Float → Float × Vec3 Float → Bool
+is_same rounding n a b = le (abs (a.0 - b.0)) (two * greatest (rounding_along rounding a.1) (rounding_along rounding b.1) * root (count_of n))
+
+-- ---- The directions
+
+-- The part of each vector that is square to a direction
+abbrev pub square_to : UnitVec3 → List (Vec3 Float) → List (Vec3 Float)
+square_to axis list = map (λ q. minus q (scaled axis.field-0 (dot axis.field-0 q))) list
+
+abbrev pub unit_or_none : Vec3 Float → Option UnitVec3
+unit_or_none v = cond (has_direction v) (Some (record { field-0 = direction v; })) None
+
+-- `CollinearPoints` if there is no vector, or one with no direction
+abbrev pub unit : Option (Vec3 Float) → Answer UnitVec3
+unit None = Err DatumError.CollinearPoints
+unit (Some v) = or_error DatumError.CollinearPoints (unit_or_none v)
+
+-- The plane along `long` and the first vector well away from it
+abbrev pub plane_along : List (Vec3 Float) → UnitVec3 → Answer (UnitVec3 × UnitVec3)
+plane_along from_first long =
+    next (unit (first_well_away (square_to long from_first))) (λ across.
+      next (unit (Some (cross long.field-0 across.field-0))) (λ normal. Ok (long, normal)))
+
+-- The longest direction and the normal. The first test is of the least and the middle size, the second one of the middle and
+-- the longest size.
+abbrev pub directions : Bool → Bool → List (Vec3 Float) → (thin long : Vec3 Float) → Answer (UnitVec3 × UnitVec3)
+directions true true from_first thin long = next (unit (first_well_away from_first)) (plane_along from_first)
+directions true false from_first thin long = next (unit (Some long)) (plane_along from_first)
+directions false true from_first thin long =
+    next (unit (Some thin)) (λ normal. next (unit (first_well_away (square_to normal from_first))) (λ long. Ok (long, normal)))
+directions false false from_first thin long = next (unit (Some long)) (λ long. next (unit (Some thin)) (λ normal. Ok (long, normal)))
+
+-- ---- The test for a line
+
+abbrev pub sixty_four : Float
+sixty_four = lit 4634204016564240384
+
+-- 64 times the rounding of a coordinate of a part off the line: its own, and that along the line
+abbrev pub clear_of : Vec3 Float → UnitVec3 → Vec3 Float
+clear_of rounding long = scaled (plus rounding (scaled (sizes long.field-0) (rounding_along rounding long.field-0))) sixty_four
+
+abbrev pub is_clear : Vec3 Float → Vec3 Float → Bool
+is_clear clear q = (lt clear.x (abs q.x) || lt clear.y (abs q.y)) || lt clear.z (abs q.z)
+
+-- A coordinate of a centred point is clear of the line.
+abbrev pub spans : Vec3 Float → UnitVec3 → List (Vec3 Float) → Bool
+spans rounding long centred = any (is_clear (clear_of rounding long)) (square_to long centred)
+
+abbrev pub farthest_off : UnitVec3 → List (Vec3 Float) → Float
+farthest_off long centred = most_of (map length (square_to long centred))
+
+-- ---- The frame
+
+abbrev pub facing_up : UnitVec3 → Vec3 Float → UnitVec3
+facing_up normal side = record { field-0 = cond (lt (dot normal.field-0 side) zero) (reversed normal.field-0) normal.field-0; }
+
+-- `x` and the normal: `x` from the first point towards the first one well away from it, and the first one well off that line
+-- to its left
+abbrev pub oriented : UnitVec3 → List (Vec3 Float) → Answer (UnitVec3 × UnitVec3)
+oriented normal from_first =
+    next (unit (first_well_away (square_to normal from_first))) (λ x.
+      next (or_error DatumError.CollinearPoints (first_well_away (map (cross x.field-0) (square_to normal from_first)))) (λ side.
+        Ok (x, facing_up normal side)))
+
+-- ---- The whole function
+
+-- The largest coordinate of a difference from the first point
+abbrev pub reach_of : Point3 Float → List (Point3 Float) → Float
+reach_of first points = widest (λ p. gap p first) points
+
+-- The scaled values: `from_first` are the differences times 2 ^ -e, `rounding` is that of their coordinates, and the last three
+-- are the sizes and the directions of the spreads of the centred points, the least one first.
+pub record IsScaling (first : Point3 Float) (points : List (Point3 Float)) (e : ℤ) (from_first : List (Vec3 Float)) (rounding : Vec3 Float)
+    (thin middle long : Float × Vec3 Float) : Type 0 where
+  pub top : IsTopPower (reach_of first points) e
+  pub each : EachFrom first e points from_first
+  pub rounds : IsRounding first e points rounding
+  pub sorted : spreads (centred (count points) from_first) ≡ thin ∷ middle ∷ long ∷ []
+
+-- With `x` and the normal: the frame at the centroid, and the distances from its plane
+abbrev pub IsMadeWith : Point3 Float → List (Point3 Float) → ℤ → List (Vec3 Float) → UnitVec3 × UnitVec3 → Answer FittedPlane → Type 0
+IsMadeWith first points e from_first (x, normal) result =
+    (back : Vec3 Float) × IsScaledVector (centre_of (count points) from_first) e back
+    × (result ≡ next (frame (moved first back) normal x) (λ f. measured f points))
+
+-- With the longest direction and the normal: the test for a line, and the rest
+abbrev pub IsMadeAlong : Point3 Float → List (Point3 Float) → Float → ℤ → List (Vec3 Float) → Vec3 Float → UnitVec3 × UnitVec3 → Answer FittedPlane → Type 0
+IsMadeAlong first points linear e from_first rounding (long, normal) result =
+    (far : Float) × IsScaledBy (farthest_off long (centred (count points) from_first)) e far
+    × Then (test (not (le far linear || not (spans rounding long (centred (count points) from_first)))) DatumError.CollinearPoints) (λ _.
+        Then (oriented normal from_first) (IsMadeWith first points e from_first)) result
+
+-- With the scaled values
+abbrev pub IsMadeOf : Point3 Float → List (Point3 Float) → Float → ℤ → List (Vec3 Float) → Vec3 Float →
+      (thin middle long : Float × Vec3 Float) → Answer FittedPlane → Type 0
+IsMadeOf first points linear e from_first rounding thin middle long result =
+    Then (directions (is_same rounding (count points) thin middle) (is_same rounding (count points) middle long) from_first thin.1 long.1)
+      (IsMadeAlong first points linear e from_first rounding) result
+
+-- For four points or more, all finite, from the first one
+abbrev pub IsNearestOfMany : Point3 Float → List (Point3 Float) → Float → Answer FittedPlane → Type 0
+IsNearestOfMany first points linear result =
+    Then (test (finite (reach_of first points)) DatumError.NotFinite) (λ _.
+      Then (test (not (eq (reach_of first points) zero)) DatumError.CollinearPoints) (λ _ result.
+        (e : ℤ) × (from_first : List (Vec3 Float)) × (rounding : Vec3 Float) × (thin middle long : Float × Vec3 Float)
+        × IsScaling first points e from_first rounding thin middle long × IsMadeOf first points linear e from_first rounding thin middle long result)) result
+
+-- All that `plane_through_points` promises of its answer: its steps, the axes, the three points in the plane, the direction of the
+-- normal, the cause of each error, and the distance that decides for a line
+abbrev pub IsPlaneThrough : (a b c : Point3 Float) → Tolerances → Answer Frame → Type 0
+IsPlaneThrough a b c tol plane =
+    ForMade (IsNormalOfPoints a b c) (λ m. plane ≡ plane_through_points m a b c tol)
+    × Good plane × IfOk (HoldsThree a b c) plane × IfOk (AimsFromPoints a b c) plane
+    × elim plane [ | Ok _ ↦ Unit {0} | Err e ↦ PlaneThroughPointsFails a b c tol e ]
+    × DecidesOnLine a b c (linear_of tol) plane
+
+-- For three points, the answer of `plane_through_points` with the distances: the frame has the same bits, and an error comes back.
+abbrev pub IsNearestOfThree : (a b c : Point3 Float) → Tolerances → Answer FittedPlane → Type 0
+IsNearestOfThree a b c tol result =
+    (plane : Answer Frame) × IsPlaneThrough a b c tol plane × (result ≡ next plane (λ f. measured f (a ∷ b ∷ c ∷ [])))
+
+-- For finite points, by their number
+abbrev pub IsNearestOfFinite : List (Point3 Float) → Tolerances → Answer FittedPlane → Type 0
+IsNearestOfFinite [] tol result = ⊥
+IsNearestOfFinite (_ ∷ []) tol result = ⊥
+IsNearestOfFinite (_ ∷ _ ∷ []) tol result = ⊥
+IsNearestOfFinite (a ∷ b ∷ c ∷ []) tol result = IsNearestOfThree a b c tol result
+IsNearestOfFinite (first ∷ b ∷ c ∷ d ∷ points) tol result = IsNearestOfMany first (first ∷ b ∷ c ∷ d ∷ points) (linear_of tol) result
+
+abbrev pub has_three : List (Point3 Float) → Bool
+has_three (_ ∷ _ ∷ _ ∷ _) = true
+has_three _ = false
+
+abbrev pub is_valid : Float → Bool
+is_valid linear = finite linear && le zero linear
+
+abbrev pub IsNearestPlane : List (Point3 Float) → Tolerances → Answer FittedPlane → Type 0
+IsNearestPlane points tol result =
+    Then (test (is_valid (linear_of tol)) DatumError.NotFinite) (λ _.
+      Then (test (has_three points) DatumError.TooFewPoints) (λ _.
+        Then (test (finite_points points) DatumError.NotFinite) (λ _. IsNearestOfFinite points tol))) result
