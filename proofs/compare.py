@@ -487,6 +487,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 231. `g(&mut v);` is `v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));`, where `v` is a name, by the text of `g` in `fixed`. The parameter of `g` is a `&mut [[Real; 2]]`. `g` has two branches with this
     sort. The one has `A::total_cmp` and the other `B::total_cmp`, and `rattle_only` shows that each of them is `f64::total_cmp`, as in rule 130. So the two branches do the same, and only their contracts are different.
     The rule is only for two files without an own `sort_by`, `then`, `iter` or `any`.
+235. `static N: T = E;` of a Rust file is `const N: T = E;`. It has no `mut`, no `pub` and no attribute, and `T` has only arrays, `f64` and integer types. So no code can change it, and it has no destructor: each read of `N`
+    gives the value of `E`, as for the constant. The two are different only in their address: a `static` has one, and a constant can have more. So the rule refuses a Rust file that has `ptr`, `addr_of`, `as_ptr`, a raw pointer or another
+    name of `STATIC_PLACES`, or `&N` alone. `&N[..]`, `N.get(i)` and a row that they give, also as a `&'static [f64]`, are permitted: the two texts then give a slice with the same values. This says nothing about its address. `consts` names each `static` of the file.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -1015,6 +1018,8 @@ def items_from(ts, i, stop, rattle, owner, generic=False):
             kind, name = "fn", ts[i + 2][1]
             start = i if generic else i + 1  # rule 70
         if generic:
+            if kind == "static" and not rattle and not owner and stands(ts, start, attributes):
+                kind, ts = "const", [*ts[:start], word("const"), *ts[start + 1 :]]
             if kind not in GENERIC_KINDS and not (kind == "ghost" and rattle):
                 raise Differs(f"a file has an item that no rule covers: {show(ts[i:i + 6])}")
             if kind == "ghost":
@@ -1075,6 +1080,31 @@ def without_effect(ts):  # rule 199
     """Whether a `const _` only has code that the compiler runs: no item in it is of the whole program, and each macro is one of `core` that checks."""
     calls = {ts[k][1] for k in range(len(ts) - 1) if ts[k][0] == "id" and ts[k] not in KEYWORDS and ts[k + 1] == ("p", "!")}
     return calls <= {"assert", "debug_assert", "matches"} and not any(word(k) in ts for k in ("impl", "macro_rules", "extern", "static", "unsafe", "include")) and P["#"] not in ts
+
+
+# Names of Rust that can show the address of a value.
+STATIC_PLACES = {word(k) for k in ("ptr", "addr_of", "addr_of_mut", "as_ptr", "as_ptr_range", "as_mut_ptr", "raw", "NonNull", "transmute", "addr", "unsafe")}
+
+
+def stands(ts, i, attributes):  # rule 235
+    """Whether the `static` at `i` is a constant for each function of the file: no code can change it, and none can see where it is."""
+    if attributes or ts[i - 1] in (word("pub"), P[")"]) or starts(ts, i, "static mut") or ts_at(ts, i + 2) != P[":"]:
+        return False
+    name, stop = ts[i + 1], find(ts, (P["="],), i)
+    plain = {P["["], P["]"], P[";"], word("f64"), *(word(k) for k in WHOLE)}
+    if not all(t in plain or t[0] == "i" for t in ts[i + 3 : stop]):
+        return False
+    alone = any(t == P["&"] and ts_at(ts, k + 1) == name and ts_at(ts, k + 2) not in (P["["], P["."]) for k, t in enumerate(ts))
+    return not alone and not any(t in STATIC_PLACES or t == ("p", "*") and ts_at(ts, k + 1) in (word("const"), word("mut")) for k, t in enumerate(ts))
+
+
+def all_compared(unit, file):  # rule 235
+    """`consts` names each `static` of a Rust file."""
+    ts, i = list(lex(unit.text[file], True)[0]), 0
+    while i < len(ts):
+        if ts[i] == word("static") and not any(f == file and word(n) == ts[i + 1] for (_, n), f in unit.consts.items()):
+            raise Differs(f"a file has an item that no rule covers: {show(ts[i : i + 6])}")
+        i = end(ts, i) if ts[i] in CLOSE else i + 1
 
 
 # What a file of a generic unit can have. `scope` gives the errors for the forms inside.
@@ -8284,6 +8314,7 @@ def compare(unit):
             check(f"{name} ({f})", lambda: another_item(unit, file, name, used))
         for file in unit.rust:
             check(f"the traits of {file}", lambda: left_out(unit, file))
+            check(f"each `static` of {file}", lambda: all_compared(unit, file))
         for file in unit.rattle if not errors else ():
             check(unit.rattle[file], lambda: whole_generic(unit, file, used))
         if errors:
@@ -13849,6 +13880,63 @@ def in_pairs():  # rule 231
     return out + [sorted_pairs(IN_PAIRS, "lib", f, rust[:-3], ts, 1) is None]
 
 
+STANDING_RUST = """
+/// The first rows.
+static ROWS: [[f64; 3]; 2] = [[1.0, 2.0, 0.0], [3.0, 4.0, 5.0]];
+pub fn entry(n: usize, k: usize) -> f64 { match ROWS.get(n) { Some(row) => row.get(k).copied().unwrap_or(0.0), None => 0.0 } }
+pub fn first() -> &'static [f64] { &ROWS[0] }
+"""
+STANDING_RATTLE = """
+const ROWS: [[Real; 3]; 2] = [[1.0, 2.0, 0.0], [3.0, 4.0, 5.0]];
+#[total]
+pub fn entry(n: usize, k: usize) -> Real { match ROWS.get(n) { Some(row) => row.get(k).copied().unwrap_or(0.0), None => 0.0 } }
+#[total]
+pub fn first() -> &'static [Real] { &ROWS[0] }
+"""
+STANDING = Unit(
+    name="kept",
+    generic=True,
+    rust={"kept": "crates/scx-num/src/kept.rs"},
+    rattle={"lib": "proofs/kept/src/lib.rt"},
+    functions={("lib", "entry"): "kept", ("lib", "first"): "kept"},
+    consts={("lib", "ROWS"): "kept"},
+    imports={"kept": {}},
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    complete=("kept",),
+    text={"kept": STANDING_RUST, "lib": "use core::num::MaybeNan;\ntype Real = MaybeNan<f64>;\n" + STANDING_RATTLE},
+)
+_STATIC, _FIRST = "static ROWS: [[f64; 3]; 2]", "{ &ROWS[0] }"
+STANDING_FINE = (
+    (235, "kept", ("static ROWS", "const ROWS")),
+    (235, "*", ("[3.0, 4.0, 5.0]", "[3.0, 4.0, 6.0]")),
+    (235, "*", ("&ROWS[0]", "&ROWS[1]")),
+)
+STANDING_WRONG = (
+    (235, "kept", _STATIC, "static mut ROWS: [[f64; 3]; 2]", "an item that no rule covers"),
+    (235, "kept", _STATIC, "pub static ROWS: [[f64; 3]; 2]", "an item that no rule covers"),  # Another file could use the address.
+    (235, "kept", _STATIC, "pub(crate) static ROWS: [[f64; 3]; 2]", "an item that no rule covers"),
+    (235, "kept", _STATIC, "#[no_mangle] static ROWS: [[f64; 3]; 2]", "an item that no rule covers"),
+    (235, "kept", _STATIC, '#[link_section = "a"] static ROWS: [[f64; 3]; 2]', "an item that no rule covers"),
+    (235, "kept", _STATIC, "static ROWS: Cell<[[f64; 3]; 2]>", "an item that no rule covers"),
+    (235, "kept", _STATIC, "static ROWS: [AtomicU64; 2]", "an item that no rule covers"),
+    (235, "kept", _STATIC, "static ROWS: OnceLock<[[f64; 3]; 2]>", "an item that no rule covers"),
+    (235, "kept", _STATIC, "static ROWS: &[[f64; 3]; 2]", "an item that no rule covers"),
+    (235, "kept", _STATIC, "static ROWS: [[f32; 3]; 2]", "an item that no rule covers"),
+    (235, "kept", _FIRST, "{ if core::ptr::eq(&ROWS[0], &ROWS[1]) { &ROWS[1] } else { &ROWS[0] } }", "an item that no rule covers"),
+    (235, "kept", _FIRST, "{ let _ = core::ptr::addr_of!(ROWS); &ROWS[0] }", "an item that no rule covers"),
+    (235, "kept", _FIRST, "{ let _ = &ROWS[0] as *const [f64; 3]; &ROWS[0] }", "an item that no rule covers"),
+    (235, "kept", _FIRST, "{ let _ = ROWS.as_ptr(); &ROWS[0] }", "an item that no rule covers"),
+    (235, "*", "{ &ROWS[0] }", "{ let rows = &ROWS; &rows[0] }", "an item that no rule covers"),  # `rows` could go to a test of its address.
+    (235, "kept", "[3.0, 4.0, 5.0]", "[3.0, 4.0, 6.0]", "the constants are not"),
+    (235, "lib", "[3.0, 4.0, 5.0]", "[3.0, 4.0, 6.0]", "the constants are not"),
+    (235, "kept", "&ROWS[0]", "&ROWS[1]", "the bodies"),
+    (235, "lib", "const ROWS", "static ROWS", "an item that no rule covers"),
+    (235, "kept", "static ROWS", "static MORE: f64 = 0.0; static ROWS", "an item that no rule covers: static MORE"),  # A second item in one text.
+    (235, "lib", "const ROWS", "const MORE: Real = 0.0; const ROWS", "MORE"),
+)
+
+
 def examples():
     every = (
         ("22 to 34", EXAMPLE, FINE, WRONG),
@@ -13878,6 +13966,7 @@ def examples():
         ("213", NESTED, NESTED_FINE, NESTED_WRONG),
         ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
         ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
+        ("235", STANDING, STANDING_FINE, STANDING_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
