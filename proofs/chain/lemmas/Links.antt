@@ -1,0 +1,563 @@
+-- A walk along a chain of any number of links, with gaps at the joints, against a point on a line of one of the links.
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌
+use Prim.Native.Nat as N
+from Rattle.chain.specs.Joined use AreJoined, AreNear, IsEven, IsReturnedOver, IsSummed, all_lengths, joint_slack, start_at, start_of, stop_at
+from Rattle.chain.specs.Lemmas.Along use Bound, count_is, extra, finite_not, first_zero, grows, line_way, pace, run_in, stops_after
+from Rattle.chain.specs.Lemmas.Nearby use Has, has_split, nearest_is
+from Rattle.chain.specs.Lemmas.Nearing use Fits, IsShareOf, share_fine
+from Rattle.chain.specs.Lemmas.Parts use InPart, full_lines, holds
+from Rattle.chain.specs.Lemmas.Reach use each_same
+from Rattle.chain.specs.Lemmas.Returning use clamped_at, one_is, quotient_at, zero_fits
+from Rattle.chain.specs.Lemmas.Segments use moved_by, wider
+from Rattle.chain.specs.Lemmas.Totals use one_more
+from Rattle.chain.specs.Lemmas.Walked use AreSteps, Reads, Stop, count, count_up, line_from, line_to, loose, pick_step, share_at, side_on, stop_to, walk_from, walk_meets, walk_to, walked_to
+from Rattle.chain.specs.Nearest use IsBack, IsNoNearer, IsWithin, length_after, lines_of, slack
+from Rattle.chain.specs.OnPath use EachOf, Line, way_along
+from Rattle.chain.specs.Places use clamped, farther_on, last_point, neighbours, on_links, on_path, on_piece, place_of, points_of, share_of, shared
+from Rattle.chain.types use Chain, Link
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.geom.specs.Lemmas.FloatSigns use Held, zero_held
+from Rattle.vectors.specs.Formulas use one, zero
+from Rattle.vectors.specs.Lemmas.Finite use zero_is
+from Rattle.vectors.specs.Lemmas.Near use rounded, small
+from Rattle.vectors.specs.Lemmas.Steps use At, minus_at, own, plus_at, times_at
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, fits, le, lt
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use le_iff, mul_val, sub_val
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleSep.Proofs.Ieee.Fits use mul-fits, sub-fits
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from native.List use length
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌ as ◌≺◌, ◌≤◌
+from reals.Rational.RatLaws use mul-inv, nat_mono, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One link
+
+-- What the walk along the chain needs from the path of a link of the length `len`, for one coordinate: between two places it changes by at most
+-- `K` times the length between them, and `E`.
+abbrev pub Smooth : (f : Point3 Float → Float) (end : Point3 Float) (K E : ℚ) → List (Point3 Float) → Float → Type 0
+Smooth f end K E points len =
+    IsFinite len × (1 // (2 ^ 400) ≤ val len)
+    × ((t : Float) → IsShareOf t
+      → (abs (val (f (on_piece end (shared points) t)) - val (f (start_at end points))) ≤ K * (val t * val len) + E)
+        × (abs (val (f (stop_at end points)) - val (f (on_piece end (shared points) t))) ≤ K * ((𝟙 - val t) * val len) + E)
+        × ((on : Line) → Has on (neighbours (shared points)) → (s h : ℚ) → 𝟘 ≤ s → s ≤ 𝟙 → abs (val t * val len - share_at on s * val len) ≤ h
+          → abs (val (f (on_piece end (shared points) t)) - side_on f on s) ≤ K * h + E))
+    × (abs (val (f (stop_at end points)) - val (f (start_at end points))) ≤ K * val len + E)
+    × ((on : Line) → Has on (neighbours (shared points)) → (s : ℚ) → 𝟘 ≤ s → s ≤ 𝟙
+      → (𝟘 ≤ share_at on s) × (share_at on s ≤ 𝟙) × (abs (side_on f on s - val (f (start_at end points))) ≤ K * (share_at on s * val len) + E)
+        × (abs (val (f (stop_at end points)) - side_on f on s) ≤ K * ((𝟙 - share_at on s) * val len) + E))
+
+last_is : (all run : Float) (a : Point3 Float) (rest : List (Point3 Float)) → last_point a (stops_after all run a rest) ≡ stop_at a rest
+last_is all run a [] = refl
+last_is all run a (b ∷ more) = last_is all (farther_on run (a, b)) b more
+
+abbrev rate : ℚ → ℚ
+rate k = (𝟙 + 1 // (2 ^ 40)) * k
+
+smooth_path : (f : Point3 Float → Float) → Reads f → (m k U : ℚ) (q : ℕ) → Fits m → Bound m f → 𝟘 ≤ k → (end : Point3 Float) (points : List (Point3 Float)) (len : Float)
+    → IsFinite len → 1 // (2 ^ 400) ≤ val len → 0 < length points → N.◌≤◌ (length points) q → EachOf (IsWithin m) points
+    → IsFinite (way_along points) → val (way_along points) ≤ k * val len → val (way_along points) ≤ nat (2 ^ 1000) → m + k * val len ≤ U
+    → Smooth f end (rate k) (nat q * (1 // (2 ^ 42) * U)) points len
+smooth_path f reads m k U q fit bound k0 end [] len _ _ some _ _ _ _ _ _ = absurd (omega some)
+smooth_path f reads m k U q fit bound k0 end (a ∷ rest) len Len low some few (A, others) All way high room =
+    (Len, low,
+      (λ t T_.
+        let up : val start.1 ≤ val t = lin (first & T_.1) (reify atom) unfold follows in tt in
+        let from = small _ _ (walk_from f reads m (pace all) (extra m all) fit P0 e0 start later steps t T_ up) in
+        let to = small _ _ (subst (λ z. abs (val (f z) - val (f (walked_to start later t))) ≤ pace all * (𝟙 - val t) + count later * extra m all + loose m (pace all)) (last_is all zero a rest)
+          (walk_to f reads m (pace all) (extra m all) fit P0 e0 start later steps t T_ up)) in
+        let t0 = T_.1 in
+        let rest0 : 𝟘 ≤ 𝟙 - val t = lin T_.2 (reify atom) unfold follows in tt in
+        (Order.abs-≤ ℚ_algebra _ _ (lin (from.0 & way ✕ t0 & first_by & err) (reify atom) unfold follows in tt) (lin (from.1 & way ✕ t0 & first_by & err) (reify atom) unfold follows in tt),
+          Order.abs-≤ ℚ_algebra _ _ (lin (to.0 & way ✕ rest0 & err) (reify atom) unfold follows in tt) (lin (to.1 & way ✕ rest0 & err) (reify atom) unfold follows in tt),
+          λ on has s h s0 s1 near.
+            let d : ℚ = abs (val t - share_at on s) in
+            let meets = small _ _ (walk_meets f reads m (pace all) (extra m all) fit P0 e0 start later steps t T_ up on has s d s0 s1 (lin tt (reify atom) unfold follows in tt)) in
+            let over = shift (val t - share_at on s) h (Order.abs-≤ ℚ_algebra _ _ (lin (small _ _ near).0 (reify atom) unfold follows in tt) (lin (small _ _ near).1 (reify atom) unfold follows in tt)) in
+            Order.abs-≤ ℚ_algebra _ _ (lin (meets.0 & over & err) (reify atom) unfold follows in tt) (lin (meets.1 & over & err) (reify atom) unfold follows in tt))),
+      (let whole = small _ _ (subst (λ z. abs (val (f z) - val (f a)) ≤ pace all * (𝟙 - val start.1) + count later * extra m all) (last_is all zero a rest)
+          (stop_to f reads m (pace all) (extra m all) fit P0 e0 start later steps (lin first (reify atom) unfold follows in tt))) in
+        Order.abs-≤ ℚ_algebra _ _ (lin (whole.0 & way & first_by & err & loose0) (reify atom) unfold follows in tt) (lin (whole.1 & way & first_by & err & loose0) (reify atom) unfold follows in tt)),
+      λ on has s s0 s1.
+        let one_step = pick_step {f = f} start later steps on has in
+        let (_, t0, t1) = one_step.0 in let (_, n0, n1) = one_step.1 in
+        let u0 : 𝟘 ≤ share_at on s = lin (one_step.6 ✕ s0 & t0) (reify atom) unfold follows in tt in
+        let s2 : 𝟘 ≤ 𝟙 - s = lin s1 (reify atom) unfold follows in tt in
+        let u1 : share_at on s ≤ 𝟙 = lin (one_step.6 ✕ s2 & n1) (reify atom) unfold follows in tt in
+        let rest0 : 𝟘 ≤ 𝟙 - share_at on s = lin u1 (reify atom) unfold follows in tt in
+        let from = small _ _ (line_from f reads m (pace all) (extra m all) fit P0 e0 start later steps on has s s0 s1).1 in
+        let to = small _ _ (subst (λ z. abs (val (f z) - side_on f on s) ≤ pace all * (𝟙 - share_at on s) + count later * extra m all) (last_is all zero a rest)
+          (line_to f reads m (pace all) (extra m all) fit P0 e0 start later steps on has s s0 s1)) in
+        (u0, u1,
+          Order.abs-≤ ℚ_algebra _ _ (lin (from.0 & way ✕ u0 & first_by & err & loose0) (reify atom) unfold follows in tt) (lin (from.1 & way ✕ u0 & first_by & err & loose0) (reify atom) unfold follows in tt),
+          Order.abs-≤ ℚ_algebra _ _ (lin (to.0 & way ✕ rest0 & err & loose0) (reify atom) unfold follows in tt) (lin (to.1 & way ✕ rest0 & err & loose0) (reify atom) unfold follows in tt)))
+  where
+    all : Float
+    all = way_along (a ∷ rest)
+    start : Stop
+    start = (a, share_of all zero)
+    later : List Stop
+    later = stops_after all zero a rest
+    m0 : 𝟘 ≤ m
+    m0 = lin fit.0 (reify atom) unfold follows in tt
+    w0 : 𝟘 ≤ val all
+    w0 = let (_, z0, za, _, _) = run_in all zero (neighbours (a ∷ rest)) All refl zero_held refl in lin (z0 & za) (reify atom) unfold follows in tt
+    P0 : 𝟘 ≤ pace all
+    P0 = lin w0 (reify atom) unfold follows in tt
+    e0 : 𝟘 ≤ extra m all
+    e0 = lin (w0 & fit.0) (reify atom) unfold follows in tt
+    loose0 : 𝟘 ≤ loose m (pace all)
+    loose0 = lin (m0 & w0) (reify atom) unfold follows in tt
+    first : val start.1 ≡ 𝟘
+    first = first_zero all All
+    first_by : pace all * val start.1 ≡ 𝟘
+    first_by = ap (λ z. pace all * z) first ∙ lin tt (reify atom) unfold follows in tt
+    steps : AreSteps f m (pace all) (extra m all) start later
+    steps = grows m fit f bound all All high zero a rest refl zero_held refl A others
+    c0 : 𝟘 ≤ count later
+    c0 = count_up later
+    c1 : 𝟙 + count later ≤ nat q
+    c1 = lin (count_is all zero a rest & nat_mono (length (a ∷ rest)) q few) (reify atom) unfold follows in tt
+    err : count later * extra m all + loose m (pace all) ≤ nat q * (1 // (2 ^ 42) * U)
+    err =
+        let fill : 𝟘 ≤ U - m - val all = lin (way & room) (reify atom) unfold follows in tt in
+        let U0 : 𝟘 ≤ U = lin (fill & m0 & w0) (reify atom) unfold follows in tt in
+        lin (fill ✕ c0 & c0 ✕ m0 & c0 ✕ w0 & c1 ✕ U0 & fill & m0 & w0 & U0) (reify atom) unfold follows in tt
+    shift : (w h : ℚ) → abs (w * val len) ≤ h → pace all * abs w ≤ rate k * h
+    shift w h near = elim (≤_dec 𝟘 w) [
+      | inl up ↦ let same = Order.abs_of_nonneg ℚ_algebra w up in
+          subst (λ d. pace all * d ≤ rate k * h) (sym same) (lin (way ✕ up & (small _ _ near).0 ✕ k0) (reify atom) unfold follows in tt)
+      | inr down ↦ let same = Order.abs_of_nonpos ℚ_algebra w (lin down (reify atom) unfold follows in tt) in
+          let up : 𝟘 ≤ 𝟘 - w = lin down (reify atom) unfold follows in tt in
+          subst (λ d. pace all * d ≤ rate k * h) (sym same) (lin (way ✕ up & (small _ _ near).1 ✕ k0) (reify atom) unfold follows in tt) ]
+
+-- ---- The walk along the links
+
+-- The links from here to the end of the chain: each path is smooth, and each gap is at most `g`.
+abbrev pub AreGood : (f : Point3 Float → Float) (end : Point3 Float) (paths : List (List (Point3 Float))) (K E g Z : ℚ) → List Link → Type 0
+AreGood f end paths K E g Z [] = Unit {0}
+AreGood f end paths K E g Z (l ∷ later) =
+    Smooth f end K E (points_of paths l.step) l.length × (val l.length ≤ Z)
+    × (abs (val (f (start_of end paths later)) - val (f (stop_at end (points_of paths l.step)))) ≤ g) × AreGood f end paths K E g Z later
+
+-- A length that is left on the walk
+abbrev pub IsLeft : ℚ → Float → Type 0
+IsLeft Z x = IsFinite x × T (fits binary64 x) × (𝟘 ≤ val x) × (val x ≤ Z)
+
+mod _ (f : Point3 Float → Float) (end : Point3 Float) (paths : List (List (Point3 Float))) (K E g d Z J : ℚ) (K0 : 𝟘 ≤ K) (E0 : 𝟘 ≤ E) (g0 : 𝟘 ≤ g) (d0 : 𝟘 ≤ d)
+    (room : E + g + K * d ≤ J) (Z_high : Z ≤ nat (2 ^ 510)) (fine : 1 // (2 ^ 50) * Z + 1 // (2 ^ 900) ≤ d) where
+  abbrev Good : List Link → Type 0
+  Good = AreGood f end paths K E g Z
+
+  abbrev Left : Float → Type 0
+  Left = IsLeft Z
+
+  J0 : 𝟘 ≤ J
+  J0 = lin (E0 & g0 & K0 ✕ d0 & room) (reify atom) unfold follows in tt
+
+  part_in : (x len : Float) → Left x → IsFinite len → 1 // (2 ^ 400) ≤ val len → val len ≤ Z → le x len ≡ true
+      → IsShareOf (clamped (Ops.◌/◌ x len) zero one) × (abs (val (clamped (Ops.◌/◌ x len) zero one) * val len - val x) ≤ d)
+  part_in x len (X, _, x0, _) Len low high is =
+      let below : val x ≤ val len = (le_iff x len X Len).0 (holds _ is) in
+      let len0 : 𝟘 ≺ val len = lin low (reify atom) unfold follows in tt in
+      let len1 : 𝟘 ≤ val len = lin low (reify atom) unfold follows in tt in
+      let nonzero : ¬ (val len ≡ 𝟘) = λ is. lin (low & is) (reify atom) unfold follows in tt in
+      let u : ℚ = val x * inv (val len) in
+      let u_is : u * val len ≡ val x = whole (val x) (val len) (inv (val len)) (mul-inv (val len) nonzero) in
+      let u0 : 𝟘 ≤ u = Order.mul_cancel ℚ_algebra 𝟘 u (val len) len0 (lin (u_is & x0) (reify atom) unfold follows in tt) in
+      let u1 : u ≤ 𝟙 = Order.mul_cancel ℚ_algebra u 𝟙 (val len) len0 (lin (u_is & below) (reify atom) unfold follows in tt) in
+      let at = quotient_at x len u 𝟘 X Len low u0 u1 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+        (Order.abs-≤ ℚ_algebra _ _ (lin u_is (reify atom) unfold follows in tt) (lin u_is (reify atom) unfold follows in tt)) in
+      let (C, near) = clamped_at (Ops.◌/◌ x len) u _ u0 u1 at in
+      let (n1, n2) = small _ _ near in
+      (C, Order.abs-≤ ℚ_algebra _ _ (lin (n1 ✕ len1 & u_is & high & fine & len1) (reify atom) unfold follows in tt) (lin (n2 ✕ len1 & u_is & high & fine & len1) (reify atom) unfold follows in tt))
+    where
+      whole : (n d i : ℚ) → d * i ≡ 𝟙 → n * i * d ≡ n
+      whole n d i unit = swap n d i ∙ ap (λ u. n * u) unit ∙ lin tt (reify atom) unfold follows in tt
+        where
+          swap : (n d i : ℚ) → n * i * d ≡ n * (d * i)
+          swap n d i = lin tt (reify atom) unfold follows in tt
+
+  rest_in : (x len : Float) → Left x → IsFinite len → 1 // (2 ^ 400) ≤ val len → le x len ≡ false
+      → Left (Ops.◌-◌ x len) × (abs (val (Ops.◌-◌ x len) - (val x - val len)) ≤ d)
+  rest_in x len (X, x_held, x0, x1) Len low un =
+      let above : val len ≤ val x = elim (≤_dec (val x) (val len)) [
+        | inl h ↦ absurd (false≢true (sym un ∙ is_true _ ((le_iff x len X Len).1 h)))
+        | inr h ↦ lin h (reify atom) unfold follows in tt ] in
+      let few : abs (val x - val len) ≤ val x = Order.abs-≤ ℚ_algebra _ _ (lin low (reify atom) unfold follows in tt) (lin (above & x0) (reify atom) unfold follows in tt) in
+      let (R, is) = sub_val binary64 x len X Len (in_range _ (lin (few & x1 & Z_high) (reify atom) unfold follows in tt)) in
+      let (e1, e2) = rounded _ _ few in
+      let least = fl_mono binary64 (val zero) (val x - val len) (lin (zero_is.1 & above) (reify atom) unfold follows in tt) in
+      let most = fl_mono binary64 (val x - val len) (val x) (lin low (reify atom) unfold follows in tt) in
+      ((R, sub-fits binary64 x len, lin (is & least & fl-val binary64 zero zero_fits zero_is.0 & zero_is.1) (reify atom) unfold follows in tt,
+          lin (is & most & fl-val binary64 x x_held X & x1) (reify atom) unfold follows in tt),
+        Order.abs-≤ ℚ_algebra _ _ (lin (is & e1 & x1 & fine & x0) (reify atom) unfold follows in tt) (lin (is & e2 & x1 & fine & x0) (reify atom) unfold follows in tt))
+
+  -- From the start of the links to the place where the walk ends
+  walk_start : (links : List Link) → Good links → (x : Float) → Left x
+      → abs (val (f (on_links end paths x links)) - val (f (start_of end paths links))) ≤ K * val x + count links * J
+  walk_start [] _ x (_, _, x0, _) = Order.abs-≤ ℚ_algebra _ _ (lin (x0 ✕ K0) (reify atom) unfold follows in tt) (lin (x0 ✕ K0) (reify atom) unfold follows in tt)
+  walk_start (l ∷ later) (smooth, less, join, good) x X = go (le x l.length) refl (walk_start later good)
+    where
+      go : (b : Bool) → le x l.length ≡ b
+          → ((y : Float) → Left y → abs (val (f (on_links end paths y later)) - val (f (start_of end paths later))) ≤ K * val y + count later * J)
+          → abs (val (f (cond b (on_piece end (shared (points_of paths l.step)) (clamped (Ops.◌/◌ x l.length) zero one)) (on_links end paths (Ops.◌-◌ x l.length) later)))
+              - val (f (start_at end (points_of paths l.step)))) ≤ K * val x + (𝟙 + count later) * J
+      go true is _ =
+          let (T_, near) = part_in x l.length X smooth.0 smooth.1 less is in
+          let (p, q) = small _ _ (smooth.2 _ T_).0 in
+          let (n1, _) = small _ _ near in
+          Order.abs-≤ ℚ_algebra _ _ (lin (p & n1 ✕ K0 & room & g0 & count_up later ✕ J0) (reify atom) unfold follows in tt) (lin (q & n1 ✕ K0 & room & g0 & count_up later ✕ J0) (reify atom) unfold follows in tt)
+      go false un next =
+          let (Y, near) = rest_in x l.length X smooth.0 smooth.1 un in
+          let (n1, _) = small _ _ near in
+          let (p, q) = small _ _ (next _ Y) in let (u, v) = small _ _ join in let (a, b) = small _ _ smooth.3 in
+          Order.abs-≤ ℚ_algebra _ _ (lin (p & u & a & n1 ✕ K0 & room) (reify atom) unfold follows in tt) (lin (q & v & b & n1 ✕ K0 & room) (reify atom) unfold follows in tt)
+
+  -- The length up to the part `s` of a line of the link after `earlier`
+  abbrev length_to : List Link → Link → Line → ℚ → ℚ
+  length_to earlier l on s = all_lengths earlier + share_at on s * val l.length
+
+  -- From the start of the links to a point on a line of one of them
+  line_start : (earlier : List Link) (l : Link) (later : List Link) → Good (earlier ++ l ∷ later) → (on : Line) → Has on (lines_of paths l) → (s : ℚ) → 𝟘 ≤ s → s ≤ 𝟙
+      → (𝟘 ≤ length_to earlier l on s)
+        × (abs (side_on f on s - val (f (start_of end paths (earlier ++ l ∷ later)))) ≤ K * length_to earlier l on s + count (earlier ++ l ∷ later) * J)
+  line_start [] l later (smooth, _, _, _) on has s s0 s1 =
+      let (u0, _, near, _) = smooth.4 on has s s0 s1 in
+      let (p, q) = small _ _ near in
+      let len0 : 𝟘 ≤ val l.length = lin smooth.1 (reify atom) unfold follows in tt in
+      (lin (u0 ✕ len0) (reify atom) unfold follows in tt,
+        Order.abs-≤ ℚ_algebra _ _ (lin (p & room & g0 & K0 ✕ d0 & count_up later ✕ J0) (reify atom) unfold follows in tt) (lin (q & room & g0 & K0 ✕ d0 & count_up later ✕ J0) (reify atom) unfold follows in tt))
+  line_start (e ∷ more) l later (smooth, _, join, good) on has s s0 s1 =
+      let (x0, near) = line_start more l later good on has s s0 s1 in
+      let (p, q) = small _ _ near in let (u, v) = small _ _ join in let (a, b) = small _ _ smooth.3 in
+      (lin (x0 & smooth.1) (reify atom) unfold follows in tt,
+        Order.abs-≤ ℚ_algebra _ _ (lin (p & u & a & room & K0 ✕ d0) (reify atom) unfold follows in tt) (lin (q & v & b & room & K0 ✕ d0) (reify atom) unfold follows in tt))
+
+  -- The walk of the length `x`, and the point on a line whose length from the start is within `h` of `x`
+  pub links_meet : (earlier : List Link) (l : Link) (later : List Link) → Good (earlier ++ l ∷ later) → (on : Line) → Has on (lines_of paths l) → (s : ℚ) → 𝟘 ≤ s → s ≤ 𝟙
+      → (x : Float) → Left x → (h : ℚ) → abs (val x - length_to earlier l on s) ≤ h
+      → abs (val (f (on_links end paths x (earlier ++ l ∷ later))) - side_on f on s) ≤ K * h + count (earlier ++ l ∷ later) * J
+  links_meet [] l later (smooth, less, join, good) on has s s0 s1 x X h near = go (le x l.length) refl
+    where
+      go : (b : Bool) → le x l.length ≡ b
+          → abs (val (f (cond b (on_piece end (shared (points_of paths l.step)) (clamped (Ops.◌/◌ x l.length) zero one)) (on_links end paths (Ops.◌-◌ x l.length) later)))
+              - side_on f on s) ≤ K * h + (𝟙 + count later) * J
+      go true is =
+          let (T_, here) = part_in x l.length X smooth.0 smooth.1 less is in
+          let (n1, n2) = small _ _ here in let (h1, h2) = small _ _ near in
+          let (p, q) = small _ _ ((smooth.2 _ T_).2 on has s (h + d) s0 s1 (Order.abs-≤ ℚ_algebra _ _ (lin (n1 & h1) (reify atom) unfold follows in tt) (lin (n2 & h2) (reify atom) unfold follows in tt))) in
+          Order.abs-≤ ℚ_algebra _ _ (lin (p & room & g0 & count_up later ✕ J0) (reify atom) unfold follows in tt) (lin (q & room & g0 & count_up later ✕ J0) (reify atom) unfold follows in tt)
+      go false un =
+          let (Y, here) = rest_in x l.length X smooth.0 smooth.1 un in
+          let (n1, _) = small _ _ here in let (h1, _) = small _ _ near in
+          let (p, q) = small _ _ (walk_start later good _ Y) in let (u, v) = small _ _ join in
+          let (_, _, _, stop) = smooth.4 on has s s0 s1 in
+          let (a, b) = small _ _ stop in
+          let less : val (Ops.◌-◌ x l.length) ≤ share_at on s * val l.length - val l.length + h + d = lin (n1 & h1) (reify atom) unfold follows in tt in
+          Order.abs-≤ ℚ_algebra _ _ (lin (p & u & a & less ✕ K0 & room) (reify atom) unfold follows in tt) (lin (q & v & b & less ✕ K0 & room) (reify atom) unfold follows in tt)
+  links_meet (e ∷ more) l later (smooth, less, join, good) on has s s0 s1 x X h near =
+      go (le x e.length) refl (λ y Y close. links_meet more l later good on has s s0 s1 y Y (h + d) close)
+    where
+      go : (b : Bool) → le x e.length ≡ b
+          → ((y : Float) → Left y → abs (val y - length_to more l on s) ≤ h + d
+            → abs (val (f (on_links end paths y (more ++ l ∷ later))) - side_on f on s) ≤ K * (h + d) + count (more ++ l ∷ later) * J)
+          → abs (val (f (cond b (on_piece end (shared (points_of paths e.step)) (clamped (Ops.◌/◌ x e.length) zero one)) (on_links end paths (Ops.◌-◌ x e.length) (more ++ l ∷ later))))
+              - side_on f on s) ≤ K * h + (𝟙 + count (more ++ l ∷ later)) * J
+      go true is _ =
+          let (T_, here) = part_in x e.length X smooth.0 smooth.1 less is in
+          let (_, n2) = small _ _ here in let (_, h2) = small _ _ near in
+          let (p, q) = small _ _ (line_start more l later good on has s s0 s1).1 in let (u, v) = small _ _ join in
+          let (a, b) = small _ _ (smooth.2 _ T_).1 in
+          let over : length_to more l on s + val e.length - val (clamped (Ops.◌/◌ x e.length) zero one) * val e.length ≤ h + d = lin (n2 & h2) (reify atom) unfold follows in tt in
+          Order.abs-≤ ℚ_algebra _ _ (lin (q & v & b & over ✕ K0 & room) (reify atom) unfold follows in tt) (lin (p & u & a & over ✕ K0 & room) (reify atom) unfold follows in tt)
+      go false un next =
+          let (Y, here) = rest_in x e.length X smooth.0 smooth.1 un in
+          let (n1, n2) = small _ _ here in let (h1, h2) = small _ _ near in
+          let (p, q) = small _ _ (next _ Y (Order.abs-≤ ℚ_algebra _ _ (lin (n1 & h1) (reify atom) unfold follows in tt) (lin (n2 & h2) (reify atom) unfold follows in tt))) in
+          Order.abs-≤ ℚ_algebra _ _ (lin (p & room & E0 & g0) (reify atom) unfold follows in tt) (lin (q & room & E0 & g0) (reify atom) unfold follows in tt)
+
+-- ---- The place, and the length up to it
+
+lengths_near : (A : ℚ) → 1 // (2 ^ 400) ≤ A → A ≤ nat (2 ^ 500) → (links : List Link) → EachOf (λ l. IsFinite l.length × (𝟘 ≤ val l.length)) links
+    → (run : Float) (x e : ℚ) → At run x x e → 𝟘 ≤ x → 𝟘 ≤ e → 𝟘 ≤ all_lengths links → x + all_lengths links ≤ A → e + count links * (1 // (2 ^ 51) * A) ≤ A
+    → IsFinite (length_after run links) × (abs (val (length_after run links) - (x + all_lengths links)) ≤ e + count links * (1 // (2 ^ 51) * A))
+lengths_near A A0 A1 [] _ run x e (R, _, near) _ _ _ _ _ =
+    let (p, q) = small _ _ near in
+    (R, Order.abs-≤ ℚ_algebra _ _ (lin p (reify atom) unfold follows in tt) (lin q (reify atom) unfold follows in tt))
+lengths_near A A0 A1 (l ∷ later) ((Len, len0), lens) run x e at x0 e0 _ most few =
+    let up = lengths_up later lens in
+    let a0 : 𝟘 ≤ A = lin A0 (reify atom) unfold follows in tt in
+    let c0 = count_up later ✕ a0 in
+    let own_len = own l.length (val l.length) Len (Order.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin len0 (reify atom) unfold follows in tt)) in
+    let e1 : e ≤ A = lin (few & count_up later ✕ a0 & a0) (reify atom) unfold follows in tt in
+    let next = plus_at run l.length x (val l.length) x (val l.length) e 𝟘 (e + 1 // (2 ^ 51) * A) at own_len
+      (lin (most & up & e1 & A1) (reify atom) unfold follows in tt) (lin (most & up & e1 & A0) (reify atom) unfold follows in tt) in
+    let (F, near) = lengths_near A A0 A1 later lens (Ops.◌+◌ run l.length) (x + val l.length) (e + 1 // (2 ^ 51) * A) next (lin (x0 & len0) (reify atom) unfold follows in tt) (lin (e0 & a0) (reify atom) unfold follows in tt) up
+      (lin most (reify atom) unfold follows in tt) (lin few (reify atom) unfold follows in tt) in
+    let (p, q) = small _ _ near in
+    (F, Order.abs-≤ ℚ_algebra _ _ (lin p (reify atom) unfold follows in tt) (lin q (reify atom) unfold follows in tt))
+  where
+    lengths_up : (links : List Link) → EachOf (λ l. IsFinite l.length × (𝟘 ≤ val l.length)) links → 𝟘 ≤ all_lengths links
+    lengths_up [] _ = lin tt (reify atom) unfold follows in tt
+    lengths_up (l ∷ more) ((_, len0), lens) = lin (len0 & lengths_up more lens) (reify atom) unfold follows in tt
+
+-- The float place of a point on a line, times the length of the chain, is near the exact length up to that point.
+place_left : (A N : ℚ) → 1 // (2 ^ 400) ≤ A → A ≤ nat (2 ^ 500) → 𝟙 ≤ N → N ≤ nat (2 ^ 32)
+    → (from : Float) (x e : ℚ) → At from x x e → 𝟘 ≤ x → 𝟘 ≤ e → e ≤ N * (1 // (2 ^ 51) * A)
+    → (len : Float) → IsFinite len → 1 // (2 ^ 400) ≤ val len → x + val len ≤ A
+    → (C : Float) → IsFinite C → 1 // (2 ^ 400) ≤ val C → abs (val C - A) ≤ N * 1 // (2 ^ 52) * A
+    → (on : Line) (s : Float) → IsShareOf s → IsShareOf on.0.1 → IsShareOf on.1.1 → 𝟘 ≤ share_at on (val s) → share_at on (val s) ≤ 𝟙
+    → let r = clamped (Ops.◌/◌ (Ops.◌+◌ from (Ops.◌*◌ (Ops.◌+◌ on.0.1 (Ops.◌*◌ (Ops.◌-◌ on.1.1 on.0.1) s)) len)) C) zero one in
+      IsLeft (nat 2 * A) (Ops.◌*◌ r C) × (abs (val (Ops.◌*◌ r C) - (x + share_at on (val s) * val len)) ≤ (N * 1 // (2 ^ 48) + 1 // (2 ^ 44)) * A)
+place_left A N A0 A1 N1 N2 from x e From x0 e0 e_low len Len low most C CF c_low c_near ((a, ta), (b, tb)) s S TA TB u0 u1 =
+    elim (≤_dec X (val C)) [
+      | inl h ↦ go X X0 h (Order.abs-≤ ℚ_algebra _ _ (lin (N0 ✕ a0) (reify atom) unfold follows in tt) (lin (N0 ✕ a0) (reify atom) unfold follows in tt))
+      | inr h ↦ go (val C) c0 (lin tt (reify atom) unfold follows in tt) (Order.abs-≤ ℚ_algebra _ _ (lin (h & N0 ✕ a0) (reify atom) unfold follows in tt) (lin (X1 & (small _ _ c_near).1) (reify atom) unfold follows in tt)) ]
+  where
+    u : ℚ
+    u = val ta + (val tb - val ta) * val s
+    X : ℚ
+    X = x + u * val len
+    a0 : 𝟘 ≤ A
+    a0 = lin A0 (reify atom) unfold follows in tt
+    N0 : 𝟘 ≤ N
+    N0 = lin N1 (reify atom) unfold follows in tt
+    NA : N * A ≤ nat (2 ^ 32) * A
+    NA = lin (N2 ✕ a0) (reify atom) unfold follows in tt
+    len0 : 𝟘 ≤ val len
+    len0 = lin low (reify atom) unfold follows in tt
+    c0 : 𝟘 ≤ val C
+    c0 = lin c_low (reify atom) unfold follows in tt
+    c_most : val C ≤ nat 2 * A
+    c_most = lin ((small _ _ c_near).0 & NA & a0) (reify atom) unfold follows in tt
+    c_least : 3 // 4 * A ≤ val C
+    c_least = lin ((small _ _ c_near).1 & NA & a0) (reify atom) unfold follows in tt
+    X0 : 𝟘 ≤ X
+    X0 = lin (x0 & u0 ✕ len0) (reify atom) unfold follows in tt
+    X1 : X ≤ A
+    X1 = lin (most & u1 ✕ len0) (reify atom) unfold follows in tt
+    share_own : (s : Float) → IsShareOf s → At s (val s) 𝟙 𝟘
+    share_own s (S, s0, s1) = own s 𝟙 S (Order.abs-≤ ℚ_algebra _ _ s1 (lin s0 (reify atom) unfold follows in tt))
+    part : Float
+    part = Ops.◌*◌ (Ops.◌+◌ ta (Ops.◌*◌ (Ops.◌-◌ tb ta) s)) len
+    v : Float
+    v = Ops.◌+◌ from part
+    v_near : At v X (x + (𝟙 + (𝟙 + 𝟙) * 𝟙) * val len) (e + 1 // (2 ^ 47) * A)
+    v_near =
+        let one0 : 𝟘 ≤ 𝟙 = lin tt (reify atom) unfold follows in tt in
+        let len_most : val len ≤ nat (2 ^ 500) = lin (most & x0 & A1) (reify atom) unfold follows in tt in
+        let line = minus_at tb ta (val tb) (val ta) 𝟙 𝟙 𝟘 𝟘 (1 // (2 ^ 51)) (share_own tb TB) (share_own ta TA) (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+        let way = times_at (Ops.◌-◌ tb ta) s (val tb - val ta) (val s) (𝟙 + 𝟙) 𝟙 (1 // (2 ^ 51)) 𝟘 (1 // (2 ^ 50)) line (share_own s S)
+          (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) one0 (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+        let sum = plus_at ta (Ops.◌*◌ (Ops.◌-◌ tb ta) s) (val ta) ((val tb - val ta) * val s) 𝟙 ((𝟙 + 𝟙) * 𝟙) 𝟘 (1 // (2 ^ 50)) (1 // (2 ^ 49)) (share_own ta TA) way
+          (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+        let len_own = own len (val len) Len (Order.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin low (reify atom) unfold follows in tt)) in
+        let far = times_at (Ops.◌+◌ ta (Ops.◌*◌ (Ops.◌-◌ tb ta) s)) len u (val len) (𝟙 + (𝟙 + 𝟙) * 𝟙) (val len) (1 // (2 ^ 49)) 𝟘 (1 // (2 ^ 48) * val len) sum len_own
+          (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) len0 (lin (low & len_most) (reify atom) unfold follows in tt) (lin (low & len_most) (reify atom) unfold follows in tt) in
+        plus_at from part x (u * val len) x ((𝟙 + (𝟙 + 𝟙) * 𝟙) * val len) e (1 // (2 ^ 48) * val len) (e + 1 // (2 ^ 47) * A) From far
+          (lin (most & x0 & len0 & e_low & NA & A1 & a0) (reify atom) unfold follows in tt) (lin (most & x0 & len0 & e_low & NA & A0 & a0) (reify atom) unfold follows in tt)
+    whole : (n d i : ℚ) → d * i ≡ 𝟙 → n * i * d ≡ n
+    whole n d i unit = swap n d i ∙ ap (λ u. n * u) unit ∙ lin tt (reify atom) unfold follows in tt
+      where
+        swap : (n d i : ℚ) → n * i * d ≡ n * (d * i)
+        swap n d i = lin tt (reify atom) unfold follows in tt
+    r : Float
+    r = clamped (Ops.◌/◌ v C) zero one
+    k : ℚ
+    k = N * 1 // (2 ^ 50) + 1 // (2 ^ 46)
+    go : (w : ℚ) → 𝟘 ≤ w → w ≤ val C → abs (w - X) ≤ N * 1 // (2 ^ 52) * A
+        → IsLeft (nat 2 * A) (Ops.◌*◌ r C) × (abs (val (Ops.◌*◌ r C) - X) ≤ (N * 1 // (2 ^ 48) + 1 // (2 ^ 44)) * A)
+    go w w0 w1 w_near =
+        let cp : 𝟘 ≺ val C = lin c_low (reify atom) unfold follows in tt in
+        let nonzero : ¬ (val C ≡ 𝟘) = λ is. lin (c_low & is) (reify atom) unfold follows in tt in
+        let y : ℚ = w * inv (val C) in
+        let y_is : y * val C ≡ w = whole w (val C) (inv (val C)) (mul-inv (val C) nonzero) in
+        let y0 : 𝟘 ≤ y = Order.mul_cancel ℚ_algebra 𝟘 y (val C) cp (lin (y_is & w0) (reify atom) unfold follows in tt) in
+        let y1 : y ≤ 𝟙 = Order.mul_cancel ℚ_algebra y 𝟙 (val C) cp (lin (y_is & w1) (reify atom) unfold follows in tt) in
+        let (V, _, v_off) = v_near in
+        let (v1, v2) = small _ _ v_off in let (p, q) = small _ _ w_near in
+        let k0 : 𝟘 ≤ k = lin N0 (reify atom) unfold follows in tt in
+        let k1 : k ≤ 𝟙 = lin N2 (reify atom) unfold follows in tt in
+        let NC : 𝟘 ≤ N * val C - 3 // 4 * (N * A) = lin (c_least ✕ N0) (reify atom) unfold follows in tt in
+        let NAC : 𝟘 ≤ N * A = lin (N0 ✕ a0) (reify atom) unfold follows in tt in
+        let near : abs (val v - y * val C) ≤ k * val C =
+          Order.abs-≤ ℚ_algebra _ _ (lin (v1 & q & y_is & e_low & NC & NAC & c_least & a0) (reify atom) unfold follows in tt) (lin (v2 & p & y_is & e_low & NC & NAC & c_least & a0) (reify atom) unfold follows in tt) in
+        let at = quotient_at v C y k V CF c_low y0 y1 k0 k1 near in
+        let (R, r_near) = clamped_at (Ops.◌/◌ v C) y _ y0 y1 at in
+        let NCm : N * val C ≤ nat (2 ^ 32) * val C = lin (N2 ✕ c0) (reify atom) unfold follows in tt in
+        let y_in : abs y ≤ 𝟙 = Order.abs-≤ ℚ_algebra _ _ y1 (lin y0 (reify atom) unfold follows in tt) in
+        let c_own = own C (val C) CF (Order.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin c0 (reify atom) unfold follows in tt)) in
+        let (F, _, back) = times_at r C y (val C) 𝟙 (val C) (k + 1 // (2 ^ 51)) 𝟘 ((k + 1 // (2 ^ 49)) * val C) (R.0, y_in, r_near) c_own
+          (lin tt (reify atom) unfold follows in tt) (lin k0 (reify atom) unfold follows in tt) c0
+          (lin (NCm & c0 & c_most & A1) (reify atom) unfold follows in tt) (lin (NCm & c0 & c_low) (reify atom) unfold follows in tt) in
+        let (b1, b2) = small _ _ back in
+        let up : 𝟘 ≤ val r * val C = lin (R.1 ✕ c0) (reify atom) unfold follows in tt in
+        let few : abs (val r * val C) ≤ nat 2 * A = Order.abs-≤ ℚ_algebra _ _ (lin (R.2 ✕ c0 & c_most) (reify atom) unfold follows in tt) (lin (up & a0) (reify atom) unfold follows in tt) in
+        let (_, is) = mul_val binary64 r C R.0 CF (in_range _ (lin (few & A1) (reify atom) unfold follows in tt)) in
+        let least = fl_mono binary64 (val zero) (val r * val C) (lin (zero_is.1 & up) (reify atom) unfold follows in tt) in
+        let Nc : N * val C ≤ nat 2 * (N * A) = lin (c_most ✕ N0) (reify atom) unfold follows in tt in
+        ((F, mul-fits binary64 r C, lin (is & least & fl-val binary64 zero zero_fits zero_is.0 & zero_is.1) (reify atom) unfold follows in tt,
+            lin (b1 & y_is & w1 & NCm & c0 & (small _ _ c_near).0 & NA & a0) (reify atom) unfold follows in tt),
+          Order.abs-≤ ℚ_algebra _ _ (lin (b1 & y_is & p & Nc & NAC & c_most & a0) (reify atom) unfold follows in tt) (lin (b2 & y_is & q & Nc & NAC & c_most & a0) (reify atom) unfold follows in tt))
+
+-- ---- The whole way back
+
+split_lengths : (earlier : List Link) (l : Link) (later : List Link) → all_lengths (earlier ++ l ∷ later) ≡ all_lengths earlier + (val l.length + all_lengths later)
+split_lengths [] l later = lin tt (reify atom) unfold follows in tt
+split_lengths (e ∷ more) l later = lin (split_lengths more l later) (reify atom) unfold follows in tt
+
+split_count : (earlier : List Link) (l : Link) (later : List Link) → count (earlier ++ l ∷ later) ≡ count earlier + (𝟙 + count later)
+split_count [] l later = lin tt (reify atom) unfold follows in tt
+split_count (e ∷ more) l later = lin (split_count more l later) (reify atom) unfold follows in tt
+
+count_links : (links : List Link) → count links ≡ nat (length links)
+count_links [] = lin tt (reify atom) unfold follows in tt
+count_links (l ∷ later) = lin (count_links later & one_more (length later)) (reify atom) unfold follows in tt
+
+each_part : {P : Link → Type 0} (earlier : List Link) (l : Link) (later : List Link) → EachOf P (earlier ++ l ∷ later) → EachOf P earlier × P l × EachOf P later
+each_part [] l later (here, others) = (tt, here, others)
+each_part {P} (e ∷ more) l later (here, others) = let (a, b, c) = each_part {P = P} more l later others in ((here, a), b, c)
+
+line_shares : (points : List (Point3 Float)) → IsFinite (way_along points) → (on : Line) → Has on (neighbours (shared points)) → IsShareOf on.0.1 × IsShareOf on.1.1
+line_shares points Way on has =
+    let ((_, a), (_, b)) = pick {P = Two} (neighbours (shared points)) (full_lines points (finite_not _ Way).1) has in
+    (share_fine _ a, share_fine _ b)
+  where
+    Two : Line → Type 0
+    Two l = (Held l.0.1 × InPart l.0.1) × (Held l.1.1 × InPart l.1.1)
+    pick : {P : Line → Type 0} {x : Line} (xs : List Line) → EachOf P xs → Has x xs → P x
+    pick [] _ never = absurd never
+    pick {P} (_ ∷ _) (here, _) (inl is) = subst P (sym is) here
+    pick {P} (_ ∷ rest) (_, others) (inr later) = pick {P = P} rest others later
+
+to_off : (p a b s q e : ℚ) → abs (q - (a + (b - a) * s)) ≤ e → abs (q - p - (a + s * (b - a) - p)) ≤ e
+to_off p a b s q e h = let (h1, h2) = small _ _ h in Order.abs-≤ ℚ_algebra _ _ (lin h1 (reify atom) unfold follows in tt) (lin h2 (reify atom) unfold follows in tt)
+
+-- The limit for the walk, and the limit of the clause
+abbrev off_of : (N Q m k g A : ℚ) → ℚ
+off_of N Q m k g A = rate k * ((N * 1 // (2 ^ 48) + 1 // (2 ^ 44)) * A) + N * (Q * (1 // (2 ^ 41) * (m + k * A)) + g)
+
+off_room : (N Q m k g A : ℚ) → 𝟙 ≤ N → 𝟙 ≤ Q → 𝟘 ≤ m → 𝟘 ≤ k → 𝟘 ≤ g → 𝟘 ≤ A
+    → (𝟘 ≤ off_of N Q m k g A) × (slack m + nat 3 * off_of N Q m k g A ≤ N * (Q * (1 // (2 ^ 39) * (m + k * A)) + nat 3 * g))
+off_room N Q m k g A N1 Q1 m0 k0 g0 A0 =
+    let N0 : 𝟘 ≤ N = lin N1 (reify atom) unfold follows in tt in
+    let kA : 𝟘 ≤ k * A = lin (k0 ✕ A0) (reify atom) unfold follows in tt in
+    let nm : 𝟘 ≤ N * m = lin (N0 ✕ m0) (reify atom) unfold follows in tt in
+    let nk : 𝟘 ≤ N * (k * A) = lin (N0 ✕ kA) (reify atom) unfold follows in tt in
+    let ng : 𝟘 ≤ N * g = lin (N0 ✕ g0) (reify atom) unfold follows in tt in
+    let qm : N * m ≤ Q * (N * m) = lin (Q1 ✕ nm) (reify atom) unfold follows in tt in
+    let qk : N * (k * A) ≤ Q * (N * (k * A)) = lin (Q1 ✕ nk) (reify atom) unfold follows in tt in
+    let m_n : m ≤ N * m = lin (N1 ✕ m0) (reify atom) unfold follows in tt in
+    let k_n : k * A ≤ N * (k * A) = lin (N1 ✕ kA) (reify atom) unfold follows in tt in
+    (lin (nm & nk & ng & qm & qk & kA & m0) (reify atom) unfold follows in tt, lin (nm & nk & ng & qm & qk & kA & m0 & m_n & k_n) (reify atom) unfold follows in tt)
+
+pub links_back : (paths : List (List (Point3 Float))) (p : Point3 Float) (c : Chain) → IsReturnedOver paths p c (place_of paths p c)
+links_back paths p c end m k g q low high k0 k1 g0 P (some, few, C, A1, c_low, c_near) evens joined =
+    elim (nearest_is paths p c m low high P (each_same {A = Link} {P = IsEven m k q paths} {Q = λ l. EachOf (IsWithin m) (points_of paths l.step)} (λ _ even. even.5) c.links evens)) [
+      | inl none ↦ each_same {A = Link} {P = λ l. lines_of paths l ≡ []} {Q = λ l. EachOf Back (lines_of paths l)} (λ _ empty. subst (EachOf Back) (sym empty) tt) c.links none
+      | inr (earlier, l, later, are, before, on, after, on_are, s, S, s0, s1, place, best) ↦
+          let has : Has on (lines_of paths l) = subst (Has on) (sym on_are) (has_split before on after) in
+          let parts = each_part {P = IsEven m k q paths} earlier l later (subst (EachOf (IsEven m k q paths)) are evens) in
+          let (Len, _, l_low, some_points, few_points, _, _, _) = parts.1 in
+          let split = ap all_lengths are ∙ split_lengths earlier l later in
+          let e0 = lengths_up earlier parts.0 in let a0 = lengths_up later parts.2 in
+          let A0 : 1 // (2 ^ 400) ≤ A = lin (split & e0 & a0 & l_low) (reify atom) unfold follows in tt in
+          let A00 : 𝟘 ≤ A = lin A0 (reify atom) unfold follows in tt in
+          let counted = ap count are ∙ split_count earlier l later in
+          let n_is = count_links c.links in
+          let c0 = count_up earlier in let c1 = count_up later in
+          let N1 : 𝟙 ≤ N = lin (counted & n_is & c0 & c1) (reify atom) unfold follows in tt in
+          let N2 : N ≤ nat (2 ^ 32) = nat_mono (length c.links) (2 ^ 32) omega in
+          let Q1 : 𝟙 ≤ nat q = lin (nat_mono 1 q omega) (reify atom) unfold follows in tt in
+          let grain : ℚ = 1 // (2 ^ 51) * A in
+          let below : count earlier ≤ N = lin (counted & n_is & c1) (reify atom) unfold follows in tt in
+          let few_grains : count earlier * grain ≤ N * grain = lin (below ✕ A00) (reify atom) unfold follows in tt in
+          let most_grains : N * grain ≤ A = lin (N2 ✕ A00 & A00) (reify atom) unfold follows in tt in
+          let (From, from_near) = lengths_near A A0 A1 earlier (each_same {A = Link} {P = IsEven m k q paths} {Q = λ l. IsFinite l.length × (𝟘 ≤ val l.length)} (λ _ even. (even.0, lin even.2 (reify atom) unfold follows in tt)) earlier parts.0)
+            zero 𝟘 𝟘 (begun (own zero 𝟘 zero_is.0 (Order.abs-≤ ℚ_algebra _ _ (lin zero_is.1 (reify atom) unfold follows in tt) (lin zero_is.1 (reify atom) unfold follows in tt))))
+            (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) e0 (lin (split & l_low & a0) (reify atom) unfold follows in tt) (lin (few_grains & most_grains) (reify atom) unfold follows in tt) in
+          let (f1, f2) = small _ _ from_near in
+          let from_at : At (length_after zero earlier) (all_lengths earlier) (all_lengths earlier) (count earlier * grain) =
+            (From, Order.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin e0 (reify atom) unfold follows in tt), Order.abs-≤ ℚ_algebra _ _ (lin f1 (reify atom) unfold follows in tt) (lin f2 (reify atom) unfold follows in tt)) in
+          let smooth_x = goods A0 Q1 (λ z. z.x) (λ _ _ _. refl) (λ a b A B. let (_, _, _, x, _, _) = line_way a b m (low, high) A B in (A.0, B.0, x)) (λ _ _ near. near.0) in
+          let smooth_y = goods A0 Q1 (λ z. z.y) (λ _ _ _. refl) (λ a b A B. let (_, _, _, _, y, _) = line_way a b m (low, high) A B in (A.1, B.1, y)) (λ _ _ near. near.1) in
+          let smooth_z = goods A0 Q1 (λ z. z.z) (λ _ _ _. refl) (λ a b A B. let (_, _, _, _, _, z) = line_way a b m (low, high) A B in (A.2, B.2, z)) (λ _ _ near. near.2) in
+          let (TA, TB) = line_shares (points_of paths l.step) parts.1.6 on has in
+          let s2 : 𝟘 ≤ 𝟙 - val s = lin s1 (reify atom) unfold follows in tt in
+          let u0 : 𝟘 ≤ share_at on (val s) = lin (s0 ✕ TB.1 & s2 ✕ TA.1) (reify atom) unfold follows in tt in
+          let u1 : share_at on (val s) ≤ 𝟙 = lin (TB.2 ✕ s0 & TA.2 ✕ s2) (reify atom) unfold follows in tt in
+          let left = place_left A N A0 A1 N1 N2 (length_after zero earlier) (all_lengths earlier) (count earlier * grain) from_at e0 (lin (c0 ✕ A00) (reify atom) unfold follows in tt) few_grains
+            l.length Len l_low (lin (split & a0) (reify atom) unfold follows in tt) c.length C c_low c_near on s (S, s0, s1) TA TB u0 u1 in
+          let (Left, left_near) = subst (λ r. IsLeft (nat 2 * A) (Ops.◌*◌ r c.length)
+              × (abs (val (Ops.◌*◌ r c.length) - (all_lengths earlier + share_at on (val s) * val l.length)) ≤ (N * 1 // (2 ^ 48) + 1 // (2 ^ 44)) * A)) (sym place) left in
+          let x0 = Ops.◌*◌ (place_of paths p c) c.length in
+          let r_off = off_room N (nat q) m k g A N1 Q1 m0 k0 g0 A00 in
+          let meets : (f : Point3 Float → Float) → ((links : List Link) → EachOf (IsEven m k q paths) links → AreJoined g end paths links → all_lengths links ≤ A → AreGood f end paths K E g (nat 2 * A) links)
+              → abs (val (f (on_path end paths (place_of paths p c) c)) - side_on f on (val s)) ≤ off_of N (nat q) m k g A =
+            λ f smooth.
+              let good = subst (AreGood f end paths K E g (nat 2 * A)) are (smooth c.links evens joined (lin tt (reify atom) unfold follows in tt)) in
+              let near = links_meet f end paths K E g (1 // (2 ^ 48) * A) (nat 2 * A) (nat q * (1 // (2 ^ 41) * (m + k * A)) + g) (lin k0 (reify atom) unfold follows in tt) (E0 A00) g0 (lin A00 (reify atom) unfold follows in tt)
+                (joint_room A00 Q1) (lin A1 (reify atom) unfold follows in tt) (lin A0 (reify atom) unfold follows in tt) earlier l later good on has (val s) s0 s1 x0 Left _ left_near in
+              subst (λ n. abs (val (f (on_links end paths x0 c.links)) - side_on f on (val s)) ≤ rate k * ((N * 1 // (2 ^ 48) + 1 // (2 ^ 44)) * A) + n * (nat q * (1 // (2 ^ 41) * (m + k * A)) + g)) n_is
+                (subst (λ links. abs (val (f (on_links end paths x0 links)) - side_on f on (val s)) ≤ rate k * ((N * 1 // (2 ^ 48) + 1 // (2 ^ 44)) * A) + count links * (nat q * (1 // (2 ^ 41) * (m + k * A)) + g)) (sym are) near) in
+          let z = on_path end paths (place_of paths p c) c in
+          let x = to_off (val p.x) _ _ _ _ _ (meets (λ z. z.x) smooth_x) in
+          let y = to_off (val p.y) _ _ _ _ _ (meets (λ z. z.y) smooth_y) in
+          let w = to_off (val p.z) _ _ _ _ _ (meets (λ z. z.z) smooth_z) in
+          each_same {A = Link} {P = λ k. EachOf (IsNoNearer m p on.0.0 on.1.0 (val s)) (lines_of paths k)} {Q = λ l. EachOf Back (lines_of paths l)}
+            (λ l its. each_same {A = Line} {P = IsNoNearer m p on.0.0 on.1.0 (val s)} {Q = Back}
+              (λ line best t r t0 t1 r0 at.
+                wider _ (r + slack m + nat 3 * off_of N (nat q) m k g A) _ (lin (r0 & m0 & r_off.0) (reify atom) unfold follows in tt) (lin r_off.1 (reify atom) unfold follows in tt)
+                  (moved_by _ _ _ (val z.x - val p.x) (val z.y - val p.y) (val z.z - val p.z) (r + slack m) (off_of N (nat q) m k g A) (lin (r0 & m0) (reify atom) unfold follows in tt) r_off.0 (best t r t0 t1 r0 at) x y w))
+              (lines_of paths l) its) c.links best ]
+  where
+    A : ℚ
+    A = all_lengths c.links
+    N : ℚ
+    N = nat (length c.links)
+    K : ℚ
+    K = rate k
+    E : ℚ
+    E = nat q * (1 // (2 ^ 42) * (m + k * A))
+    m0 : 𝟘 ≤ m
+    m0 = lin low (reify atom) unfold follows in tt
+    Back : Line → Type 0
+    Back line = IsBack (joint_slack m k g (length c.links) q (all_lengths c.links)) p line.0.0 line.1.0 (on_path end paths (place_of paths p c) c)
+    begun : At zero (val zero) 𝟘 𝟘 → At zero 𝟘 𝟘 𝟘
+    begun at = subst (λ r. At zero r 𝟘 𝟘) zero_is.1 at
+    E0 : 𝟘 ≤ A → 𝟘 ≤ E
+    E0 A00 =
+        let U0 : 𝟘 ≤ m + k * A = lin (m0 & k0 ✕ A00) (reify atom) unfold follows in tt in
+        lin (nat_mono 0 q omega ✕ U0) (reify atom) unfold follows in tt
+    joint_room : 𝟘 ≤ A → 𝟙 ≤ nat q → E + g + K * (1 // (2 ^ 48) * A) ≤ nat q * (1 // (2 ^ 41) * (m + k * A)) + g
+    joint_room A00 Q1 =
+        let kA : 𝟘 ≤ k * A = lin (k0 ✕ A00) (reify atom) unfold follows in tt in
+        let U0 : 𝟘 ≤ m + k * A = lin (m0 & kA) (reify atom) unfold follows in tt in
+        let QU : m + k * A ≤ nat q * (m + k * A) = lin (Q1 ✕ U0) (reify atom) unfold follows in tt in
+        lin (QU & kA & m0) (reify atom) unfold follows in tt
+    lengths_up : (links : List Link) → EachOf (IsEven m k q paths) links → 𝟘 ≤ all_lengths links
+    lengths_up [] _ = lin tt (reify atom) unfold follows in tt
+    lengths_up (l ∷ more) (even, evens) = lin (even.2 & lengths_up more evens) (reify atom) unfold follows in tt
+    goods : 1 // (2 ^ 400) ≤ A → 𝟙 ≤ nat q → (f : Point3 Float → Float) → Reads f → Bound m f → ((a b : Point3 Float) → AreNear g a b → abs (val (f b) - val (f a)) ≤ g)
+        → (links : List Link) → EachOf (IsEven m k q paths) links → AreJoined g end paths links → all_lengths links ≤ A → AreGood f end paths K E g (nat 2 * A) links
+    goods A0 Q1 f reads bound side [] _ _ _ = tt
+    goods A0 Q1 f reads bound side (l ∷ later) ((Len, held, l_low, some, few, within, Way, way), evens) (join, joins) most =
+        let up = lengths_up later evens in
+        let l0 : 𝟘 ≤ val l.length = lin l_low (reify atom) unfold follows in tt in
+        let less : val l.length ≤ A = lin (most & up) (reify atom) unfold follows in tt in
+        (smooth_path f reads m k (m + k * A) q (low, high) bound k0 end (points_of paths l.step) l.length Len l_low some few within Way way
+            (lin (way & k1 ✕ l0 & less & A1) (reify atom) unfold follows in tt) (lin (less ✕ k0) (reify atom) unfold follows in tt),
+          lin (less & A0) (reify atom) unfold follows in tt, side _ _ join, goods A0 Q1 f reads bound side later evens joins (lin (most & l0) (reify atom) unfold follows in tt))
