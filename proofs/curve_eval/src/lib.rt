@@ -905,6 +905,88 @@ where l >= 1, logic l,
     Some(out)
 }
 
+/// `KnotVector::span_of` for the side above.
+#[total]
+fn span_above(kv: &KnotVector, u: Real) -> Option<usize>
+    requires { specs.KnotsWell kv.now }
+    ensures { (l : _) → result ≡ Some l → specs.InKnots kv.now u → specs.SpanFor kv.now u l }
+{
+    let (low, high) = kv.ends();
+    let knots = kv.knots();
+    let count = if u < low {
+        knots.partition_point(|&k| k <= low)
+    } else if u >= high {
+        knots.partition_point(|&k| k < high)
+    } else {
+        knots.partition_point(|&k| k <= u)
+    };
+    count.checked_sub(1)
+}
+
+/// `Ivl::clip`
+#[total]
+fn clip(u: Ivl, lo: Real, hi: Real) -> Ivl
+    ensures { result ≡ specs.clipped u lo hi }
+{
+    Ivl::new(u.lo.max(lo), u.hi.min(hi))
+}
+
+/// `join` of two boxes
+#[total]
+fn join_box(a: Box2, b: Box2) -> Box2
+    ensures { specs.JoinsFit a b result }
+{
+    Box2 { x: a.x.hull(b.x), y: a.y.hull(b.y) }
+}
+
+/// The closure `both` of `jet_over_with`
+#[total]
+fn join_jets(a: &Vec<Box2>, b: &Vec<Box2>) -> Option<Vec<Box2>>
+    ensures { (r : _) → result ≡ Some r → specs.JoinsJets a.now b.now r }
+{
+    let mut out = Vec::new();
+    for k in 0..a.len() {
+        out.push(join_box(*a.get(k)?, *b.get(k)?));
+    }
+    Some(out)
+}
+
+/// `pieces` for `jet_over` with more than one derivative: `run_hull` gives nothing there (`K > 1`), and then each piece of a pending run is read by itself, in the same order.
+/// So the bookkeeping of the runs is not here. `undefined` is `None`.
+#[total]
+fn pieces<level l>(curve: &NurbsCurve, u: Ivl, order: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { order ≤ 9 }
+    ensures over { (j : _) → result ≡ Some j → specs.RawOver curve.now u order j }
+{
+    let (lo, hi) = (u.lo, u.hi);
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        return None;
+    }
+    let kv = curve.knot_vector();
+    if lo == hi {
+        return jet_span(curve, u, span_above(kv, lo)?, order);
+    }
+    let (low, high) = kv.ends();
+    let knots = kv.knots();
+    let mut all: Option<Vec<Box2>> = None;
+    let last = span_above(kv, hi)?;
+    for span in span_above(kv, lo)?..=last {
+        let (a, b) = (*knots.get(span)?, *knots.get(span + 1)?);
+        if a < b {
+            let a = if a <= low { NEG_INFINITY } else { a };
+            let b = if b >= high { INFINITY } else { b };
+            let r = jet_span(curve, clip(u, a, b), span, order)?;
+            all = Some(match all {
+                None => r,
+                Some(acc) => join_jets(&acc, &r)?,
+            });
+        }
+    }
+    all
+}
+
 /// THE NAMED PREMISE ON THE CODE, AND IT IS OPEN: `NurbsCurve::jet_over` (crates/scx-nurbs/src/eval_over.rs), with `pieces`, `jet_span`, `derivs_over` and `centred`. Its ranges
 /// hold the point and the derivatives of the orders 1 to `order`, from both sides of each knot inside the range.
 pub trait Evaluator<level l>
