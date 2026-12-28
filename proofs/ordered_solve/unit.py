@@ -47,8 +47,8 @@ UNIT = Unit(
         "`Normal::solve` has no law on exact numbers for the whole call: the contracts of `Band` and of `cholesky` give the"
         " formulas, and `specs/Exact.antt` has the laws of these formulas.",
         "`Dense`: the text says that the storage does not change which matrices have a solution. `specs/Marks.antt` proves"
-        " that `Band` and `Dense` refuse the same entries. No proof says that the two factorisations of doubles stop for"
-        " the same matrices.",
+        " that `Band` and `Dense` refuse the same entries, and that `BlockNormal` refuses only a value"
+        " other than 0 outside the matrix. No proof says that the factorisations of doubles stop for the same matrices.",
         "No contract says when an allocation fails. Thus the contracts of `Band::new`, `Normal::new`, `Band::factor_rows`,"
         " `Band::solve` and `BlockNormal::solve` also accept a function that always gives `Allocation` for input in the"
         " limits. `specs/Results.antt` proves what each other result means.",

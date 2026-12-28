@@ -6,7 +6,8 @@ of SCX, which is not public. It contains the public `main` up to `8e6aa1924a`. I
 - `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
 - `scx-num`: `predicates.rs` (SCX PR #877, a draft, has this text), and `Expansion::pow2` in `expansion.rs`, which has an assert and a wrapping addition.
 
-All other files of the two crates have the text of `8e6aa1924a`, but for `polynomial.rs`, which has the text of the public `main` `110c9fc9a5`.
+All other files of the two crates have the text of `8e6aa1924a`, but for `polynomial.rs`, `frame.rs` and `ordered_solve.rs`, which
+have the text of the public `main` `110c9fc9a5`.
 
 The comparison agrees with this text for each unit. The last part of this file says what this means, and which functions the program does not accept.
 
