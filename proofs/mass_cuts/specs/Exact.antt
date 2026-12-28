@@ -1,0 +1,220 @@
+-- THE EXACT PLACE of a line. The code reads the line of the knot `k` on the copy `m` as the float `k + m * p`. Its exact place `k + m p` is another number.
+-- Where no line of the surface that the code reads is inside a range, no exact place is inside by more than the bound `slack`.
+-- The two causes: the two roundings of `k + m * p`, and a knot so near to an end of its copy that the two have one float. The cut beside it is then a line.
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.fmath_shared.specs.Steps use ◌≤±◌, to_abs
+from Rattle.interval.types use Ivl
+from Rattle.mass_cuts.specs.Counted use Closed, is_false, one_is, unit_error_of, units, whole_times
+from Rattle.mass_cuts.specs.Lines use Inside
+from Rattle.mass_cuts.specs.Missed use ClearOf, Rising, SurfaceLine
+from Rattle.mass_cuts.specs.Told use some_period, told, told_far, zero_is
+from Rattle.mass_patch.specs.Copies use copy_start, one_float
+from Rattle.mass_strip.specs.Walk use Whole, one_more
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, binary64, eq, lt
+from RattleFloats.Proofs.Compare use eq_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use Good, add_good, mul_good, sub_good
+from RattleFloats.Proofs.Exact use Multiple-add
+from RattleFloats.Proofs.Held use Multiple-sub, abs_cases
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from native.List use get_elem?, length
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use nat_mono, ≤_antisymm, ≤_dec, ≤_trans, ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_nonneg, mul_cancel, neg-≤-abs, ≤-abs
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some as one_of
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- A rounded sum or product, from a bound of its size
+near : (x M : ℚ) → fl binary64 x - x ≤± 1 // (2 ^ 53) * abs x → abs x ≤ M → fl binary64 x - x ≤± 1 // (2 ^ 53) * M
+near x M e h = (lin (e.0 & h) (reify atom) unfold follows in tt, lin (e.1 & h) (reify atom) unfold follows in tt)
+
+-- THE PERIOD OF `NurbsSurface`: it is `last - first`, rounded. Then the last knot is one period past the first one, by a part in 2 ^ 52.
+pub tight_is : (p b last : Float) → Good p → Good b → Good last → T (lt (lit 0) p) → p ≡ last -ᶠ b → abs (val last - val b) ≤ nat (2 ^ 1020)
+    → val last - (val b + val p) ≤± 1 // (2 ^ 52) * val p
+tight_is p b last P B La up_ is few =
+    let w = val last - val b in
+    let p_is : val p ≡ fl binary64 w = ap val is ∙ (sub_good last b La B few).1 in
+    let e = unit_error_of w (Multiple-sub binary64 0 _ _ (units last La) (units b B)) in
+    let some = some_period p P.0 up_ in
+    elim (abs_cases w) [
+      | inl (_, s) ↦ (lin (e.0 & e.1 & s & p_is & some) (reify atom) unfold follows in tt, lin (e.0 & e.1 & s & p_is & some) (reify atom) unfold follows in tt)
+      | inr (low, s) ↦ absurd (some (lin (e.0 & e.1 & s & p_is & low) (reify atom) unfold follows in tt)) ]
+
+-- The premises `Closed` for the period of `NurbsSurface`
+pub closed_is : (p b first last : Float) → Good p → Good b → Good last → T (lt (lit 0) p) → first ≡ b → p ≡ last -ᶠ first → abs (val last - val b) ≤ nat (2 ^ 1020) → Closed p b first last
+closed_is p b first last P B La up_ same is few =
+    let (l, u) = tight_is p b last P B La up_ (is ∙ ap (λ f. last -ᶠ f) same) few in
+    let some = some_period p P.0 up_ in
+    record { good_p = P; good_b = B; good_last = La; first_is = same
+           ; ends = (lin (l & some) (reify atom) unfold follows in tt, lin (u & some) (reify atom) unfold follows in tt) }
+
+-- 8 roundings of the numbers that make the place
+abbrev pub slack : (p b m : Float) → ℚ
+slack p b m = 1 // (2 ^ 50) * (abs (val b) + abs (val m * val p) + nat 2 * val p)
+
+mod _ (p b first last lo hi : Float) (knots : List Float) (net : Closed p b first last) (tight : val last - (val b + val p) ≤± 1 // (2 ^ 52) * val p) (L : Good lo) (H : Good hi) (yes_ : told p b lo hi ≡ true)
+    (y : Ivl) (in_low : val lo ≤ val y.lo) (in_high : val y.hi ≤ val hi)
+    (clear : (l : Float) → SurfaceLine first last knots (ParamDomain.Periodic p b) l → Inside lo hi l → val y.lo < val l → val l < val y.hi → ⊥)
+    (i : ℕ) (k m : Float) (at : get_elem? knots i ≡ one_of k) (K : Good k) (above : T (lt first k)) (under : T (lt k last)) (M : Whole m) (other : eq m (lit 0) ≡ false)
+    (few : abs (val b) + abs (val m * val p) + nat 2 * val p ≤ nat (2 ^ 1000)) where
+  open net use good_p, good_b, good_last, first_is
+
+  some : 𝟘 < val p
+  some = some_period p good_p.0 (told_far p b lo hi good_p good_b L H yes_).0
+
+  size : ℚ
+  size = abs (val b) + abs (val m * val p) + nat 2 * val p
+
+  two : nat 2 ≡ 𝟙 + 𝟙
+  two = ring (reify atom) unfold alike in tt
+
+  room : (x : ℚ) → x ≤ nat 2 * nat (2 ^ 1000) → x ≤ nat (2 ^ 1020)
+  room x h = ≤_trans _ _ _ h (unfold reals.Rational.Rat.computes in tt)
+
+  first_val : val first ≡ val b
+  first_val = ap val first_is
+
+  k_low : val b < val k
+  k_low = subst (λ f. f < val k) first_val ((lt_iff first k (subst IsFinite (sym first_is) good_b.0) K.0).0 above)
+  k_high : val k < val last
+  k_high = (lt_iff k last K.0 good_last.0).0 under
+
+  q_low : neg (abs (val m * val p)) ≤ val m * val p
+  q_low = lin (neg-≤-abs ℚ_algebra (val m * val p)) (reify atom) unfold follows in tt
+  q_high : val m * val p ≤ abs (val m * val p)
+  q_high = ≤-abs ℚ_algebra (val m * val p)
+  b_low : neg (abs (val b)) ≤ val b
+  b_low = lin (neg-≤-abs ℚ_algebra (val b)) (reify atom) unfold follows in tt
+  b_high : val b ≤ abs (val b)
+  b_high = ≤-abs ℚ_algebra (val b)
+  q_some : 𝟘 ≤ abs (val m * val p)
+  q_some = abs_nonneg ℚ_algebra _
+  b_some : 𝟘 ≤ abs (val b)
+  b_some = abs_nonneg ℚ_algebra _
+
+  -- The way to the copy
+  a_made : Good (m *ᶠ p) × (val (m *ᶠ p) ≡ fl binary64 (val m * val p))
+  a_made = mul_good m p M.0 good_p (room _ (lin (few & some & b_some & q_some & two) (reify atom) unfold follows in tt))
+
+  a_near : val (m *ᶠ p) - val m * val p ≤± 1 // (2 ^ 53) * abs (val m * val p)
+  a_near = subst (λ v. v - val m * val p ≤± 1 // (2 ^ 53) * abs (val m * val p)) (sym a_made.1) (unit_error_of _ (whole_times m p M good_p))
+
+  -- The line of a knot `j` of the net on the copy
+  moved : (j : Float) → Good j → val b ≤ val j → val j ≤ val last → Good (j +ᶠ m *ᶠ p) × (val (j +ᶠ m *ᶠ p) ≡ fl binary64 (val j + val (m *ᶠ p)))
+      × (val (j +ᶠ m *ᶠ p) - (val j + val (m *ᶠ p)) ≤± 1 // (2 ^ 53) * (9 // 8 * (abs (val b) + abs (val m * val p) + nat 2 * val p)))
+  moved j J low high =
+      let sum : val j + val (m *ᶠ p) ≤± 9 // 8 * (abs (val b) + abs (val m * val p) + nat 2 * val p) =
+            ( lin (low & a_near.0 & q_low & b_low & q_some & b_some & some & two) (reify atom) unfold follows in tt
+            , lin (high & tight.1 & a_near.1 & q_high & b_high & q_some & b_some & some & two) (reify atom) unfold follows in tt) in
+      let bound = to_abs _ _ sum in
+      let (X, x_is) = add_good j (m *ᶠ p) J a_made.0 (room _ (lin (bound & few & b_some & q_some & some & two) (reify atom) unfold follows in tt)) in
+      (X, x_is, subst (λ v. v - (val j + val (m *ᶠ p)) ≤± 1 // (2 ^ 53) * (9 // 8 * (abs (val b) + abs (val m * val p) + nat 2 * val p))) (sym x_is)
+        (near _ _ (unit_error_of _ (Multiple-add binary64 0 _ _ (units j J) (units _ a_made.0))) bound))
+
+  -- `c` is a line of the surface near the place, thus it is not inside.
+  none_near : (c : Float) → IsFinite c → SurfaceLine first last knots (ParamDomain.Periodic p b) c → val c - (val k + val m * val p) ≤± slack p b m
+      → val y.lo + slack p b m < val k + val m * val p → val k + val m * val p < val y.hi - slack p b m → ⊥
+  none_near c C line close low high =
+      clear c line
+        ( (lt_iff lo c L.0 C).1 (λ h. low (lin (h & close.0 & in_low) (reify atom) unfold follows in tt))
+        , (lt_iff c hi C H.0).1 (λ h. high (lin (h & close.1 & in_high) (reify atom) unfold follows in tt)) )
+        (λ h. low (lin (h & close.0) (reify atom) unfold follows in tt)) (λ h. high (lin (h & close.1) (reify atom) unfold follows in tt))
+
+  -- The number of the copy is small, because the range is.
+  few_copies : val y.lo + slack p b m < val k + val m * val p → val k + val m * val p < val y.hi - slack p b m → val m ≤± nat (2 ^ 52) + nat 3
+  few_copies low high =
+      let (_, (_, d_is, d_small), (_, e_is, e_small)) = told_far p b lo hi good_p good_b L H yes_ in
+      let ds = unit_error_of _ (Multiple-sub binary64 0 _ _ (units lo L) (units b good_b)) in
+      let es = unit_error_of _ (Multiple-sub binary64 0 _ _ (units hi H) (units b good_b)) in
+      let three : nat 3 ≡ 𝟙 + 𝟙 + 𝟙 = ring (reify atom) unfold alike in tt in
+      let down_ : neg (nat (2 ^ 52) + 𝟙) * val p ≤ val lo - val b = elim (abs_cases (val lo - val b)) [
+            | inl (h, _) ↦ lin (h & some) (reify atom) unfold follows in tt
+            | inr (_, s) ↦ lin (s & ds.0 & ds.1 & d_is & d_small & neg-≤-abs ℚ_algebra (val (lo -ᶠ b)) & some) (reify atom) unfold follows in tt ] in
+      let up_ : val hi - val b ≤ (nat (2 ^ 52) + 𝟙) * val p = elim (abs_cases (val hi - val b)) [
+            | inl (_, s) ↦ lin (s & es.0 & es.1 & e_is & e_small & ≤-abs ℚ_algebra (val (hi -ᶠ b)) & some) (reify atom) unfold follows in tt
+            | inr (h, _) ↦ lin (h & some) (reify atom) unfold follows in tt ] in
+      ( mul_cancel ℚ_algebra _ _ _ some (lin (down_ & in_low & b_some & low & k_low & k_high & tight.0 & tight.1 & q_some & b_some & some & two & three) (reify atom) unfold follows in tt)
+      , mul_cancel ℚ_algebra _ _ _ some (lin (up_ & in_high & high & k_low & k_high & tight.0 & tight.1 & q_some & b_some & some & two & three) (reify atom) unfold follows in tt) )
+
+  -- The knot has the float of the first end of its copy. The cut there is a line.
+  at_start : (c : Bool) → eq m one_float ≡ c
+      → neg (1 // (2 ^ 53) * (9 // 4 * (abs (val b) + abs (val m * val p) + nat 2 * val p))) ≤ val k - val b
+      → val k - val b ≤ 1 // (2 ^ 53) * (9 // 4 * (abs (val b) + abs (val m * val p) + nat 2 * val p))
+      → val y.lo + slack p b m < val k + val m * val p → val k + val m * val p < val y.hi - slack p b m → ⊥
+  at_start true is l u low high =
+      let one : val m * val p ≡ val p = ap (λ v. v * val p) ((eq_iff m one_float M.0.0 tt).0 (subst T (sym is) tt) ∙ one_is) ∙ ring (reify atom) unfold alike in tt in
+      none_near last good_last.0 (inr (m, M, inr (sym (ap (λ c. cond c last (b +ᶠ m *ᶠ p)) is))))
+        (lin (l & u & one & tight.0 & q_some & b_some & some & two) (reify atom) unfold follows in tt, lin (l & u & one & tight.1 & q_some & b_some & some & two) (reify atom) unfold follows in tt) low high
+  at_start false is l u low high =
+      let (C, _, near_) = moved b good_b (lin tt (reify atom) unfold follows in tt) (lin (k_low & k_high) (reify atom) unfold follows in tt) in
+      none_near (b +ᶠ m *ᶠ p) C.0 (inr (m, M, inr (sym (ap (λ c. cond c last (b +ᶠ m *ᶠ p)) is))))
+        (lin (l & u & near_.0 & a_near.0 & q_some & b_some & some & two) (reify atom) unfold follows in tt, lin (l & u & near_.1 & a_near.1 & q_some & b_some & some & two) (reify atom) unfold follows in tt) low high
+
+  -- The knot has the float of the last end of its copy. The cut where the next copy starts is a line.
+  at_next : neg (1 // (2 ^ 53) * (9 // 4 * (abs (val b) + abs (val m * val p) + nat 2 * val p))) ≤ val last - val k
+      → val last - val k ≤ 1 // (2 ^ 53) * (9 // 4 * (abs (val b) + abs (val m * val p) + nat 2 * val p))
+      → val y.lo + slack p b m < val k + val m * val p → val k + val m * val p < val y.hi - slack p b m → ⊥
+  at_next l u low high =
+      let small = few_copies low high in
+      let far : nat (2 ^ 52) + nat 3 + 𝟙 ≤ nat (2 ^ 53) = unfold reals.Rational.Rat.computes in tt in
+      let (N, n_is) = one_more m M (lin (small.0 & far) (reify atom) unfold follows in tt) (lin (small.1 & far) (reify atom) unfold follows in tt) in
+      let n = m +ᶠ one_float in
+      let next : val n * val p ≡ val m * val p + val p = ap (λ v. v * val p) n_is ∙ ring (reify atom) unfold alike in tt in
+      let wide : abs (val n * val p) ≤ abs (val m * val p) + val p = abs-≤ ℚ_algebra _ _ (lin (next & q_high & some) (reify atom) unfold follows in tt) (lin (next & q_low & some) (reify atom) unfold follows in tt) in
+      let (A, a_is) = mul_good n p N.0 good_p (room _ (lin (wide & few & b_some & q_some & some & two) (reify atom) unfold follows in tt)) in
+      let an = subst (λ v. v - val n * val p ≤± 1 // (2 ^ 53) * (abs (val m * val p) + val p)) (sym a_is) (near _ _ (unit_error_of _ (whole_times n p N good_p)) wide) in
+      let sum : val b + val (n *ᶠ p) ≤± 9 // 8 * (abs (val b) + abs (val m * val p) + nat 2 * val p) =
+            (lin (an.0 & next & q_low & b_low & q_some & b_some & some & two) (reify atom) unfold follows in tt, lin (an.1 & next & q_high & b_high & q_some & b_some & some & two) (reify atom) unfold follows in tt) in
+      let bound = to_abs _ _ sum in
+      let (C, c_is) = add_good b (n *ᶠ p) good_b A (room _ (lin (bound & few & b_some & q_some & some & two) (reify atom) unfold follows in tt)) in
+      let cn = subst (λ v. v - (val b + val (n *ᶠ p)) ≤± 1 // (2 ^ 53) * (9 // 8 * (abs (val b) + abs (val m * val p) + nat 2 * val p))) (sym c_is)
+            (near _ _ (unit_error_of _ (Multiple-add binary64 0 _ _ (units b good_b) (units _ A))) bound) in
+      let not_one : eq n one_float ≡ false = is_false _ λ h.
+            subst T other ((eq_iff m (lit 0) M.0.0 tt).1 (lin (n_is & (eq_iff n one_float N.0.0 tt).0 h & one_is & zero_is) (reify atom) unfold follows in tt)) in
+      none_near (b +ᶠ n *ᶠ p) C.0 (inr (n, N, inr (sym (ap (λ c. cond c last (b +ᶠ n *ᶠ p)) not_one))))
+        (lin (l & u & tight.0 & tight.1 & cn.0 & an.0 & next & q_some & b_some & some & two) (reify atom) unfold follows in tt, lin (l & u & tight.0 & tight.1 & cn.1 & an.1 & next & q_some & b_some & some & two) (reify atom) unfold follows in tt) low high
+
+  -- THE THEOREM
+  pub exact_place : val y.lo + slack p b m < val k + val m * val p → val k + val m * val p < val y.hi - slack p b m → ⊥
+  exact_place low high =
+      let (X, x_is, x_near) = moved k K (lin k_low (reify atom) unfold follows in tt) (lin k_high (reify atom) unfold follows in tt) in
+      let F : Good first = subst Good (sym first_is) good_b in
+      let (Fm, f_is, f_near) = moved first F (lin first_val (reify atom) unfold follows in tt) (lin (first_val & k_low & k_high) (reify atom) unfold follows in tt) in
+      let (Lm, l_is, l_near) = moved last good_last (lin (k_low & k_high) (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) in
+      elim (≤_dec (val (k +ᶠ m *ᶠ p)) (val (first +ᶠ m *ᶠ p))) [
+        | inl on_first ↦
+            let same : val (first +ᶠ m *ᶠ p) ≡ val (k +ᶠ m *ᶠ p) = ≤_antisymm _ _
+                  (subst₂ (λ u v. u ≤ v) (sym f_is) (sym x_is) (fl_mono binary64 _ _ (lin (first_val & k_low) (reify atom) unfold follows in tt))) on_first in
+            at_start (eq m one_float) refl
+              (lin (same & x_near.0 & x_near.1 & f_near.0 & f_near.1 & first_val) (reify atom) unfold follows in tt)
+              (lin (same & x_near.0 & x_near.1 & f_near.0 & f_near.1 & first_val) (reify atom) unfold follows in tt)
+              low high
+        | inr past ↦ elim (≤_dec (val (last +ᶠ m *ᶠ p)) (val (k +ᶠ m *ᶠ p))) [
+            | inl on_last ↦
+                let same : val (last +ᶠ m *ᶠ p) ≡ val (k +ᶠ m *ᶠ p) = ≤_antisymm _ _ on_last
+                      (subst₂ (λ u v. u ≤ v) (sym x_is) (sym l_is) (fl_mono binary64 _ _ (lin k_high (reify atom) unfold follows in tt))) in
+                at_next (lin (same & x_near.0 & x_near.1 & l_near.0 & l_near.1 & k_high) (reify atom) unfold follows in tt) (lin (same & x_near.0 & x_near.1 & l_near.0 & l_near.1 & k_high) (reify atom) unfold follows in tt) low high
+            | inr before ↦
+                none_near (k +ᶠ m *ᶠ p) X.0
+                  (inr (m, M, inl ((i, k, at, above, under, refl), other, (lt_iff _ _ Fm.0 X.0).1 past, (lt_iff _ _ X.0 Lm.0).1 before)))
+                  (lin (x_near.0 & a_near.0 & q_some & b_some & some & two) (reify atom) unfold follows in tt, lin (x_near.1 & a_near.1 & q_some & b_some & some & two) (reify atom) unfold follows in tt) low high ] ]
+
+-- FROM THE CONTRACTS. `y` is a part that `patches` gives of the side `x`, or the side `x` itself where `crosses` returns false. Then no exact place
+-- `k + m p` of an inner knot is inside `y` by more than `slack`.
+pub no_place : (p b : Float) (knots : List Float) (x y : Ivl) → ClearOf knots (ParamDomain.Periodic p b) x y → told p b x.lo x.hi ≡ true
+    → Rising knots → (first last : Float) → get_elem? knots 0 ≡ one_of first → get_elem? knots (N.◌-◌ (length knots) 1) ≡ one_of last
+    → Closed p b first last → ((i : ℕ) (k : Float) → get_elem? knots i ≡ one_of k → Good k) → val last - (val b + val p) ≤± 1 // (2 ^ 52) * val p
+    → Good x.lo → Good x.hi → val x.lo ≤ val y.lo → val y.hi ≤ val x.hi
+    → (i : ℕ) (k m : Float) → get_elem? knots i ≡ one_of k → T (lt first k) → T (lt k last) → Whole m → eq m (lit 0) ≡ false
+    → abs (val b) + abs (val m * val p) + nat 2 * val p ≤ nat (2 ^ 1000)
+    → val y.lo + slack p b m < val k + val m * val p → val k + val m * val p < val y.hi - slack p b m → ⊥
+no_place p b knots x y clear yes_ rising first last f_at l_at net good tight L H low high i k m at above under M other few =
+    exact_place p b first last x.lo x.hi knots net tight L H yes_ y low high (clear rising first last f_at l_at (net, good) L H) i k m at (good i k at) above under M other few

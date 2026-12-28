@@ -1,0 +1,94 @@
+-- The windows of two give the pieces between the numbers.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Sequences.Slice.Chunks use Cutting, Slides
+from Rattle.core.specs.Traits.Iterator use Drains, Lifted, Mapping, SeeksMapped
+from Rattle.interval.types use Ivl
+from Rattle.mass_cuts.crate.proofs.Listed use every_map, inside_finite, pieces, tiled, under
+from Rattle.mass_cuts.specs.Lines use LinesIn
+from Rattle.mass_rim.specs.Contracts use Tiled
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use ◌≤◌ as ◌≤q◌
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use drop, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub pieces_of : List Float → List Ivl
+pieces_of [] = []
+pieces_of (a ∷ l) = pieces a l
+
+-- What the closure gives for a window
+abbrev pub between : List Float → Option Ivl
+between (a ∷ b ∷ []) = some (record { lo = a; hi = b })
+between _ = none
+
+short_none : (l : List Float) → length l < 2 → pieces_of l ≡ []
+short_none [] _ = refl
+short_none (a ∷ []) _ = refl
+short_none (a ∷ b ∷ l) less = absurd (omega only less)
+
+one : (l w : List Float) → 2 ≤ length l → w ≡ take 2 l → (y : Ivl) × (between w ≡ some y) × (pieces_of l ≡ y ∷ pieces_of (drop 1 l))
+one [] w less _ = absurd (omega only less)
+one (a ∷ []) w less _ = absurd (omega only less)
+one (a ∷ b ∷ l) w _ is = (record { lo = a; hi = b }, ap between is, refl)
+
+pub windowed {ℓ} : (F : Type 0) (post : F → RefValue (List Float) → Option Ivl → F → Type ℓ)
+    → ((f g : F) (w : RefValue (List Float)) (r : Option Ivl) → post f w r g → r ≡ between w.now)
+    → (before : Mapping (Cutting Float) F) (ys : List Ivl) → Drains (SeeksMapped (Lifted {ℓ} Slides) post) before ys → before.source.size ≡ 2
+    → ys ≡ pieces_of before.source.rest
+windowed F post gives before ys drains two = go ys before drains two
+  where
+    -- No window is passed over.
+    none_missed : (before : Mapping (Cutting Float) F) (rest : Cutting Float) → before.source.size ≡ 2 → rest ≡ before.source → rest.size ≡ 2
+    none_missed before rest two is = ap (λ c. c.size) is ∙ two
+    miss : (c d : Cutting Float) (w : RefValue (List Float)) (f g : F) → c.size ≡ 2 → Slides c (some w) d → post f w none g → ⊥
+    miss c d w f g two (long, is, _) called =
+        let (y, some_, _) = one c.rest w.now (subst (λ n. n ≤ length c.rest) two long) (is ∙ ap (λ n. take n c.rest) two) in
+        absurd (grind only (gives f g w none called, some_))
+    go : (ys : List Ivl) (before : Mapping (Cutting Float) F) → Drains (SeeksMapped (Lifted {ℓ} Slides) post) before ys → before.source.size ≡ 2
+        → ys ≡ pieces_of before.source.rest
+    go [] before (after, (rest, f, _, runs, how)) two =
+        let same : rest ≡ before.source =
+          runs_keep _ _ _ _ _ (λ c _ _. c ≡ before.source) refl
+            (λ c f _ w d g _ is step turned. absurd (miss c d w f g (none_missed before c two is) step.lower turned)) runs in
+        elim how [
+          | inl (ends, _) ↦ sym (ap (λ c. pieces_of c.rest) (sym same) ∙ short_none rest.rest (subst (λ n. length rest.rest < n) (none_missed before rest two same) ends.lower.0))
+          | inr (_, _, (never, _)) ↦ absurd (never refl) ]
+    go (y ∷ ys) before (next, (rest, f, _, runs, how), others) two =
+        let same : rest ≡ before.source =
+          runs_keep _ _ _ _ _ (λ c _ _. c ≡ before.source) refl
+            (λ c f _ w d g _ is step turned. absurd (miss c d w f g (none_missed before c two is) step.lower turned)) runs in
+        elim how [
+          | inl (_, ended) ↦ absurd (grind only (ended.lower.0))
+          | inr (w, step, (_, called)) ↦
+              let size = none_missed before rest two same in
+              let (long, is, (after, still)) = step.lower in
+              let (z, there, whole) = one rest.rest w.now (subst (λ n. n ≤ length rest.rest) size long) (is ∙ ap (λ n. take n rest.rest) size) in
+              let here : y ≡ z = some_inj.0 (gives f next.function w (some y) called ∙ there) in
+              ap₂ (λ y l. y ∷ l) here (go ys next others (still ∙ size) ∙ ap pieces_of after) ∙ sym whole ∙ ap (λ c. pieces_of c.rest) same ]
+
+-- The numbers inside the range, between its ends, cut it in pieces.
+pub cut_at : (lo hi : Float) (lines ends : List Float) (made : List Ivl) → LinesIn lo hi lines → ends ≡ lo ∷ (lines ++ (hi ∷ [])) → made ≡ pieces_of ends
+    → IsFinite lo → IsFinite hi → val lo ≤q val hi → Tiled lo hi made
+cut_at lo hi lines ends made (each, up) is made_is low high fair =
+    subst (Tiled lo hi) (sym (made_is ∙ ap pieces_of is))
+      (tiled lo hi lo lines low high fair
+        (every_map lines (λ x on. let X = inside_finite lo hi x on in (X, under x hi X high on.1)) each)
+        (every_map lines (λ x on. under lo x low (inside_finite lo hi x on) on.0) each) up)
+
+-- The match of the closure
+pub window_two : (w : List Float) (a b : Float) → w ≡ a ∷ drop 1 w → drop 1 w ≡ b ∷ drop 2 w → length w ≡ 2 → w ≡ a ∷ b ∷ []
+window_two [] a b _ _ size = absurd (omega only size)
+window_two (_ ∷ []) a b _ _ size = absurd (omega only size)
+window_two (_ ∷ _ ∷ []) a b one two _ = one ∙ ap (λ l. a ∷ l) two
+window_two (_ ∷ _ ∷ _ ∷ _) a b _ _ size = absurd (omega only size)
+
+pub window_none : (w : List Float) → (length w ≡ 2 → ⊥) → between w ≡ none
+window_none [] _ = refl
+window_none (_ ∷ []) _ = refl
+window_none (_ ∷ _ ∷ []) not = absurd (not refl)
+window_none (_ ∷ _ ∷ _ ∷ _) _ = refl

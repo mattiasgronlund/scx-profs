@@ -1,0 +1,106 @@
+//! The way from the surface to the vertex at an end of a trim: `gap_at` of `crates/scx-mass/src/enclose.rs`. The outline of a cap has it.
+
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use mass_series::Ser;
+use mass_strip::end_gap;
+use mass_strip::past::{PatchFail, Point2, norm};
+
+use super::{Cut, Real, SMALL, Slits, ZERO, patches};
+
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from Rattle.interval.types use Ivl };
+ghost { from std.List use List };
+ghost { from std.Path use ◌≡◌ };
+
+/// `patch::eval` for two series of the degree 0: the points of a formula over a box.
+pub trait Placing<level l>: Cut<l>
+where l >= 1, logic l,
+{
+    fn place(&self, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
+        ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 0 → y.now.n ≡ 0 → (a b : specs.ℝ) → specs.HoldsSer 0 x.now.c (specs.plus_t a) → specs.HoldsSer 0 y.now.c (specs.plus_s b) → specs.HoldsDegree 0 it (Self-Evaluated.partials self.now near a b) };
+}
+
+/// The trim in the parameters: `Piece::coeffs`.
+pub trait Trim {
+    ghost Coeffs: { Self → Ivl → ℕ → List (List Ivl) → Type 0 };
+
+    fn coeffs(&self, t: Ivl, n: usize) -> Vec<[Ivl; 2]>
+        ensures { Coeffs self.now t n result };
+}
+
+/// What the trim closes onto: `target_at`.
+pub trait Closes {
+    ghost Places: { Self → Ivl → ℕ → List (List Ivl) → Type 0 };
+
+    fn places(&self, at: Ivl, n: usize) -> Vec<[Ivl; 3]>
+        ensures { Places self.now at n result };
+}
+
+fn target_at<E: Closes>(t: &E, at: Ivl, n: usize) -> Vec<[Ivl; 3]>
+    ensures { E-Closes.Places t.now at n result }
+{
+    t.places(at, n)
+}
+
+fn eval<level l, Surface: Placing<l>>(s: &Surface, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
+where l >= 1, logic l,
+    ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 0 → y.now.n ≡ 0 → (a b : specs.ℝ) → specs.HoldsSer 0 x.now.c (specs.plus_t a) → specs.HoldsSer 0 y.now.c (specs.plus_s b) → specs.HoldsDegree 0 it (Surface-Evaluated.partials s.now near a b) }
+{
+    s.place(x, y, near)
+}
+
+#[derive(Clone, Copy)]
+pub struct Point3 {
+    x: Real,
+    y: Real,
+    z: Real,
+}
+
+/// `|S(pcurve(t)) - C(t)| + |C(t) - vertex|` at a use's end.
+#[partial]
+pub fn gap_at<level l, Surface: Placing<l>, P: Trim, E: Closes>(
+    face: &Surface,
+    slits: &Slits,
+    p: &P,
+    target: &E,
+    t: Real,
+    vertex: Point3,
+) -> Result<Ivl, PatchFail>
+where l >= 1, logic l,
+    ensures { (out : _) → result ≡ Ok out → specs.CornerAs (Surface-Evaluated.partials face.now) (Surface-Evaluated.Parts face.now) (λ (at : List Ivl) r. specs.MetAs (Surface-Evaluated.partials face.now) (Surface-Evaluated.Parts face.now) (Surface-Seamed.Lines face.now) (specs.CountsCuts (Surface-Cut.net face.now) (Surface-Seamed.domain face.now)) (specs.is_long (Surface-Seamed.domain face.now)) (Surface-Cut.net face.now) (Surface-Seamed.domain face.now) slits.now.slips slits.now.open slits.now.range at r) slits.now.range (P-Trim.Coeffs p.now) (E-Closes.Places target.now) t vertex out }
+{
+    let q = p.coeffs(Ivl::from(t), 0);
+    let Some(&at) = q.first() else {
+        return Ok(Ivl::whole());
+    };
+    let (s, [u, v]) = (face, slits.read(at));
+    let Some(parts) = patches(s, u, v) else {
+        return Ok(Ivl::whole());
+    };
+    let c = target_at(target, Ivl::from(t), 0);
+    let first = |x: &Vec<[Ivl; 3]>| ensures { specs.FirstOf x.now result } { x.first().copied().unwrap_or([Ivl::whole(); 3]) };
+    let c0 = first(&c);
+    let mut far = Ivl::from(ZERO);
+    for q in &parts {
+        let (u, v) = (Ser::<SMALL>::constant(q.u, 0), Ser::<SMALL>::constant(q.v, 0));
+        let at = eval(face, &u, &v, q.near())?;
+        let d = [0, 1, 2].map(|k: usize| {
+            at.get(k).map_or(Ivl::whole(), |x| x.at(0, 0))
+                - c0.get(k).copied().unwrap_or(Ivl::whole())
+        });
+        far = far.hull(norm(d));
+    }
+    let w = [vertex.x, vertex.y, vertex.z];
+    let e = [0, 1, 2].map(|k: usize| {
+        c0.get(k).copied().unwrap_or(Ivl::whole()) - Ivl::from(w.get(k).copied().unwrap_or(ZERO))
+    });
+    // On a line whose sides are apart, `parts` may have one of them alone.
+    let apart = slits.met(s, [u, v]);
+    if apart == [ZERO; 2] {
+        return Ok(end_gap(far.hi, parts.len() == 1, norm(e)));
+    }
+    let far = far + Ivl::from(apart[0]) + Ivl::from(apart[1]);
+    Ok(end_gap(far.hi, false, norm(e)))
+}

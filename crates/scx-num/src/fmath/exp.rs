@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! `exp` and `exp2`, and the double-double exponential that `powf` and the hyperbolic
-//! functions build on.
+//! functions build on. The fast paths of the hyperbolic functions (`hyper_fast`) take [`fast_exp`].
 //!
 //! `exp` and `exp2` share a fast path of their own ([`fast_exp`]); the rest share
 //! [`exp_core`].
@@ -8,6 +8,14 @@
 //! Reduction there: `x = k ln(2)/128 + r` with `k` an integer and `|r| <= ln(2)/256`, so
 //! `e^x = 2^(k/128) e^r`; the table holds `2^(j/128)` for `j = k mod 128` as a
 //! double-double, and `e^r - 1` is a polynomial to `r^6` (truncation below `2^-71`).
+//!
+//! Speed of `exp2`, MEASURED 2026-12-26, off the repository, on a Ryzen 9 3900X, one core
+//! pinned, 4,096 random inputs in `[-10, 10]`, before and after: 16 ns and 13 ns
+//! (`x86-64-v3`: 12 ns and 9 ns; wasm32: 28 ns and 19 ns). Research note 70, section 4.1, has the
+//! time of the slowest calls. The speed of `exp` is in the docs of `fmath`.
+//!
+//! All functions here follow a version with a proof. The same section says where it is and what it
+//! covers.
 
 use super::accurate;
 use super::dd::{at, pow2};
@@ -29,7 +37,9 @@ fn exp_reduced(n: u64, rh: f64, rl: f64) -> ((f64, f64), i32) {
 }
 
 /// `e^(xh + xl)` as `((hi, lo), m)`, meaning `(hi + lo) * 2^m`, for a double-double with
-/// `|xh| < 1400` and `|xl| <= 2^-40`. Relative error below `2^-68` (the largest seen is `2^-69.2`).
+/// `|xh| < 1400` and `|xl| <= 2^-40`. Relative error below `3 2^-70`, that is `2^-68.4` (the
+/// largest seen is `2^-69.2`).
+#[inline] // without it, wasm32 calls it out of line, and `sinh` of 50 to 700 takes 10 ns more
 pub(super) fn exp_core(xh: f64, xl: f64) -> ((f64, f64), i32) {
     let ks = xh * INV_LN2_128 + SHIFTER;
     let k = ks - SHIFTER;
@@ -44,19 +54,15 @@ pub(super) fn exp_core(xh: f64, xl: f64) -> ((f64, f64), i32) {
     exp_reduced(n, rh, rl)
 }
 
-// `exp`'s fast path is Fushimi's (https://github.com/mattiasgronlund/fushimi, commit
-// 2a14f1be, `src/dyadic/exp.rs` and `src/dyadic/fast.rs`), by the same author: the functions
-// and constants below keep its names, expressions and order of operations, because Rocq
-// proofs there are about them. `fast_exp_near_correct` (`rocq/theories/FastExp.v`): where
-// `fast_exp_near` returns a value for a finite `x`, it is `e^x` rounded to nearest, ties to
-// even, with or without an FMA. `accurate::exp` takes the arguments that the rounding test
-// leaves. It stops at 512 bits, so its time has a fixed limit; tests cover it, not a proof.
-//
-// One expression differs from Fushimi's: `fast_exp` counts its steps from `FROM`, not in the
-// low 32 bits. With it, a copy of `fast_exp`, `round_near` and `exp` in Rattle is proved
-// correctly rounded for every `x`, with an FMA and with Rattle's own search for the rest, and so
-// is a copy of `exp2`, which gives `fast_exp` the argument `x ln(2)` in two parts. They are in
-// `proofs/` at the root; `proofs/compare.py` refuses a change here that is not made there.
+// The fast path of `exp` and `exp2` is Fushimi's (https://github.com/mattiasgronlund/fushimi,
+// commit 2a14f1be, `src/dyadic/exp.rs` and `src/dyadic/fast.rs`): the functions and constants
+// below keep its names, expressions and order of operations, but for the count of steps, which
+// starts at `FROM` so that it is never negative, and for `by_ln2`, which is the product in its
+// `fast_exp_by`. All from `fast_exp` to `exp_edge` and from `by_ln2` to `exp2_edge` follows a
+// version with a proof (research note 70, section 4.1, says where it is and what it covers):
+// a value that they return for a finite `x` is `e^x` or `2^x` rounded to nearest, ties to even.
+// `accurate::exp` and `accurate::exp2` take the arguments that the rounding test leaves. They
+// have a proof too.
 //
 // The reduction and the split into two tables are those of CORE-MATH's `exp` (P. Zimmermann
 // et al., `src/binary64/exp/exp.c`, MIT licence); no constant or table is copied from it.
@@ -133,7 +139,7 @@ pub(super) fn fast_exp(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
     Some((h, l, (n >> 12) as i32 - 1200))
 }
 
-/// [`fast_exp`] for the `zh` in `(-746, -707)` and `(709, 710)`, with `e` in `-1085..=1026`,
+/// [`fast_exp`] for the `zh` in `(-746, -706)` and `(708, 710)`, with `e` in `-1085..=1026`,
 /// from `e^z = 2^-64 e^(z + 64 ln 2)` and `e^z = 2^4 e^(z - 4 ln 2)`.
 fn fast_exp_edge(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
     if zh < 0.0 {
@@ -146,7 +152,8 @@ fn fast_exp_edge(zh: f64, zl: f64) -> Option<(f64, f64, i32)> {
 }
 
 /// `y 2^e` rounded to nearest, for `y` within `2^-68` of `h + l`, `1/2 < h < 2` and `e` in
-/// `-1021..=1023`; `None` where `l` does not decide it.
+/// `-1021..=1023`, or -1022 with `h > 1` (the result is normal); `None` where `l` does not
+/// decide it.
 #[inline]
 fn round_near(h: f64, l: f64, e: i32) -> Option<f64> {
     let above = if h >= 1.0 { NEAR1 } else { NEAR0 };
@@ -247,6 +254,9 @@ const LEAST_EXP2: f64 = -1019.0;
 const MOST_EXP2: f64 = 1022.0;
 
 /// `x ln(2)` as a high and a low part, within `2^-95`, for `|x| <= 1100`.
+///
+/// `two_prod_err` without an FMA is exact for `|x| >= 2^-967`. Below that, the product and each
+/// term of its error are below `2^-900`, so the bound holds without an exact error.
 #[inline]
 fn by_ln2(x: f64) -> (f64, f64) {
     let high = x * LN2_HIGH;
@@ -271,7 +281,7 @@ pub(super) fn exp2(x: f64) -> f64 {
     exp2_rare(x)
 }
 
-/// [`exp2`] where its rounding test fails and outside `[-1019, 1022]`.
+/// [`exp2`] where its rounding test fails (3 calls in 10^5) and outside `[-1019, 1022]`.
 #[cold]
 #[inline(never)]
 fn exp2_rare(x: f64) -> f64 {
@@ -281,7 +291,8 @@ fn exp2_rare(x: f64) -> f64 {
     }
 }
 
-/// `2^x`, as [`exp_edge`].
+/// `2^x` for the special values, where it is 0 or infinity, and outside `[-1019, 1022]` where
+/// the rounding test passes; `None` for the arguments that [`accurate::exp2`] takes.
 #[inline]
 fn exp2_edge(x: f64) -> Option<f64> {
     if x.is_nan() {
@@ -304,41 +315,58 @@ fn exp2_edge(x: f64) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::dd::{round_int, round_scaled_if};
     use super::super::fast_check::{count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
     use crate::hash::Rng;
     use scx_testkit::mp;
 
-    /// Whether `exp(x)` takes its last phase, `accurate::exp`.
-    fn is_left(x: f64) -> bool {
-        let near = if (-707.0..=709.0).contains(&x) {
-            fast_exp(x, 0.0).and_then(|(h, l, e)| round_near(h, l, e))
-        } else {
-            fast_exp_edge(x, 0.0).and_then(|(h, l, e)| round_near_wide(h, l, e))
-        };
-        x > -746.0 && x <= MAX_ARG && near.is_none()
+    /// The function as it was before the fast path: [`exp_core`], its rounding test, and then
+    /// `accurate::exp`.
+    fn exp_before(x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        if x > 710.0 {
+            return f64::INFINITY;
+        }
+        if x < -746.0 {
+            return 0.0;
+        }
+        let ((hi, lo), m) = exp_core(x, 0.0);
+        round_scaled_if(hi, lo, EXP_ERR, m).unwrap_or_else(|| accurate::exp(x))
     }
 
-    /// `exp`, bit for bit, on random inputs over the whole domain and the two ends that
-    /// [`fast_exp_edge`] takes, and on the hard cases if given. The reference is the
-    /// multi-precision `accurate::exp`, and the test kit's `mp::exp` for the inputs that
-    /// `accurate::exp` itself decides.
-    fn run(n: u64) {
-        let check = |x: f64| {
-            let want = if is_left(x) {
-                mp::exp(x).expect("a finite input")
-            } else {
-                accurate::exp(x)
-            };
-            assert_eq!(exp(x).to_bits(), want.to_bits(), "exp({x:e})");
-        };
-        let mut r = Rng::new(0x0e5b_f0c5);
-        let mut left = 0;
-        for _ in 0..n {
-            let x = uniform(&mut r, -707.0, 709.0);
-            check(x);
-            left += u64::from(is_left(x));
+    /// Whether `exp(x)` takes its last phase, `accurate::exp`.
+    fn is_left(x: f64) -> bool {
+        let near = fast_exp(x, 0.0).and_then(|(h, l, e)| round_near(h, l, e));
+        x.abs() >= TINY_EXP && near.is_none() && exp_edge(x).is_none()
+    }
+
+    /// Checks `exp` bit for bit against the function before the fast path, and its last phase,
+    /// forced, against both. Where the fast path leaves an input, the test kit's `mp::exp` is a
+    /// reference that shares no code with them. Says whether the fast path left it.
+    fn check(x: f64) -> bool {
+        let got = exp(x).to_bits();
+        assert_eq!(got, exp_before(x).to_bits(), "exp({x:e})");
+        if x.abs() < 746.0 && x <= MAX_ARG {
+            assert_eq!(accurate::exp(x).to_bits(), got, "accurate::exp({x:e})");
         }
+        let left = is_left(x);
+        if left {
+            let want = mp::exp(x).expect("a finite input");
+            assert_eq!(got, want.to_bits(), "exp({x:e}) in the last phase");
+        }
+        left
+    }
+
+    /// Random inputs over the whole domain and the two ends that [`fast_exp_edge`] takes, the
+    /// doubles next to each limit, and the hard cases of `FMATH_HARD_DIR` if given.
+    fn run(n: u64) {
+        let mut r = Rng::new(0x0e5b_f0c5);
+        let left = (0..n)
+            .filter(|_| check(uniform(&mut r, -707.0, 709.0)))
+            .count();
         println!("exp: {left} of {n} inputs left to the last phase");
         for _ in 0..n / 4 {
             check(uniform(&mut r, -746.0, -707.0));
@@ -352,42 +380,100 @@ mod tests {
             -707.0,
             709.0,
             MAX_ARG,
+            710.0,
+            TINY_EXP,
+            -TINY_EXP,
         ] {
-            (-200..=200).for_each(|k| check(ulps(end, k)));
+            (-200..=200).for_each(|k| {
+                check(ulps(end, k));
+            });
         }
-        hard_cases("exp")
-            .into_iter()
-            .filter(|x| x.is_finite())
-            .for_each(check);
+        for x in hard_cases("exp") {
+            check(x);
+        }
     }
 
-    /// `exp2` against the multi-precision `accurate::exp2`, bit for bit, over the whole domain,
-    /// at the ends of the ranges and on the hard cases if given.
-    fn run_exp2(n: u64) {
-        let check = |x: f64| {
-            let (got, want) = (exp2(x), accurate::exp2(x));
-            assert_eq!(got.to_bits(), want.to_bits(), "exp2({x:e})");
+    /// `exp2` as it was before the fast path: a reduction by `ln(2)/128`, the rounding test of
+    /// [`exp_reduced`], and then `accurate::exp2`.
+    fn exp2_before(x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        if x >= 1024.0 {
+            return f64::INFINITY;
+        }
+        if x < -1076.0 {
+            return 0.0;
+        }
+        let k = round_int(x * 128.0);
+        let f = x - k * (1.0 / 128.0);
+        let (rh, e) = two_prod(f, LN2_HIGH);
+        let (rh, rl) = fast_two_sum(rh, e + f * LN2_LOW);
+        let n = (k as i64 + 128 * 4096).cast_unsigned();
+        let ((hi, lo), m) = exp_reduced(n, rh, rl);
+        round_scaled_if(hi, lo, EXP_ERR, m).unwrap_or_else(|| accurate::exp2(x))
+    }
+
+    /// Whether `exp2(x)` takes its last phase, `accurate::exp2`.
+    fn is_left_exp2(x: f64) -> bool {
+        let near = if (LEAST_EXP2..=MOST_EXP2).contains(&x) {
+            let (zh, zl) = by_ln2(x);
+            fast_exp(zh, zl).and_then(|(h, l, e)| round_near(h, l, e))
+        } else {
+            None
         };
+        near.is_none() && exp2_edge(x).is_none()
+    }
+
+    /// [`check`] for `exp2`.
+    fn check_exp2(x: f64) -> bool {
+        let got = exp2(x).to_bits();
+        assert_eq!(got, exp2_before(x).to_bits(), "exp2({x:e})");
+        if (-1076.0..1024.0).contains(&x) {
+            let last = accurate::exp2(x).to_bits();
+            assert_eq!(last, got, "accurate::exp2({x:e})");
+        }
+        let left = is_left_exp2(x);
+        if left {
+            let want = mp::exp2(x).expect("a finite input");
+            assert_eq!(got, want.to_bits(), "exp2({x:e}) in the last phase");
+        }
+        left
+    }
+
+    /// [`run`] for `exp2`, and all whole numbers of its domain, whose results are exact.
+    fn run_exp2(n: u64) {
         let mut r = Rng::new(0x0e5b_f0c6);
-        for _ in 0..n {
-            check(uniform(&mut r, LEAST_EXP2, MOST_EXP2));
-        }
+        let left = (0..n)
+            .filter(|_| check_exp2(uniform(&mut r, LEAST_EXP2, MOST_EXP2)))
+            .count();
+        println!("exp2: {left} of {n} inputs left to the last phase");
         for _ in 0..n / 4 {
-            check(uniform(&mut r, -1076.0, LEAST_EXP2));
-            check(uniform(&mut r, MOST_EXP2, 1024.0));
-            check(log_uniform(&mut r, -60.0, 9.0));
+            check_exp2(uniform(&mut r, -1076.0, LEAST_EXP2));
+            check_exp2(uniform(&mut r, MOST_EXP2, 1024.0));
+            check_exp2(log_uniform(&mut r, -60.0, 10.0));
         }
-        for end in [-1076.0, -1075.0, -1074.0, -1022.0, LEAST_EXP2, MOST_EXP2] {
-            (-200..=200).for_each(|k| check(ulps(end, k)));
+        for end in [
+            -1076.0, -1075.0, -1074.0, -1023.0, -1022.0, LEAST_EXP2, MOST_EXP2, 1023.0, 1024.0,
+            TINY_EXP, -TINY_EXP,
+        ] {
+            (-200..=200).for_each(|k| {
+                check_exp2(ulps(end, k));
+            });
         }
-        (-200..0).for_each(|k| check(ulps(1024.0, k)));
-        hard_cases("exp2")
-            .into_iter()
-            .filter(|x| (-1076.0..1024.0).contains(x))
-            .for_each(check);
-        assert_eq!(exp2(1024.0), f64::INFINITY);
-        assert_eq!(exp2(-1077.0).to_bits(), 0);
-        assert!(exp2(f64::NAN).is_nan());
+        for k in -1077..=1024 {
+            let x = f64::from(k);
+            check_exp2(x);
+            if (-1022..1024).contains(&k) {
+                assert_eq!(exp2(x).to_bits(), pow2(k).to_bits(), "exp2({x})");
+            }
+        }
+        for x in [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            check_exp2(x);
+        }
+        for x in hard_cases("exp2") {
+            check_exp2(x);
+        }
     }
 
     #[test]
@@ -400,5 +486,32 @@ mod tests {
     #[ignore = "minutes; for release builds"]
     fn fast_path_changes_no_bit_long() {
         run(count(100_000_000));
+        run_exp2(count(100_000_000));
+    }
+
+    /// Checks each vendored worst case of CORE-MATH in `text`, and returns how many the fast
+    /// path left.
+    fn worst_cases(name: &str, text: &str, check: fn(f64) -> bool) -> u32 {
+        let (mut n, mut left) = (0, 0);
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let x = super::super::fast_check::parse_hex(line).expect("a hex float");
+            n += 1;
+            left += u32::from(check(x));
+        }
+        println!("{name}: {left} of {n} worst cases left to the last phase");
+        left
+    }
+
+    /// The vendored worst cases of CORE-MATH: the fast path leaves more than 400 of each list,
+    /// and the last phase gives the result that the function had before.
+    #[test]
+    fn the_worst_cases_reach_the_last_phase() {
+        let exp = include_str!("../../tests/data/core-math/exp.wc");
+        let exp2 = include_str!("../../tests/data/core-math/exp2.wc");
+        assert!(worst_cases("exp", exp, check) > 400);
+        assert!(worst_cases("exp2", exp2, check_exp2) > 400);
     }
 }

@@ -1,0 +1,491 @@
+//! The joins that the cells of the enclosure read: `curve_joins` of `crates/scx-mass/src/breaks.rs`, and of
+//! `crates/scx-mass/src/enclose.rs` the part of `piece_ends` and of `build` that makes and keeps the lists, `Engine::joins`, and the part of
+//! `Engine::span` that takes a cell apart at its joins.
+
+use super::{Joins, Real, joins, within};
+use super::knots::KnotVector;
+use super::moved::{Curve, ParamShift, edge_joins, in_order, loose, sure_joins};
+use interval::Ivl;
+
+ghost { from native.List use get_elem? };
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from std.List use List };
+ghost { from RattleIeee.Float use Float };
+ghost { from std.Bool use Bool };
+ghost { use Rattle.interval.types as ivl_types };
+
+/// A 3-D curve seen through a chart, at a parameter that `shift` moves. `rounded` has the knots of a NURBS curve, each moved by the shift
+/// and rounded.
+pub struct OnChart {
+    curve: Curve,
+    shift: ParamShift,
+    rounded: Vec<Real>,
+}
+
+impl OnChart {
+    /// How the pcurve's parameter is the 3-D curve's moved: the uv at `s` is the chart's
+    /// of the curve at `shift.unapply(s)`.
+    #[total]
+    pub const fn shift(&self) -> ParamShift
+        ensures { result ≡ self.now.shift }
+    {
+        self.shift
+    }
+
+    /// The 3-D curve.
+    #[total]
+    pub const fn curve(&self) -> &Curve
+        ensures { result.now ≡ self.now.curve }
+    {
+        &self.curve
+    }
+
+    /// A NURBS 3-D curve's knots on this pcurve's parameter and its degree. `None` for any other 3-D curve.
+    #[total]
+    pub fn knots(&self) -> Option<(&[Real], usize)>
+        ensures { specs.ChartKnots self.now result }
+    {
+        let Curve::Nurbs(n) = &self.curve else {
+            return None;
+        };
+        let knots: &[Real] = if self.shift == ParamShift::NONE {
+            n.knots()
+        } else {
+            &self.rounded
+        };
+        Some((knots, n.degree()))
+    }
+}
+
+/// `Curve2` of `scx_curve`: `Nurbs` has the knots only, and `Smooth` is each other kind.
+pub enum Curve2 {
+    Nurbs(KnotVector),
+    OnChart(OnChart),
+    Smooth,
+}
+
+/// What a piece of a loop runs along.
+#[derive(Clone, Copy)]
+pub enum Path<'a> {
+    /// A pcurve.
+    Curve(&'a Curve2),
+    /// A straight path.
+    Segment,
+}
+
+/// A piece of a face's boundary over `[lo, hi]`, counted with `sign`.
+#[derive(Clone, Copy)]
+pub struct Piece<'a> {
+    pub path: Path<'a>,
+    pub lo: Real,
+    pub hi: Real,
+    pub sign: Real,
+}
+
+/// What a use's strip closes onto.
+#[derive(Clone, Copy)]
+pub enum Target<'a> {
+    Curve(&'a Curve),
+    Point,
+}
+
+/// A use's strip: its pcurve against the edge's curve (or the pole's point) over `[lo, hi]`.
+#[derive(Clone, Copy)]
+pub struct Strip<'a> {
+    pub pcurve: &'a Curve2,
+    pub edge: Target<'a>,
+    pub lo: Real,
+    pub hi: Real,
+}
+
+/// A face as the enclosure reads it.
+pub struct FaceData<'a> {
+    pub pieces: Vec<Piece<'a>>,
+    pub strips: Vec<Strip<'a>>,
+    /// Each piece's joins, and each strip's ([`strip_joins`]).
+    pub piece_joins: Vec<Joins>,
+    pub strip_joins: Vec<Joins>,
+}
+
+/// What a cell covers.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// A Taylor cell of the order `order`.
+    Span { face: usize, piece: usize, order: usize },
+    /// A strip's piece.
+    Strip { face: usize, strip: usize },
+    /// A whole column of a piece on a net.
+    Column { face: usize, piece: usize },
+}
+
+/// A cell.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub kind: Kind,
+    pub t0: Real,
+    pub t1: Real,
+    pub depth: u32,
+    pub value: Ivl,
+    /// The remainder's share of the width.
+    pub rem: Real,
+    /// Whether the remainder asks for a split along `t` (else `s`).
+    pub split_t: bool,
+}
+
+/// `curve_breaks`, each with how smooth the trim is across it: a NURBS curve of degree
+/// `p` is `C^(p - m)` across a knot of multiplicity `m` (`0` when `m >= p`), a rational
+/// one too, its numerator and weight each being so.
+#[total]
+pub fn curve_joins(c: &Curve2, lo: Real, hi: Real) -> Vec<(Real, usize)>
+    ensures { specs.TrimJoins c.now lo hi result }
+{
+    match c {
+        Curve2::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
+        // Its smoothness is its 3D curve's, at the parameter moved by its shift (which
+        // keeps the knots' order).
+        Curve2::OnChart(o) => o
+            .knots()
+            .map_or_else(Vec::new, |(knots, degree)| joins(&knots, degree, lo, hi)),
+        _ => Vec::new(),
+    }
+}
+
+/// A proved bracket `[lo, hi]` about a piece's crossing of a break line at the column end `at`.
+#[derive(Clone, Copy)]
+pub struct Bracket {
+    pub at: Real,
+    pub lo: Real,
+    pub hi: Real,
+}
+
+/// A piece's column ends, and apart its own joins (its trim's knots, see [`sure_joins`])
+/// and the proved brackets about its crossings of the break lines (sorted by `at`).
+type ColumnEnds = (Vec<Real>, Joins, Vec<Bracket>);
+
+/// A surface. `crossed` is the part of `piece_ends` that does not read the joins: the ends of the piece, and its crossings of the break
+/// lines with their brackets.
+pub trait Crossed: Copy {
+    fn crossed(self, p: &Piece<'_>, prove: bool) -> (Vec<Real>, Vec<Bracket>);
+}
+
+/// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins.
+#[partial]
+pub fn piece_ends<S: Crossed>(s: S, p: &Piece<'_>, prove: bool) -> ColumnEnds
+    ensures { specs.PieceJoins p.now result.1 }
+{
+    let joins = match p.path {
+        Path::Curve(c) => sure_joins(c, p.lo, p.hi),
+        Path::Segment { .. } => Vec::new(),
+    };
+    let (ends, brackets) = s.crossed(p, prove);
+    (ends, joins, brackets)
+}
+
+/// The order of a strip's Taylor bound.
+pub const STRIP_ORDER: usize = 4;
+
+/// A strip's joins: its pcurve's (`joins`), and its edge's where the strip's Taylor form fails.
+/// No column ends at a join of the edge alone, so a strip's cell can have it inside.
+#[partial]
+pub fn strip_joins(mut joins: Joins, st: &Strip<'_>) -> Joins
+    ensures { specs.StripJoins joins st.now result }
+{
+    if let Target::Curve(c) = st.edge {
+        let edge = edge_joins(c, st.lo, st.hi);
+        joins.extend(edge.into_iter().filter(|j| j.1 < STRIP_ORDER));
+        in_order(&mut joins);
+    }
+    joins
+}
+
+/// The part of `build` that keeps the joins of one face.
+#[partial]
+pub fn keep_joins<S: Crossed>(s: S, f: &mut FaceData<'_>)
+    ensures { specs.Keeps f.old f.new }
+{
+    let pieces: Vec<ColumnEnds> = f.pieces.iter().map(|p| piece_ends(s, p, true)).collect();
+    let strips: Vec<ColumnEnds> = f
+        .strips
+        .iter()
+        .map(|st| {
+            let p = Piece {
+                path: Path::Curve(st.pcurve),
+                lo: st.lo,
+                hi: st.hi,
+                sign: 1.0,
+            };
+            piece_ends(s, &p, false)
+        })
+        .collect();
+    let (piece_ends, strip_ends) = (pieces, strips);
+    // Also where every join is asked for: `merge_close` may have dropped one.
+    f.piece_joins = piece_ends.into_iter().map(|(_, j, _)| j).collect();
+    f.strip_joins = strip_ends
+        .into_iter()
+        .zip(&f.strips)
+        .map(|((_, j, _), st)| strip_joins(j, st))
+        .collect();
+}
+
+/// The part of `Engine::slivers` that finds what is left of a cell `[t0, t1]` between the brackets about its ends.
+#[total]
+pub fn left(b0: Option<Bracket>, b1: Option<Bracket>, cell: (Real, Real)) -> Option<(Real, Real)>
+    ensures { specs.Apart cell.0 cell.1 → specs.PartOfCell cell result }
+{
+    let (t0, t1) = cell;
+    let (mut ta, mut tb) = (t0, t1);
+    let mut parts = Vec::with_capacity(2);
+    if let Some(b) = b0 {
+        let e = b.hi.min(t1);
+        if t0 < e {
+            parts.push((t0, e));
+            ta = e;
+        }
+    }
+    if let Some(b) = b1 {
+        let e = b.lo.max(t0);
+        if e < t1 {
+            parts.push((e, t1));
+            tb = e;
+        }
+    }
+    if ta >= tb || ta.is_nan() || tb.is_nan() || parts.is_empty() {
+        return None;
+    }
+    Some((ta, tb))
+}
+
+/// The runs of a span cell between its joins of a smoothness below `n`: `rest` is the part of the cell that `Engine::slivers` leaves.
+#[total]
+pub fn runs(joins: &[(Real, usize)], n: usize, cell: (Real, Real), rest: Option<(Real, Real)>) -> Vec<(Real, Real)>
+    ensures { result ≡ specs.runs_of joins.now n cell rest }
+{
+    let mut cuts: Vec<Real> = joins
+        .iter()
+        .filter(|j| j.1 < n)
+        .map(|j| j.0)
+        .collect();
+    let (mut t0, mut t1) = cell;
+    if let Some((ta, tb)) = rest {
+        (t0, t1) = (ta, tb);
+        cuts.retain(|&c| t0 < c && c < t1);
+    }
+    let mut parts = Vec::new();
+    let mut from = t0;
+    for to in cuts.iter().copied().chain([t1]) {
+        parts.push((from, to));
+        from = to;
+    }
+    parts
+}
+
+/// What a span's series goes along: the trim, or the chord between its ends.
+#[derive(Clone, Copy)]
+pub enum Trace {
+    Trim,
+    Chord,
+}
+
+/// The order that `Engine::span` takes for the run `[from, to]` of a cell of the order `n`.
+#[total]
+pub fn order_in(trace: Trace, p: &Piece<'_>, from: Real, to: Real, n: usize) -> usize
+    ensures { specs.OrderIn trace p.now from to n result }
+{
+    // Where a join may lie inside the run, at no float, the integrand's range.
+    let n = match (trace, p.path) {
+        (Trace::Trim, Path::Curve(c)) if loose(c, from, to, n) => 0,
+        _ => n,
+    };
+    n
+}
+
+/// The faces that a sum goes over.
+pub struct Set<'a> {
+    pub faces: Vec<FaceData<'a>>,
+}
+
+/// `MassError`: no case of it is read here.
+#[derive(Clone, Copy)]
+pub enum MassError {
+    Refused,
+}
+
+/// What this crate does not have of `Engine`: the bound of one run of a strip (`Engine::strip_value`), and the charge of its work.
+pub trait Bounds {
+    /// What the bound `value` of a run promises. This is the premise of the theorem on the sum of the runs.
+    ghost Bounded: { types.cells-Set → (at : ℕ × ℕ) → (t0 t1 : Float) → (coarse : Bool) → (value : ivl_types.Ivl) → (rem : Float) → Type 0 };
+    /// The work that was charged: the face and the order, the last first.
+    ghost charged: { Self → List (ℕ × ℕ) };
+
+    fn strip_value(&mut self, set: &Set<'_>, cell: &mut Cell, at: (usize, usize), coarse: bool) -> Result<(), MassError>
+        ensures bound { elim result [ Ok _ ↦ specs.Valued (Bounded set.now at) coarse cell.old cell.new | Err _ ↦ Unit {0} ] }
+        ensures free { charged self.new ≡ charged self.old };
+
+    fn charge(&mut self, face: usize, n: usize) -> Result<(), MassError>
+        ensures { elim result [ Ok _ ↦ charged self.new ≡ (face, n) ∷ charged self.old | Err _ ↦ Unit {0} ] };
+}
+
+/// `Engine`: its faces, and `memo` for its memo and its meter.
+pub struct Engine<'a, M> {
+    pub set: Set<'a>,
+    pub memo: M,
+}
+
+impl<'a, M: Bounds> Engine<'a, M> {
+    #[partial]
+    fn charge(&mut self, face: usize, n: usize) -> Result<(), MassError>
+        ensures { elim result [ Ok _ ↦ M-Bounds.charged self.new.memo ≡ (face, n) ∷ M-Bounds.charged self.old.memo | Err _ ↦ Unit {0} ] }
+        ensures set { self.new.set ≡ self.old.set }
+    {
+        self.memo.charge(face, n)
+    }
+
+    #[partial]
+    fn strip_value(set: &Set<'a>, memo: &mut M, cell: &mut Cell, at: (usize, usize), coarse: bool) -> Result<(), MassError>
+        ensures bound { elim result [ Ok _ ↦ specs.Valued (M-Bounds.Bounded set.now at) coarse cell.old cell.new | Err _ ↦ Unit {0} ] }
+        ensures free { M-Bounds.charged memo.new ≡ M-Bounds.charged memo.old }
+    {
+        memo.strip_value(set, cell, at, coarse)
+    }
+
+    #[total]
+    fn face(&self, i: usize) -> Option<&FaceData<'a>>
+        ensures { elim result [ Some f ↦ get_elem? self.now.set.faces i ≡ Some f.now | None ↦ get_elem? self.now.set.faces i ≡ None ] }
+    {
+        self.set.faces.get(i)
+    }
+
+    /// The trim's joins strictly inside a cell: where a coarse column (laid across some of
+    /// a traced trim's knots at the start) has not yet been split down to its knots, and
+    /// where a knot lies too near another column end to be one (`merge_close`).
+    #[total]
+    pub fn joins(&self, c: &Cell) -> &[(Real, usize)]
+        ensures { specs.CellJoins self.now.set c.now.kind c.now.t0 c.now.t1 result.now }
+    {
+        let (face, list, i) = match c.kind {
+            Kind::Span { face, piece, .. } | Kind::Column { face, piece } => (face, false, piece),
+            Kind::Strip { face, strip } => (face, true, strip),
+        };
+        let joins = self.face(face).and_then(|f| {
+            if list {
+                f.strip_joins.get(i)
+            } else {
+                f.piece_joins.get(i)
+            }
+        });
+        joins.map_or(&[], |j| within(j, c.t0, c.t1))
+    }
+
+    /// A strip cell: its flux is at most `max |z - z0|` times its area, at most
+    /// `int |D| (|C'| + |D'|) dt` with `D = S(pcurve) - C`; where `D` is smooth over the
+    /// cell, also the ruled strip's flux integrated ([`Engine::ruled_part`]).
+    #[partial]
+    pub fn strip(&mut self, cell: &mut Cell, face: usize, strip: usize) -> Result<(), MassError>
+        ensures {
+            elim result [ Err _ ↦ Unit {0} | Ok _ ↦ (ends : List Float) × specs.StripEnds self.old.set cell.old (face, strip) ends
+                × specs.SumOfRuns M-Bounds.Bounded self.old.set (face, strip) ends cell.old cell.new
+                × (M-Bounds.charged self.new.memo ≡ specs.charges face ends (M-Bounds.charged self.old.memo)) ]
+        }
+    {
+        let ends = self.charge_runs(cell, (face, strip))?;
+        self.strip_runs(cell, (face, strip), &ends)
+    }
+
+    /// The runs of a strip's cell ([`Engine::runs`]), each charged.
+    #[partial]
+    fn charge_runs(&mut self, c: &Cell, at: (usize, usize)) -> Result<Vec<Real>, MassError>
+        ensures {
+            elim result [ Err _ ↦ Unit {0} | Ok ends ↦ specs.StripEnds self.old.set c.now at ends
+                × (M-Bounds.charged self.new.memo ≡ specs.charges at.0 ends (M-Bounds.charged self.old.memo)) ]
+        }
+        ensures set { self.new.set ≡ self.old.set }
+    {
+        let ends = self.runs(c, at);
+        for _ in &ends {
+            self.charge(at.0, STRIP_ORDER)?;
+        }
+        Ok(ends)
+    }
+
+    /// Where the runs of a strip's cell end, the last at its own end. Between two joins the
+    /// strip is smooth: a split cell across joins is the sum of its runs, each bounded as a
+    /// cell of its own, as in [`Engine::span`]. A start cell is one run, whose coarse bound
+    /// most strips never need to better, but for the few joins that stand about one knot of
+    /// a moved pcurve: every column of such a pcurve has them.
+    #[partial]
+    fn runs(&self, c: &Cell, at: (usize, usize)) -> Vec<Real>
+        ensures { specs.StripEnds self.now.set c.now at result }
+    {
+        let joins = self.joins(c);
+        let split = c.depth > 0 || (joins.len() <= 4 && self.loose(c, at));
+        let joins = if split { joins } else { &[] };
+        joins.iter().map(|j| j.0).chain([c.t1]).collect()
+    }
+
+    /// Whether a strip's pcurve may have a join inside a cell, at no float ([`loose`]).
+    #[total]
+    fn loose(&self, c: &Cell, at: (usize, usize)) -> bool
+        ensures { result ≡ false → specs.NoStripCorner self.now.set at c.now.t0 c.now.t1 }
+    {
+        let (face, strip) = at;
+        let st = self.face(face).and_then(|f| f.strips.get(strip));
+        st.is_some_and(|st| loose(st.pcurve, c.t0, c.t1, STRIP_ORDER))
+    }
+
+    /// The value of a strip's cell whose runs end at `ends` ([`Engine::runs`]), not charged.
+    #[partial]
+    fn strip_runs(
+        &mut self,
+        cell: &mut Cell,
+        at: (usize, usize),
+        ends: &[Real],
+    ) -> Result<(), MassError>
+        ensures {
+            elim result [ Err _ ↦ Unit {0} | Ok _ ↦ specs.SumOfRuns M-Bounds.Bounded self.old.set at ends.now cell.old cell.new ]
+        }
+        ensures free { M-Bounds.charged self.new.memo ≡ M-Bounds.charged self.old.memo }
+    {
+        let (whole, mut sum) = (*cell, None);
+        for &to in ends {
+            cell.t1 = to;
+            let coarse = !self.joins(cell).is_empty() || self.loose(cell, at);
+            Self::strip_value(&self.set, &mut self.memo, cell, at, coarse)?;
+            sum = Some(sum.map_or(cell.value, |x: Ivl| x + cell.value));
+            cell.t0 = to;
+        }
+        (cell.t0, cell.t1) = (whole.t0, whole.t1);
+        cell.value = sum.unwrap_or(Ivl::whole());
+        Ok(())
+    }
+
+    /// A strip's cell over `[t0, t1]` at the start, evaluated as [`Engine::add`] would but
+    /// not charged.
+    #[partial]
+    pub fn strip_cell(
+        &mut self,
+        face: usize,
+        strip: usize,
+        t0: Real,
+        t1: Real,
+    ) -> Result<Cell, MassError>
+        ensures {
+            elim result [ Err _ ↦ Unit {0} | Ok cell ↦ (ends : List Float) × (start : types.cells-Cell) × (start.kind ≡ types.cells-Kind.Strip face strip) × (start.t0 ≡ t0)
+                × (start.t1 ≡ t1) × (start.depth ≡ 0)
+                × specs.StripEnds self.old.set start (face, strip) ends × specs.SumOfRuns M-Bounds.Bounded self.old.set (face, strip) ends start cell ]
+        }
+        ensures free { M-Bounds.charged self.new.memo ≡ M-Bounds.charged self.old.memo }
+    {
+        let mut cell = Cell {
+            kind: Kind::Strip { face, strip },
+            t0,
+            t1,
+            depth: 0,
+            value: Ivl::whole(),
+            rem: 0.0,
+            split_t: true,
+        };
+        let ends = self.runs(&cell, (face, strip));
+        self.strip_runs(&mut cell, (face, strip), &ends)?;
+        Ok(cell)
+    }
+}
