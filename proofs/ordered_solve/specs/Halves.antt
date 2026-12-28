@@ -4,11 +4,11 @@
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌⊞◌
 from Rattle.ordered_solve.specs.Blocks use Key, owner_of, owners
-from Rattle.ordered_solve.specs.Contracts use AnswersIn, BandAdds, Dense, cell, doubles, has_place, in_band, tall, unplaced
-from Rattle.ordered_solve.specs.Marks use BandPuts, DensePuts, Put
+from Rattle.ordered_solve.specs.Contracts use AnswersIn, BandAdds, Dense, cell, doubles, has_place, in_band, in_range, tall, unplaced, zero
+from Rattle.ordered_solve.specs.Marks use BandPuts, BlockPuts, DensePuts, Put
 from Rattle.ordered_solve.types use Band-Type, BlockNormal, Dense-Type, SolveError, Storage
 from Rattle.std.specs.Collections.BTree use keys
-from RattleFloats.Ieee use Float
+from RattleFloats.Ieee use Float, eq
 from RattleGenerated.Prelude use None, Option, Result, Some
 from RattleLanguage.Options use any
 from native.Bool use eqb, leb
@@ -82,14 +82,54 @@ paired k l = any (is_pair k) l
 abbrev pub block_owners : BlockNormal → List (Option ℕ)
 block_owners m = owners doubles m.owner m.entries [] unplaced
 
-abbrev pub reads_of : BlockNormal → List (Key × Float) → List (Key × Float)
-reads_of m = kept (λ e. block_reads (block_owners m) e.0)
+-- The law for the test `reads` of the entries
+abbrev pub BlockHalfBy : (reads : List (Option ℕ) → Key → Bool) → Type 0
+BlockHalfBy reads =
+    (m m' : BlockNormal) → m.owner ≡ m'.owner → m.invalid_shape ≡ m'.invalid_shape
+    → ((k : Key) → paired k (keys m.entries) ≡ paired k (keys m'.entries))
+    → kept (λ e. reads (block_owners m) e.0) m.entries ≡ kept (λ e. reads (block_owners m) e.0) m'.entries
+    → SameAnswers (Storage.Blocks m) (Storage.Blocks m')
 
 -- Two storages have the same permitted results if they have the same entries at the places that the solve reads. An entry
 -- at a place that is not read can have any value, and it can be absent if its mirror is there. The place itself must be
 -- known: an entry between two patches makes both coordinates shared, and an entry in a block can make the band wider.
 abbrev pub BlockHalf : Type 0
-BlockHalf =
-    (m m' : BlockNormal) → m.owner ≡ m'.owner → m.invalid_shape ≡ m'.invalid_shape
-    → ((k : Key) → paired k (keys m.entries) ≡ paired k (keys m'.entries))
-    → reads_of m m.entries ≡ reads_of m m'.entries → SameAnswers (Storage.Blocks m) (Storage.Blocks m')
+BlockHalf = BlockHalfBy block_reads
+
+-- The calls that `BlockNormal` uses. The owners are those after all calls.
+abbrev pub put_reads : BlockNormal → Put → Bool
+put_reads m (r, s, v) = block_reads (block_owners m) (r, s) || not (in_range (length m.owner) r s)
+
+-- One of the calls gives the entry (r, s) a place in the map.
+abbrev pub stored : (n r s : ℕ) → List Put → Bool
+stored n r s = any (λ (p : Put). (eqb p.0 r && eqb p.1 s) && (in_range n p.0 p.1 && not (eq p.2 zero)))
+
+-- A caller who adds both halves, as `Normal::add` asks. The two numbers of a pair can be different.
+abbrev pub Mirrored : (n : ℕ) → List Put → Type 0
+Mirrored n l = (r s : ℕ) → stored n r s l ≡ stored n s r l
+
+-- For such a caller, the calls that the solve does not read can go away.
+abbrev pub CallHalf : Type 0
+CallHalf =
+    (l : List Put) (a b b' : BlockNormal) → a.entries ≡ [] → Mirrored (length a.owner) l
+    → BlockPuts l a b → BlockPuts (kept (put_reads b) l) a b' → SameAnswers (Storage.Blocks b) (Storage.Blocks b')
+
+-- ---- The three storages together
+
+abbrev pub reads_in : Storage → Put → Bool
+reads_in (Storage.Band m) = band_reads m.n m.bw
+reads_in (Storage.Dense m) = dense_reads m.n m.bw
+reads_in (Storage.Blocks m) = put_reads m
+
+abbrev pub has_in : Storage → (r s : ℕ) → Bool
+has_in (Storage.Band m) r s = has_place m.n m.bw r s
+has_in (Storage.Dense m) r s = has_place m.n m.bw r s
+has_in (Storage.Blocks m) r s = in_range (length m.owner) r s
+
+-- Each storage reads an entry or its mirror, thus a caller who adds both halves loses no entry. It reads both only for an
+-- entry of the diagonal, thus it uses no entry two times.
+abbrev pub OneOfTwo : Type 0
+OneOfTwo =
+    (m : Storage) (r s : ℕ) (v v' : Float)
+    → ((reads_in m (r, s, v) || reads_in m (s, r, v')) ≡ true)
+      × (has_in m r s ≡ true → (reads_in m (r, s, v) && reads_in m (s, r, v')) ≡ true → r ≡ s)
