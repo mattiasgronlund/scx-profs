@@ -188,9 +188,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, and 1e-103 gives `NotFinite`.
   - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
     `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
-- `Matrix::jacobi` (repeated with the real Rust code): `is_zero((h.abs() + g) - h.abs())` is true for each entry below about 1e-14, thus `t = x / h` can be very large. A 5x5
-  matrix with entries below 1.7e-8 (the block [[2e-12, 1e-14], [1e-14, 2.0000000000000004e-12]] and a 3x3 block that needs four sweeps) gives `Ok` with the values
-  +-0.2476. For 3 rows the accuracy is proved (`JacobiResult`) with the condition `Gentle`, which is proved for at most three sweeps. No bad case with 3 rows is known.
+- `Matrix::jacobi`: repaired on SCX `main` (#970). The old test `is_zero((h.abs() + g) - h.abs())` was true for each entry below about 1e-14, thus a
+  5x5 matrix with entries below 1.7e-8 gave `Ok` with the values +-0.2476. The new test is `h.abs() + g == h.abs()`. For 3 rows and entries of at most
+  2^437, `JacobiResult` now limits `A V - V D` and `VᵀV - I` without a condition on the rotations. There is no limit for the error of an eigenvalue.
 - `Matrix::eigen_system_jacobi` (found by the `scx-algo` session) stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
   wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). I did not repeat this case.
 - `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it.
