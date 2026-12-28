@@ -16,12 +16,16 @@ END = "the end of the function of the part"
 WITHIN = "`strip_value` has this closure at the top"
 EVAL = "the function of `Evaluated` by its Rust name"
 TYPED = "Rattle needs the types for the contract of a closure"
+UNREAD = "no compared text reads this: Rattle refuses a field or a variant that is not there"
+POINT = "each value here has the type `f64`"
+MODEL_CURVES = "the curves are type parameters: the text reads them only by the functions of the traits"
 
 CRATE = Crate(
     commit="ccb5e8e6ef",
     rust={
         "enclose": "crates/scx-mass/src/enclose.rs",
         "tseries": "crates/scx-mass/src/tseries.rs",
+        "vector3d": "crates/scx-num/src/vector3d.rs",
     },
     rattle={"lib": "src/lib.rt"},
     consts=(
@@ -190,6 +194,48 @@ CRATE = Crate(
             ),
             ("if past.off.hi != 0.0 || past.step.hi != 0.0", "either_way(off, w); }"),
         ),
+        # The types
+        *(Pair("enclose", f"struct {n}", "lib", f"slits::struct {n}") for n in ("Slits", "Passed")),
+        Pair("vector3d", "struct Point3", "lib", "strip::struct Point3", (Diff("<T = f64>", "", POINT), *(Diff("T", "f64", POINT) for _ in range(3)))),
+        Pair("enclose", "enum Target", "lib", "strip::enum Target", (Diff("<'a>", "<E>", MODEL_CURVES), Diff("&'a Curve", "E", MODEL_CURVES))),
+        Pair(
+            "enclose",
+            "struct Strip",
+            "lib",
+            "strip::struct Strip",
+            (
+                Diff("<'a>", "<N, E>", MODEL_CURVES),
+                Diff("&'a Curve2", "Curve2<N>", MODEL_CURVES),
+                Diff("Target<'a>", "Target<E>", MODEL_CURVES),
+                Diff("lo: f64, hi: f64,", "", UNREAD),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "struct FaceData",
+            "lib",
+            "strip::struct FaceData",
+            (
+                Diff("<'a>", "<Surface, N, E>", MODEL_CURVES),
+                Diff("Face<'a>", "Surface", MODEL),
+                Diff("base: f64,", "", UNREAD),
+                Diff("pieces: Vec<Piece<'a>>,", "", UNREAD),
+                Diff("Strip<'a>", "Strip<N, E>", MODEL_CURVES),
+                Diff(", piece_joins: Vec<Joins>, strip_joins: Vec<Joins>, piece_brackets: Vec<Vec<Bracket>>", "", UNREAD),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "struct Set",
+            "lib",
+            "strip::struct Set",
+            (
+                Diff("<'a>", "<Surface, N, E>", MODEL_CURVES),
+                Diff("FaceData<'a>", "FaceData<Surface, N, E>", MODEL_CURVES),
+                Diff(", caps: Ivl, whole: Ivl, corners: f64, recharted: bool", "", UNREAD),
+            ),
+        ),
+        Pair("enclose", "struct Cell", "lib", "strip::struct Cell", (Diff("kind: Kind,", "", UNREAD),)),
     ),
     own={
         "slits::FloatSteps": "the trait of `next_up` and `next_down`",
