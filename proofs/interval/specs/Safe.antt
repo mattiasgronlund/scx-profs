@@ -1,0 +1,403 @@
+-- Why `join` loses no number of a result of `+`, `-`, `*` and `/`.
+--
+-- `join` drops the numbers of a second interval with a NaN end (see `hull_second`). A result can have a NaN end: the low end of
+-- [MAX, MAX] + [MAX, MAX] is a NaN (`sum_with_nan`). Thus the law "each operation gives ends that are not a NaN" is false.
+-- But a NaN low end means that the operation overflowed to +inf: each number of the result is the largest double or more. An
+-- interval that holds a number has no finite end that is more, thus its low end is a correct limit for these numbers too. This is
+-- the relation `Safe`: each of the four operations gives it, and `join` needs no more (`join_second`).
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least as least_float
+from Rattle.interval.specs.Bits use DifferenceBits, DifferenceNan, Grown, IsNumber, SumBits, SumNan, direct_widening, grown_down, grown_up, size_of
+from Rattle.interval.specs.Contracts use DividesQ, Joins, QuotientBits, QuotientBitsBelow, QuotientNone
+from Rattle.interval.specs.Ends use NanEnds, WholeEnds
+from Rattle.interval.specs.Holding use AtLeast, AtLeastQ, AtMost, AtMostQ, Holds, HoldsQ
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
+from Rattle.interval.specs.Reals use adds, high, low, muls, subs
+from Rattle.interval.specs.Rounded use GeneralProduct, Multiplies, cmax, cmin, least_four, most_four
+from Rattle.interval.specs.SafeInverse use quotient_deep
+from Rattle.interval.specs.SafeProducts use product_deep, whole_low, whole_number
+from Rattle.interval.specs.SafeRounds use by_nan, down_nan, past_high, past_low, up_nan
+from Rattle.interval.specs.Shapes use divides, divs, hull_first, hull_second
+from Rattle.interval.types use Ivl
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, add, binary64, fin, fits, inf, is_nan, lt, mul, nan, sub
+from RattleFloats.Proofs.ErrorFree use add-fits, sub-fits
+from RattleFloats.Proofs.FloatOps use add_made, lt_iff, neg_val, val-zero
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, rat_reflects, ≤_refl, ≤_trans
+use RattleFloats.Solve.Rat as QS
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, largest, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_stable
+from reals.Field.Size use ≤_cases
+from reals.Rational.Rat use ℚ
+use reals.Rational.Rat as Q
+from reals.Rational.RatLaws use ≤_antisymm as Q-antisymm
+from std.Bool use Bool, cond, false, false≢true, true
+from std.HLevel use Stable, ⊥_prop
+from std.Logic use inl, inr, ∥∥₁_elim, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub top : ℝ
+top = rat (largest binary64)
+
+abbrev pub bottom : ℝ
+bottom = rat (Q.neg (largest binary64))
+
+-- `i` holds `x`, and an end of `i` that is a NaN means that `x` is past each finite double on that side.
+pub record Safe (i : Ivl) (x : ℝ) : Type 0 where
+  pub held : Holds i x
+  pub far : T (is_nan i.lo) → top ≤ x
+  pub deep : T (is_nan i.hi) → x ≤ bottom
+
+-- The two ends are doubles of the format. Each `f64` is one.
+abbrev pub Doubles : Ivl → Type 0
+Doubles i = T (fits binary64 i.lo) × T (fits binary64 i.hi)
+
+-- With no NaN end there is nothing more to say.
+pub safe_numbers : (i : Ivl) (x : ℝ) → IsNumber i.lo → IsNumber i.hi → Holds i x → Safe i x
+safe_numbers i x low high h = record { held = h; far = λ lost. absurd (low lost); deep = λ lost. absurd (high lost) }
+
+-- ---- Sums and differences
+
+sum_far : (a b : Float) (x y : ℝ) → AtLeast a x → AtLeast b y → add binary64 a b ≡ inf false → top ≤ x + y
+unfolding AtLeast
+sum_far (fin s m e) (fin t n d) x y h k is =
+    lin (of_≡ (rat-add (val (fin s m e)) (val (fin t n d))) & h & k
+        & rat_mono _ _ (past_high _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt) is))
+      (reify atom) unfold follows in tt
+sum_far (fin _ _ _) (inf true) _ _ _ _ is = cc only is
+sum_far (fin _ _ _) (inf false) _ _ _ k _ = absurd k
+sum_far (fin _ _ _) (nan _ _ _) _ _ _ _ is = cc only is
+sum_far (inf false) _ _ _ h _ _ = absurd h
+sum_far (inf true) (fin _ _ _) _ _ _ _ is = cc only is
+sum_far (inf true) (inf true) _ _ _ _ is = cc only is
+sum_far (inf true) (inf false) _ _ _ _ is = cc only is
+sum_far (inf true) (nan _ _ _) _ _ _ _ is = cc only is
+sum_far (nan _ _ _) (fin _ _ _) _ _ _ _ is = cc only is
+sum_far (nan _ _ _) (inf _) _ _ _ _ is = cc only is
+sum_far (nan _ _ _) (nan _ _ _) _ _ _ _ is = cc only is
+
+sum_deep : (a b : Float) (x y : ℝ) → AtMost a x → AtMost b y → add binary64 a b ≡ inf true → x + y ≤ bottom
+unfolding AtMost
+sum_deep (fin s m e) (fin t n d) x y h k is =
+    lin (of_≡ (rat-add (val (fin s m e)) (val (fin t n d))) & h & k
+        & rat_mono _ _ (past_low _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt) is))
+      (reify atom) unfold follows in tt
+sum_deep (fin _ _ _) (inf true) _ _ _ k _ = absurd k
+sum_deep (fin _ _ _) (inf false) _ _ _ _ is = cc only is
+sum_deep (fin _ _ _) (nan _ _ _) _ _ _ _ is = cc only is
+sum_deep (inf true) _ _ _ h _ _ = absurd h
+sum_deep (inf false) (fin _ _ _) _ _ _ _ is = cc only is
+sum_deep (inf false) (inf true) _ _ _ _ is = cc only is
+sum_deep (inf false) (inf false) _ _ _ _ is = cc only is
+sum_deep (inf false) (nan _ _ _) _ _ _ _ is = cc only is
+sum_deep (nan _ _ _) (fin _ _ _) _ _ _ _ is = cc only is
+sum_deep (nan _ _ _) (inf _) _ _ _ _ is = cc only is
+sum_deep (nan _ _ _) (nan _ _ _) _ _ _ _ is = cc only is
+
+-- The sum is `Safe` where the terms only hold their numbers. The ends of the terms can be a NaN.
+pub safe_adds : (a b r : Ivl) → AddsQ a b r → (x y : ℝ) → Holds a x → Holds b y → Safe r (x + y)
+unfolding SumBits SumNan
+safe_adds a b r made x y h k =
+    let (_, _, _, bits, whole) = made in
+    record {
+      held = adds a b r made x y h k;
+      far = λ lost.
+        by_nan _ (λ n. absurd (whole_low r (whole.0 n) lost)) λ low.
+        by_nan _ (λ n. absurd (whole_low r (whole.1 n) lost)) λ high.
+        sum_far a.lo b.lo x y h.0 k.0 (down_nan _ low (subst (λ f. T (is_nan f)) (bits low high).0 lost));
+      deep = λ lost.
+        by_nan _ (λ n. absurd (whole_number r (whole.0 n) lost)) λ low.
+        by_nan _ (λ n. absurd (whole_number r (whole.1 n) lost)) λ high.
+        sum_deep a.hi b.hi x y h.1 k.1 (up_nan _ high (subst (λ f. T (is_nan f)) (bits low high).1 lost));
+    }
+
+minus_val : (f : Float) → IsFinite f → ◌≡◌ {A = ℝ} (rat (val (F.neg f))) (rat Q.𝟘 - rat (val f))
+minus_val f finite =
+    ap rat ((neg_val f finite).1 ∙ QS.lin tt (reify QS.atom) unfold QS.follows in tt) ∙ rat-sub Q.𝟘 (val f)
+
+minus_low : (b : Float) (y : ℝ) → AtMost b y → AtLeast (F.neg b) (𝟘 - y)
+unfolding AtLeast AtMost
+minus_low (fin s m e) y h =
+    lin (of_≡ (minus_val (fin s m e) tt) & h) (reify atom) unfold follows in tt
+minus_low (inf false) _ _ = tt
+minus_low (inf true) _ h = h
+minus_low (nan _ _ _) _ _ = tt
+
+minus_high : (b : Float) (y : ℝ) → AtLeast b y → AtMost (F.neg b) (𝟘 - y)
+unfolding AtLeast AtMost
+minus_high (fin s m e) y h =
+    lin (of_≡ (minus_val (fin s m e) tt) & h) (reify atom) unfold follows in tt
+minus_high (inf true) _ _ = tt
+minus_high (inf false) _ h = h
+minus_high (nan _ _ _) _ _ = tt
+
+pub safe_subs : (a b r : Ivl) → SubsQ a b r → (x y : ℝ) → Holds a x → Holds b y → Safe r (x - y)
+unfolding DifferenceBits DifferenceNan
+safe_subs a b r made x y h k =
+    let (_, (_, _, bits, whole, _)) = made in
+    record {
+      held = subs a b r made x y h k;
+      far = λ lost.
+        by_nan _ (λ n. absurd (whole_low r (whole.0 n) lost)) λ low.
+        by_nan _ (λ n. absurd (whole_low r (whole.1 n) lost)) λ high.
+        lin (sum_far a.lo (F.neg b.hi) x (𝟘 - y) h.0 (minus_low b.hi y k.1)
+          (down_nan _ low (subst (λ f. T (is_nan f)) (bits low high).0 lost))) (reify atom) unfold follows in tt;
+      deep = λ lost.
+        by_nan _ (λ n. absurd (whole_number r (whole.0 n) lost)) λ low.
+        by_nan _ (λ n. absurd (whole_number r (whole.1 n) lost)) λ high.
+        lin (sum_deep a.hi (F.neg b.lo) x (𝟘 - y) h.1 (minus_high b.lo y k.0)
+          (up_nan _ high (subst (λ f. T (is_nan f)) (bits low high).1 lost))) (reify atom) unfold follows in tt;
+    }
+
+-- ---- Products. The two `corner` lemmas are those of `Reals.antt`.
+
+corner_below : {K : Type 0} → Stable K → (x y : ℝ) (l h l' h' : ℝ)
+    → l ≤ x → x ≤ h → l' ≤ y → y ≤ h'
+    → (l * l' ≤ x * y → K) → (l * h' ≤ x * y → K) → (h * l' ≤ x * y → K) → (h * h' ≤ x * y → K) → K
+corner_below stable x y l h l' h' lx xh ly yh a b c d =
+    ≤_cases 𝟘 y stable
+      (λ y₊. ≤_cases 𝟘 l stable
+        (λ l₊. a (lin (lx ✕ y₊ & l₊ ✕ ly) (reify atom) unfold follows in tt))
+        (λ l₋. b (lin (lx ✕ y₊ & l₋ ✕ yh) (reify atom) unfold follows in tt)))
+      (λ y₋. ≤_cases 𝟘 h stable
+        (λ h₊. c (lin (xh ✕ y₋ & h₊ ✕ ly) (reify atom) unfold follows in tt))
+        (λ h₋. d (lin (xh ✕ y₋ & h₋ ✕ yh) (reify atom) unfold follows in tt)))
+
+corner_above : {K : Type 0} → Stable K → (x y : ℝ) (l h l' h' : ℝ)
+    → l ≤ x → x ≤ h → l' ≤ y → y ≤ h'
+    → (x * y ≤ l * l' → K) → (x * y ≤ l * h' → K) → (x * y ≤ h * l' → K) → (x * y ≤ h * h' → K) → K
+corner_above stable x y l h l' h' lx xh ly yh a b c d =
+    ≤_cases 𝟘 y stable
+      (λ y₊. ≤_cases 𝟘 h stable
+        (λ h₊. d (lin (xh ✕ y₊ & h₊ ✕ yh) (reify atom) unfold follows in tt))
+        (λ h₋. c (lin (xh ✕ y₊ & h₋ ✕ ly) (reify atom) unfold follows in tt)))
+      (λ y₋. ≤_cases 𝟘 l stable
+        (λ l₊. b (lin (lx ✕ y₋ & l₊ ✕ yh) (reify atom) unfold follows in tt))
+        (λ l₋. a (lin (lx ✕ y₋ & l₋ ✕ ly) (reify atom) unfold follows in tt)))
+
+-- A limit of the products of rationals is one of the products of reals.
+products_above : (a b : Ivl) (m : ℚ) → ((p q : ℚ) → HoldsQ a p → HoldsQ b q → m Q.≤ p Q.* q)
+    → (x y : ℝ) → Holds a x → Holds b y → rat m ≤ x * y
+products_above a b m law x y (al, ah) (bl, bh) = ≤_stable _ _ λ no.
+    ∥∥₁_elim (low a.lo a.hi x al ah) ⊥_prop λ (l, L, L', lx).
+    ∥∥₁_elim (high a.lo a.hi x al ah) ⊥_prop λ (h, H, H', xh).
+    ∥∥₁_elim (low b.lo b.hi y bl bh) ⊥_prop λ (l', M, M', ly).
+    ∥∥₁_elim (high b.lo b.hi y bl bh) ⊥_prop λ (h', N, N', yh).
+    let by : (p q : ℚ) → HoldsQ a p → HoldsQ b q → rat p * rat q ≤ x * y → ⊥ = λ p q hp hq under.
+      no (lin (rat_mono _ _ (law p q hp hq) & of_≡ (rat-mul p q) & under) (reify atom) unfold follows in tt) in
+    corner_below (λ f. f (λ k. k)) x y (rat l) (rat h) (rat l') (rat h') lx xh ly yh
+      (by l l' (L, L') (M, M')) (by l h' (L, L') (N, N')) (by h l' (H, H') (M, M')) (by h h' (H, H') (N, N'))
+
+products_below : (a b : Ivl) (m : ℚ) → ((p q : ℚ) → HoldsQ a p → HoldsQ b q → p Q.* q Q.≤ m)
+    → (x y : ℝ) → Holds a x → Holds b y → x * y ≤ rat m
+products_below a b m law x y (al, ah) (bl, bh) = ≤_stable _ _ λ no.
+    ∥∥₁_elim (low a.lo a.hi x al ah) ⊥_prop λ (l, L, L', lx).
+    ∥∥₁_elim (high a.lo a.hi x al ah) ⊥_prop λ (h, H, H', xh).
+    ∥∥₁_elim (low b.lo b.hi y bl bh) ⊥_prop λ (l', M, M', ly).
+    ∥∥₁_elim (high b.lo b.hi y bl bh) ⊥_prop λ (h', N, N', yh).
+    let by : (p q : ℚ) → HoldsQ a p → HoldsQ b q → x * y ≤ rat p * rat q → ⊥ = λ p q hp hq over.
+      no (lin (rat_mono _ _ (law p q hp hq) & of_≡ (rat-mul p q) & over) (reify atom) unfold follows in tt) in
+    corner_above (λ f. f (λ k. k)) x y (rat l) (rat h) (rat l') (rat h') lx xh ly yh
+      (by l l' (L, L') (M, M')) (by l h' (L, L') (N, N')) (by h l' (H, H') (M, M')) (by h h' (H, H') (N, N'))
+
+pub safe_muls : (a b r : Ivl) → Multiplies a b r → (x y : ℝ) → Holds a x → Holds b y → Safe r (x * y)
+safe_muls a b r made x y h k =
+    let (_, (_, (ends, general), _)) = made in
+    record {
+      held = muls a b r made x y h k;
+      far = λ lost. products_above a b (largest binary64) (λ p q hp hq. ends p q hp hq lost) x y h k;
+      deep = λ lost. products_below a b (Q.neg (largest binary64)) (λ p q hp hq. product_deep a b r general p q hp hq lost) x y h k;
+    }
+
+-- ---- Quotients
+
+zero_val : val (lit 0) ≡ Q.𝟘
+zero_val = val-zero false _
+
+largest_nonneg : Q.𝟘 Q.≤ largest binary64
+unfolding tests
+largest_nonneg = tt
+
+-- An end above 0 is above 0 for each number that it is a limit of.
+above_zero : (f : Float) (y : ℝ) → lt (lit 0) f ≡ true → AtLeast f y → y ≤ bottom → ⊥
+unfolding AtLeast
+above_zero (fin s m e) y test h under =
+    (lt_iff (lit 0) (fin s m e) tt tt).0 (subst T (sym test) tt)
+      (QS.lin (rat_reflects _ _ (≤_trans _ _ _ h under) QS.& zero_val QS.& largest_nonneg) (reify QS.atom) unfold QS.follows in tt)
+above_zero (inf false) _ _ h _ = h
+above_zero (inf true) _ test _ _ = false≢true test
+above_zero (nan _ _ _) _ test _ _ = false≢true test
+
+below_zero : (f : Float) (y : ℝ) → lt f (lit 0) ≡ true → AtMost f y → top ≤ y → ⊥
+unfolding AtMost
+below_zero (fin s m e) y test h over =
+    (lt_iff (fin s m e) (lit 0) tt tt).0 (subst T (sym test) tt)
+      (QS.lin (rat_reflects _ _ (≤_trans _ _ _ over h) QS.& zero_val QS.& largest_nonneg) (reify QS.atom) unfold QS.follows in tt)
+below_zero (inf true) _ _ h _ = h
+below_zero (inf false) _ test _ _ = false≢true test
+below_zero (nan _ _ _) _ test _ _ = false≢true test
+
+-- The largest double, as an end
+abbrev last : Float
+last = lit 0x7fefffffffffffff
+
+last_val : val last ≡ largest binary64
+unfolding tests val
+last_val = Q-antisymm _ _ tt tt
+
+last_low : val (F.neg last) ≡ Q.neg (largest binary64)
+last_low = (neg_val last tt).1 ∙ ap Q.neg last_val
+
+-- The divisor must be `Safe`. The contract of `/` says nothing of a divisor [1, NaN], which holds numbers and is not `Safe` for them.
+pub safe_divs : (a b r : Ivl) → DividesQ a b r → (x y z : ℝ) → Holds a x → Safe b y → z * y ≡ x → Safe r z
+unfolding AtLeast AtLeastQ AtMost AtMostQ
+safe_divs a b r made x y z h k is =
+    let (_, ends, parts) = made in
+    let above : lt (lit 0) b.lo ≡ true → IsNumber b.hi = λ test lost. above_zero b.lo y test k.held.0 (k.deep lost) in
+    let below : lt b.hi (lit 0) ≡ true → IsNumber b.lo = λ test lost. below_zero b.hi y test k.held.1 (k.far lost) in
+    record {
+      held = divs a b r made x y z h k.held is;
+      far = λ lost. subst (λ v. rat v ≤ z) last_val
+        (divides a b (record { lo = last; hi = nan false true 0 })
+          (λ p q w hp hq same. (subst (λ v. v Q.≤ w) (sym last_val) (ends p q w hp hq same lost), tt)) x y z h k.held is).0;
+      deep = λ lost. subst (λ v. z ≤ rat v) last_low
+        (divides a b (record { lo = nan false true 0; hi = F.neg last })
+          (λ p q w hp hq same. (tt, subst (λ v. w Q.≤ v) (sym last_low) (quotient_deep a b r parts above below p q w hp hq same lost))) x y z h k.held is).1;
+    }
+
+-- ---- The join
+
+-- A NaN low end of the second value is lost. The low end of the first value is then a limit for the numbers past each double.
+low_past : (a b : Float) (w x : ℝ) → T (fits binary64 a) → AtLeast a w → T (is_nan b) → top ≤ x → AtLeast (cmin a b) x
+unfolding AtLeast
+low_past _ (fin _ _ _) _ _ _ _ never _ = absurd never
+low_past _ (inf _) _ _ _ _ never _ = absurd never
+low_past (fin s m e) (nan _ _ _) w x held _ _ past =
+    lin (rat_mono _ _ (Good_in_range (fin s m e) (tt, held)).1 & past) (reify atom) unfold follows in tt
+low_past (inf true) (nan _ _ _) _ _ _ _ _ _ = tt
+low_past (inf false) (nan _ _ _) _ _ _ h _ _ = absurd h
+low_past (nan _ _ _) (nan _ _ _) _ _ _ _ _ _ = tt
+
+high_past : (a b : Float) (w x : ℝ) → T (fits binary64 a) → AtMost a w → T (is_nan b) → x ≤ bottom → AtMost (cmax a b) x
+unfolding AtMost
+high_past _ (fin _ _ _) _ _ _ _ never _ = absurd never
+high_past _ (inf _) _ _ _ _ never _ = absurd never
+high_past (fin s m e) (nan _ _ _) w x held _ _ past =
+    lin (rat_mono _ _ (Good_in_range (fin s m e) (tt, held)).0 & past) (reify atom) unfold follows in tt
+high_past (inf false) (nan _ _ _) _ _ _ _ _ _ = tt
+high_past (inf true) (nan _ _ _) _ _ _ h _ _ = absurd h
+high_past (nan _ _ _) (nan _ _ _) _ _ _ _ _ _ = tt
+
+-- `join` holds each number that the second value holds safely. The first value must hold a number, any one: the point
+-- [+inf, +inf] holds none, and its join with [NaN, +inf] is [+inf, +inf].
+pub join_second : (a b r : Ivl) → Joins a b r → Doubles a → (w x : ℝ) → Holds a w → Safe b x → Holds r x
+unfolding AtLeast AtMost
+join_second a b r (low_is, high_is) (fl, fh) w x (l, h) safe =
+    ( by_nan b.lo
+        (λ lost. subst (λ f. AtLeast f x) (sym low_is) (low_past a.lo b.lo w x fl l lost (safe.far lost)))
+        (λ number. (hull_second a (record { lo = b.lo; hi = inf false }) (record { lo = r.lo; hi = cmax a.hi (inf false) })
+          (low_is, refl) number (λ z. z) x (safe.held.0, tt)).0)
+    , by_nan b.hi
+        (λ lost. subst (λ f. AtMost f x) (sym high_is) (high_past a.hi b.hi w x fh h lost (safe.deep lost)))
+        (λ number. (hull_second a (record { lo = inf true; hi = b.hi }) (record { lo = cmin a.lo (inf true); hi = r.hi })
+          (refl, high_is) (λ z. z) number x (tt, safe.held.1)).1) )
+
+-- `join` also holds each number of the first value, for each second value (`hull_first`). Thus a chain of joins, each with the
+-- result up to then as its first value, loses no number.
+choose_fits : (t : Bool) (x y : Float) → T (fits binary64 x) → T (fits binary64 y) → T (fits binary64 (cond t x y))
+choose_fits true _ _ p _ = p
+choose_fits false _ _ _ q = q
+
+pub join_doubles : (a b r : Ivl) → Joins a b r → Doubles a → Doubles b → Doubles r
+join_doubles a b r (low_is, high_is) (al, ah) (bl, bh) =
+    ( subst (λ f. T (fits binary64 f)) (sym low_is) (choose_fits (lt b.lo a.lo) _ _ bl al)
+    , subst (λ f. T (fits binary64 f)) (sym high_is) (choose_fits (lt a.hi b.hi) _ _ bh ah) )
+
+-- ---- The ends of each result are doubles of the format
+
+whole_doubles : (r : Ivl) → WholeEnds r → Doubles r
+unfolding fits
+whole_doubles r (l, h) = (subst (λ f. T (fits binary64 f)) (sym l) tt, subst (λ f. T (fits binary64 f)) (sym h) tt)
+
+grown_doubles : (x y : Float) (r : Ivl) → NanEnds x y r → Grown x y r → Doubles r
+grown_doubles x y r (whole_x, whole_y) bits =
+    by_nan x (λ n. whole_doubles r (whole_x n)) λ nx.
+    by_nan y (λ n. whole_doubles r (whole_y n)) λ ny.
+    let (l, h) = bits nx ny in
+    ( subst (λ f. T (fits binary64 f)) (sym l) (sub-fits binary64 x (direct_widening (size_of x)))
+    , subst (λ f. T (fits binary64 f)) (sym h) (add-fits binary64 y (direct_widening (size_of y))) )
+
+pub adds_doubles : (a b r : Ivl) → AddsQ a b r → Doubles r
+unfolding SumBits SumNan
+adds_doubles a b r (_, _, _, bits, whole) = grown_doubles _ _ r whole bits
+
+pub subs_doubles : (a b r : Ivl) → SubsQ a b r → Doubles r
+unfolding DifferenceBits DifferenceNan
+subs_doubles a b r (_, (_, _, bits, whole, _)) = grown_doubles _ _ r whole bits
+
+general_doubles : (a b r : Ivl) → GeneralProduct a b r → Doubles r
+general_doubles a b r (w, x, y, z, ends) =
+    by_nan _ (λ n. whole_doubles r (w n)) λ nw.
+    by_nan _ (λ n. whole_doubles r (x n)) λ nx.
+    by_nan _ (λ n. whole_doubles r (y n)) λ ny.
+    by_nan _ (λ n. whole_doubles r (z n)) λ nz.
+    let (l, h) = ends nw nx ny nz in
+    let least_one = least_four (mul binary64 a.lo b.lo) (mul binary64 a.lo b.hi) (mul binary64 a.hi b.lo) (mul binary64 a.hi b.hi) in
+    let most_one = most_four (mul binary64 a.lo b.lo) (mul binary64 a.lo b.hi) (mul binary64 a.hi b.lo) (mul binary64 a.hi b.hi) in
+    ( subst (λ f. T (fits binary64 f)) (sym l) (sub-fits binary64 least_one (direct_widening (size_of least_one)))
+    , subst (λ f. T (fits binary64 f)) (sym h) (add-fits binary64 most_one (direct_widening (size_of most_one))) )
+
+pub muls_doubles : (a b r : Ivl) → Multiplies a b r → Doubles r
+muls_doubles a b r (_, (_, (_, general), _)) = general_doubles a b r general
+
+pub divs_doubles : (a b r : Ivl) → DividesQ a b r → Doubles r
+unfolding QuotientBits QuotientBitsBelow QuotientNone
+divs_doubles a b r (_, _, (_, _, _, _, _, above, below, neither)) = sign (lt (lit 0) b.lo) refl (lt b.hi (lit 0)) refl
+  where
+    sign : (p : Bool) → lt (lit 0) b.lo ≡ p → (q : Bool) → lt b.hi (lit 0) ≡ q → Doubles r
+    sign true p _ _ = let (s, _, general) = above p in general_doubles a s r general
+    sign false _ true q = let (s, _, general) = below q in general_doubles a s r general
+    sign false p false q = whole_doubles r (neither p q)
+
+-- ---- The simple law is false: the ends of the operands are finite and in order, and the result has a NaN end
+
+abbrev pub point_at : Float → Ivl
+point_at c = record { lo = c; hi = c }
+
+pub sum_with_nan : (r : Ivl) → AddsQ (point_at last) (point_at last) r → T (is_nan r.lo)
+unfolding SumBits
+sum_with_nan r (_, _, _, bits, _) = subst (λ f. T (is_nan f)) (sym (bits (λ z. z) (λ z. z)).0) tt
+
+pub difference_with_nan : (r : Ivl) → SubsQ (point_at last) (point_at (F.neg last)) r → T (is_nan r.lo)
+unfolding DifferenceBits
+difference_with_nan r (_, (_, _, bits, _, _)) = subst (λ f. T (is_nan f)) (sym (bits (λ z. z) (λ z. z)).0) tt
+
+pub product_with_nan : (r : Ivl) → Multiplies (point_at last) (point_at last) r → T (is_nan r.lo)
+product_with_nan r (_, (_, (_, (_, _, _, _, bits)), _)) =
+    subst (λ f. T (is_nan f)) (sym (bits (λ z. z) (λ z. z) (λ z. z) (λ z. z)).0) tt
+
+-- The high end is lost on the other side.
+pub deep_with_nan : (r : Ivl) → Multiplies (point_at last) (point_at (F.neg last)) r → T (is_nan r.hi)
+deep_with_nan r (_, (_, (_, (_, _, _, _, bits)), _)) =
+    subst (λ f. T (is_nan f)) (sym (bits (λ z. z) (λ z. z) (λ z. z) (λ z. z)).1) tt
+
+-- What 1 / [1/2, 1/2] gives
+about_two : Ivl
+about_two = record { lo = grown_down (lit 0x4000000000000000); hi = grown_up (lit 0x4000000000000000) }
+
+-- MAX / (1/2)
+pub quotient_with_nan : (r : Ivl) → DividesQ (point_at last) (point_at (lit 0x3fe0000000000000)) r → T (is_nan r.lo)
+unfolding QuotientBits about_two
+quotient_with_nan r (_, _, (_, _, _, _, _, above, _, _)) =
+    let (s, grown, general) = above refl in
+    let (l, h) = grown (λ z. z) (λ z. z) in
+    let same : s ≡ about_two = ap (λ x. record { lo = x; hi = s.hi }) l ∙ ap (λ y. record { lo = grown_down (lit 0x4000000000000000); hi = y }) h in
+    let (_, _, _, _, bits) = subst (λ s. GeneralProduct (point_at last) s r) same general in
+    subst (λ f. T (is_nan f)) (sym (bits (λ z. z) (λ z. z) (λ z. z) (λ z. z)).0) tt
