@@ -1,0 +1,84 @@
+-- The cubes that a search looks at, and that no sum there leaves the `i64`.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_bool
+from Rattle.core.specs.Numbers.Int use Within, wrapped
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
+from Rattle.point_grid.specs.Contracts use Cube, cell, cube_of, is_exact, is_flat, three, whole_of
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, fin, inf, nan
+from RattleIntegers.Integer use magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from std.Bool use true
+from std.Option use Option, none, some
+from std.Path use ap, subst, ◌∙◌, ◌≡◌
+
+-- The cube of turn `k` of the 27: `(x + k / 9 - 1, y + k / 3 % 3 - 1, z + k % 3 - 1)`, in whole numbers without a limit.
+abbrev pub turn : Cube → ℕ → Cube
+turn (x, y, z) k = ((x +ℤ pos (k / 9)) -ℤ pos 1, (y +ℤ pos (k / 3 % 3)) -ℤ pos 1, (z +ℤ pos (k % 3)) -ℤ pos 1)
+
+-- At most 2^52 in size.
+abbrev pub Small : ℤ → Type 0
+Small z = magnitude z ≤ 2 ^ 52
+
+abbrev pub AreSmall : Cube → Type 0
+AreSmall (x, y, z) = Small x × Small y × Small z
+
+-- `k` is the number `n` of a turn, at a cube that `cell` can give.
+abbrev pub IsTurn : Cube → ℤ → ℕ → Type 0
+IsTurn key k n = AreSmall key × (k ≡ pos n) × n < 27
+
+-- ---- Each number of a cube is at most 2^52 in size
+
+small : (q : Float) → is_exact q ≡ true → magnitude (float_as_signed 64 q) ≤ 2 ^ 52
+small (nan _ _ _) e = absurd (grind only e)
+small (inf _) e = absurd (grind only e)
+small (fin s m e) is = grind
+
+cube_small : (side c : Float) (z : ℤ) → cube_of side c ≡ some z → Small z
+cube_small side c z has =
+    by_bool (is_exact (whole_of side c))
+      (λ e. let is : float_as_signed 64 (whole_of side c) ≡ z = grind only (has, e) in subst Small is (small (whole_of side c) e))
+      λ e. absurd (grind only (has, e))
+
+pub three_has : (a b c : Option ℤ) (key : Cube) → three a b c ≡ some key → (a ≡ some key.0) × (b ≡ some key.1) × (c ≡ some key.2)
+three_has none _ _ _ e = absurd (grind only e)
+three_has (some _) none _ _ e = absurd (grind only e)
+three_has (some _) (some _) none _ e = absurd (grind only e)
+three_has (some x) (some y) (some z) key e = (grind only e, grind only e, grind only e)
+
+pub cell_small : (side : Float) (p : Point3 Float) (key : Cube) → cell side p ≡ some key → AreSmall key
+cell_small side p key e =
+    by_bool (is_flat side) (λ flat. absurd (grind only (e, flat))) λ fine.
+      let (x, y, z) = three_has (cube_of side p.x) (cube_of side p.y) (cube_of side p.z) key (grind only (e, fine)) in
+      (cube_small side p.x key.0 x, cube_small side p.y key.1 y, cube_small side p.z key.2 z)
+
+-- ---- The sums
+
+abbrev pub Fits : ℤ → Type 0
+Fits = Within (pos (2 ^ 63 - 1))
+
+-- `x + a` and `x + a - 1` are numbers of an `i64`.
+abbrev pub BothFit : ℤ → ℕ → Type 0
+BothFit x a = Fits (x +ℤ pos a) × Fits ((x +ℤ pos a) -ℤ pos 1)
+
+both_fit : (x : ℤ) (a : ℕ) → Small x → a < 27 → BothFit x a
+both_fit x a small_x low =
+    ((omega only (small_x, low, integers), omega only (small_x, low, integers)),
+      (omega only (small_x, low, integers), omega only (small_x, low, integers)))
+
+-- No sum of `near` overflows: `cell` gave the cube, and the turns are the numbers below 27.
+pub no_overflow : (side : Float) (p : Point3 Float) (key : Cube) (k : ℕ) → cell side p ≡ some key → k < 27
+    → BothFit key.0 (k / 9) × BothFit key.1 (k / 3 % 3) × BothFit key.2 (k % 3)
+no_overflow side p key k is low =
+    let (x, y, z) = cell_small side p key is in
+    (both_fit key.0 (k / 9) x (omega only low), both_fit key.1 (k / 3 % 3) y (omega only low), both_fit key.2 (k % 3) z (omega only low))
+
+pub narrow : (z : ℤ) → Fits z → wrapped 64 z ≡ z
+narrow (pos n) fits = grind
+narrow (negsuc n) fits = grind
+
+-- So the sums that wrap are the plain ones.
+pub wraps_not : (x : ℤ) (a : ℕ) → Small x → a < 27 → wrapped 64 (wrapped 64 (x +ℤ pos a) -ℤ pos 1) ≡ (x +ℤ pos a) -ℤ pos 1
+wraps_not x a small_x low =
+    let (one, two) = both_fit x a small_x low in ap (λ it. wrapped 64 (it -ℤ pos 1)) (narrow _ one) ∙ narrow _ two

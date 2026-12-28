@@ -5,9 +5,12 @@
 
 #![targets("x86_64-linux")]
 
+mod callers;
+
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
-use std::collections::BTreeMap;
+use hash::FixedState;
+use std::collections::HashMap;
 use vectors::Point3;
 
 ghost {
@@ -16,13 +19,17 @@ ghost {
 
 type Real = MaybeNan<f64>;
 
+/// A cube, by its place along each axis.
+type Cube = (i64, i64, i64);
+
 /// Points binned in cubes of side twice a reach, by index.
 #[derive(Clone, Drop)]
 pub struct PointGrid {
     side: Real,
     /// `None`: one cube holds every point.
-    cells: Option<BTreeMap<[i64; 3], Vec<usize>>>,
-    all: Vec<usize>,
+    cells: Option<HashMap<Cube, Vec<usize>, FixedState>>,
+    /// How many points there are.
+    len: usize,
 }
 
 const ZERO: Real = MaybeNan::new(0.0);
@@ -48,7 +55,11 @@ impl IsFinite for Real {
 }
 
 impl PointGrid {
+    /// `len = i + 1` overflows at the item `2^64` of the iterator, so there must be fewer.
     pub fn new<I: Iterator<Item = Point3> + Drop>(points: I, reach: Real) -> Self
+        requires few {
+            (items : _) (after : _) → specs.Yields I-Iterator.next_gives points items after → length items < 2 ^ 64
+        }
         ensures {
             (items : _) × specs.Drains I-Iterator.next_gives points items
             × specs.Bins (specs.side_of reach) items result
@@ -56,62 +67,66 @@ impl PointGrid {
         }
         total_if {
             specs.RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) points
-            × ((x : _) → I-Iterator.size_hint-total_if this-call x)
             × ((x : _) → I-Drop.drop-total_if this-call x)
+        }
+        panics_only_if {
+            ((x : _) × I-Iterator.next-allows this-call x panic)
+            ⊎ ((x : _) × I-Drop.drop-allows this-call x panic)
         }
     {
         let side = TWO * reach;
-        let points: Vec<Point3> = points.collect();
-        let all: Vec<usize> = (0..points.len()).collect();
-        let mut cells: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
-        for (i, &p) in points.iter().enumerate() {
-            let Some(key) = cell(p, side) else {
-                return Self {
-                    side,
-                    cells: None,
-                    all,
-                };
-            };
-            cells.entry(key).or_default().push(i);
+        let mut cells = Some(HashMap::<_, Vec<usize>, _>::with_hasher(FixedState));
+        let mut len = 0;
+        for (i, p) in points.enumerate() {
+            len = i + 1;
+            match (cells.as_mut(), cell(p, side)) {
+                (Some(cells), Some(key)) => cells.entry(key).or_default().push(i),
+                _ => cells = None,
+            }
         }
-        Self {
-            side,
-            cells: Some(cells),
-            all,
-        }
+        Self { side, cells, len }
     }
 
+    /// The indices in the cube of `p` and its 26 neighbours: every point within the
+    /// reach, and others near it. Cube by cube, each in the points' order.
+    ///
+    /// Rust has `x + k / 9 - 1` and so on. A closure of a lazy iterator can have no `requires`, and the sums
+    /// overflow for some `x` that `cell` never gives. `specs/Sums.antt` proves that no sum here overflows.
     pub fn near(&self, p: Point3) -> impl Iterator<Item = usize> + Drop + '_
         ensures {
             (items : List _) → specs.Bins self.now.side items self.now
             → (names : List ℕ) → specs.Drains result-Iterator.next_gives result names
             → (names ≡ specs.near self.now.side items p) × specs.Once names × specs.Reaches self.now.side items p names
         }
+        panics_only_if { ⊥ }
     {
-        let (keys, all): (Vec<[i64; 3]>, &[usize]) = match (&self.cells, cell(p, self.side)) {
-            (Some(_), Some([x, y, z])) => {
-                let mut keys = Vec::with_capacity(27);
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            keys.push([x + dx, y + dy, z + dz]);
+        let cubes = self.cells.as_ref().zip(cell(p, self.side));
+        let all = if cubes.is_some() { 0 } else { self.len };
+        (0..all).chain(
+            cubes
+                .into_iter()
+                .flat_map(|cube|
+                    total_if { ⊤ }
+                    panics_only_if { ⊥ }
+                    ensures {
+                        result ≡ record {
+                            source = record { start = pos 0; end = pos 27 };
+                            function = record { cells = cube.0; x = cube.1.0; y = cube.1.1; z = cube.1.2 }
                         }
                     }
-                }
-                (keys, &[])
-            }
-            _ => (Vec::new(), &self.all),
-        };
-        let cells = self.cells.as_ref();
-        all.iter().copied().chain(
-            keys.into_iter()
-                .filter_map(move |k: [i64; 3]| -> Option<&Vec<usize>>
-                    ensures { (specs.seen result ≡ specs.looked (specs.seen cells) k) × (after.cells ≡ cells) }
                 {
-                    cells.and_then(|c: &BTreeMap<[i64; 3], Vec<usize>>| -> Option<&Vec<usize>>
-                        ensures { specs.seen result ≡ specs.looked (Some c.now) k.now }
+                    let (cells, (x, y, z)) = cube;
+                    (0..27).filter_map(move |k|
+                        total_if { ⊤ }
+                        panics_only_if { ⊥ }
+                        ensures gets { (n : _) → specs.IsTurn (x, y, z) k n → specs.referent result ≡ specs.lookup cells.now (specs.same_cube (specs.turn (x, y, z) n)) }
+                        ensures keeps { (after.cells ≡ cells) × (after.x ≡ x) × (after.y ≡ y) × (after.z ≡ z) }
                     {
-                        c.get(&k)
+                        cells.get(&(
+                            x.wrapping_add(k / 9).wrapping_sub(1),
+                            y.wrapping_add(k / 3 % 3).wrapping_sub(1),
+                            z.wrapping_add(k % 3).wrapping_sub(1),
+                        ))
                     })
                 })
                 .flatten()
@@ -122,7 +137,7 @@ impl PointGrid {
 
 /// The cube of `p`; `None` past [`EXACT`] sides or for a zero side.
 #[total]
-fn cell(p: Point3, side: Real) -> Option<[i64; 3]>
+fn cell(p: Point3, side: Real) -> Option<Cube>
     ensures { result ≡ specs.cell side p }
 {
     if side <= ZERO || !side.is_finite() {
@@ -132,5 +147,5 @@ fn cell(p: Point3, side: Real) -> Option<[i64; 3]>
         let q = (c / side).floor();
         (q.is_finite() && q.abs() < EXACT).then_some(FloatCast::cast(q))
     };
-    Some([k(p.x)?, k(p.y)?, k(p.z)?])
+    Some((k(p.x)?, k(p.y)?, k(p.z)?))
 }
