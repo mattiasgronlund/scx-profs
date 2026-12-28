@@ -3,7 +3,7 @@ from units import Unit
 
 MAP = (
     "translation", "from_axes", "about", "rotation", "represented", "x_axis", "y_axis", "z_axis", "translation_part",
-    "is_finite", "is_rigid", "apply", "apply_vec", "is_regular", "inverse", "transformed_box", "finite_box",
+    "is_finite", "is_rigid", "apply", "apply_vec", "is_regular", "inverse", "inverse_wide", "transformed_box", "finite_box",
 )
 FRAME = (
     "new", "from_axes", "origin", "x", "y", "z", "to_world", "dir_to_world", "to_local", "dir_to_local", "to_affine",
@@ -17,6 +17,7 @@ REST = (
     "axis_lengths", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
 
 )
+OPERATORS = ("Add", "Sub", "Mul", "Div")
 CERTIFIED = ("gamma", "Verdict::and", "Verdict::is_yes", "Bounded::at_most", "Bounded::above")
 
 UNIT = Unit(
@@ -28,7 +29,12 @@ UNIT = Unit(
     functions={
         **{("lib", f"Affine::{n}"): "math" for n in MAP},
         ("lib", "<Affine as Default>::default"): "math",
-        ("lib", "<Affine as core::ops::Mul>::mul"): "math",
+        ("lib", "<Affine as Mul>::mul"): "math",
+        ("lib", "is_plain"): "math",
+        ("lib", "rows_of_inverse"): "math",
+        ("lib", "Wide::new"): "math",
+        ("lib", "Wide::double_of_product"): "math",
+        **{("lib", f"<Wide as {t}>::{t.lower()}"): "math" for t in OPERATORS},
         **{("lib", f"Frame::{n}"): "frame" for n in FRAME},
         **{("lib", f"Frame2::{n}"): "frame" for n in FRAME2},
         ("lib", "FrameError::kind"): "frame",
@@ -47,7 +53,7 @@ UNIT = Unit(
         ("lib", "Frame::toward_y"): "frame",
     },
     imports={
-        "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}},
+        "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}, **{n: "core::ops" for n in OPERATORS}},
         "frame": {"fmt": "core", "ErrorKind": "crate::error", "Affine": "crate::math",
                   **{n: "crate::vector3d" for n in ("Point3", "UnitVec3", "Vec3")}},
         "certified": {},
@@ -66,16 +72,16 @@ UNIT = Unit(
         " { MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits())) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; mod certified; use certified::{ Bounded,'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{ Add, Div, Mul, Sub }; mod certified; use certified::{ Bounded,'
         " Verdict, gamma }; use dense::{ in_plain_range, unit_scale };"
         " use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
         " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point2,"
-        " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Sense {} impl FrameError {}"
+        " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Wide {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>; impl Verdict {} impl Bounded {}",
     },
-    structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("lib", "Frame2"): "frame", ("rt_certified", "Bounded"): "certified"},
+    structs={("lib", "Affine"): "math", ("lib", "Wide"): "math", ("lib", "Frame"): "frame", ("lib", "Frame2"): "frame", ("rt_certified", "Bounded"): "certified"},
     enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("lib", "Sense"): "frame", ("rt_certified", "Verdict"): "certified"},
     consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame", ("lib", "Frame2::WORLD"): "frame",
             ("lib", "IMAGE_SQUARE"): "frame", ("lib", "FRAME_LEAN"): "frame"},
@@ -85,7 +91,8 @@ UNIT = Unit(
         ("lib", "InfiniteTest"): "trait InfiniteTest: Copy { fn is_infinite(self) -> bool; }",
         ("lib", "<f64 as InfiniteTest>"): "impl InfiniteTest for f64 { fn is_infinite(self) -> bool { self.abs() == INFINITY } }",
     },
-    impls={("lib", "<Affine as Default>"): ("math", ()), ("lib", "<Affine as core::ops::Mul>"): ("math", ()),
+    impls={("lib", "<Affine as Default>"): ("math", ()), ("lib", "<Affine as Mul>"): ("math", ()),
+           **{("lib", f"<Wide as {t}>"): ("math", ()) for t in OPERATORS},
            ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>"): ("math", ()), ("lib", "<[[f64; 4]; 4] as From<Affine>>"): ("math", ())},
     underived={("lib", "Sense"): ("Default",)},
     closures={("lib", "Frame::signed_axis_offsets"): ("component = |axis: UnitVec3| -> Option<Ivl>",),
