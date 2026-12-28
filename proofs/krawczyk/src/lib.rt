@@ -99,8 +99,8 @@ where l >= 1, logic l,
 impl<level l> KNumber<l> for Ivl
 where l >= 1,
 {
-    ghost scaled_gives = { specs.ScalesQ };
-    ghost scales = { specs.scales_at };
+    ghost scaled_gives = { specs.ScaledBits };
+    ghost scales = { specs.scales_bits };
     ghost hull_gives = { specs.IsHull };
     ghost hulls = { specs.hulls_at };
 
@@ -142,6 +142,9 @@ pub fn contraction<level l, T: KNumber<l>, const N: usize>(
 where l >= 1, logic l,
     ensures { (t : ℝ) → T-Ring.Place t → specs.Contracted (T-Ring.holds t) N y.now jac.now result.0 }
     ensures within { (t : ℝ) → T-Ring.Place t → specs.RowsWithin (T-Ring.holds t) N result.0 result.1 }
+    // Which matrix it is, and which limit: the steps of the code.
+    ensures entries { specs.UnitLess T-KNumber.scaled_gives T-Sub.gives T-Ring.lifted N y.now jac.now result.0 }
+    ensures norm { specs.NormFrom T-KNumber.hull_gives specs.naught result.0 result.1 }
 {
     let mut cm = [[T::lift(ZERO_R); N]; N];
     let mut q = ZERO_R;
@@ -164,6 +167,7 @@ where l >= 1, logic l,
 #[total]
 fn mag_or_nan(x: Ivl) -> Real
     ensures { specs.SizeOf x result }
+    ensures exact { result ≡ specs.size_or_nan x }
 {
     if x.lo.is_nan() || x.hi.is_nan() {
         NAN
@@ -175,6 +179,7 @@ fn mag_or_nan(x: Ivl) -> Real
 #[total]
 fn worst(q: Real, row: Real) -> Real
     ensures { specs.Worst q row result }
+    ensures exact { result ≡ specs.worse q row }
 {
     if q.is_nan() || row.is_nan() {
         NAN
@@ -210,6 +215,7 @@ pub fn column_scales<const N: usize>(jm: &[[Real; N]; N]) -> Option<[Real; N]>
 pub fn scaled_contraction<level l, T: KNumber<l>, const N: usize>(c: &[[T; N]; N], d: &[Real; N]) -> Real
 where l >= 1, logic l,
     ensures { (t : ℝ) → T-Ring.Place t → specs.ScaledWithin (T-Ring.holds t) N c.now d.now result }
+    ensures exact { specs.ScaledNormFrom T-KNumber.hull_gives d.now specs.naught c.now d.now result }
 {
     let mut q = ZERO_R;
     for (ci, &di) in c.iter().zip(d) {
@@ -233,6 +239,8 @@ where l >= 1, logic l,
     ensures within { specs.WithinIn T-Ring.Place T-Ring.holds N jm.now result.0 result.1 result.2 }
     ensures choice { specs.Chosen T-Ring.Place T-Ring.holds N jm.now result.0 result.1 result.2 }
     ensures unscaled { specs.KeepsMaximum T-Ring.Place T-Ring.holds N jm.now result.0 result.1 result.2 }
+    ensures entries { specs.UnitLess T-KNumber.scaled_gives T-Sub.gives T-Ring.lifted N y.now jac.now result.0 }
+    ensures norm { specs.NormIn T-KNumber.hull_gives N jm.now result.0 result.1 result.2 }
 {
     let (cm, q) = contraction(y, jac);
     if q < ONE {
@@ -252,7 +260,12 @@ where l >= 1, logic l,
 #[total]
 pub fn radii_in<level l, const N: usize>(b_mag: &[Real; N], gap: Real, scales: Option<&[Real; N]>) -> [Real; N]
 where l >= 1, logic l,
+    // The radii limit the solution. The entry of b is 0 where `b_mag` has a NaN: `cmax` loses the NaN.
     ensures { specs.Radii N b_mag.now gap (elim scales [ Some d ↦ Some d.now | None ↦ None ]) result }
+    // The formula of the radii, for all arguments.
+    ensures exact { result ≡ specs.radii N b_mag.now gap (elim scales [ Some d ↦ Some d.now | None ↦ None ]) }
+    // No radius is a NaN for a positive gap and positive scales, so a caller cannot see a NaN of `b_mag` in the result.
+    ensures numbers { specs.NumberRadii gap (elim scales [ Some d ↦ Some d.now | None ↦ None ]) result }
 {
     match scales {
         None => {
@@ -281,6 +294,7 @@ pub fn start_minus_y<level l, T: KNumber<l>, const N: usize>(
 ) -> [T; N]
 where l >= 1, logic l,
     ensures { (t : ℝ) → T-Ring.Place t → specs.LessTimes (T-Ring.holds t) N start y.now g.now result }
+    ensures exact { specs.LessRows T-KNumber.scaled_gives T-Sub.gives N start y.now g.now result }
 {
     let mut out = start;
     for (o, yi) in out.iter_mut().zip(y) {
@@ -299,6 +313,7 @@ pub fn plus_c_times<level l, T: Ring<l>, const N: usize>(
 ) -> [T; N]
 where l >= 1, logic l,
     ensures { (t : ℝ) → T-Ring.Place t → specs.PlusTimes (T-Ring.holds t) N start c.now delta.now result }
+    ensures exact { specs.PlusRows T-Mul.gives T-Add.gives N start c.now delta.now result }
 {
     let mut out = start;
     for (o, ci) in out.iter_mut().zip(c) {
@@ -319,6 +334,7 @@ pub fn k_operator<level l, const N: usize>(
 ) -> [Ivl; N]
 where l >= 1, logic l,
     ensures { specs.Operator N mid.now y.now g.now c.now x.now result }
+    ensures exact { specs.OperatorSteps N mid.now y.now g.now c.now x.now result }
 {
     let mut delta = *x;
     for (dj, &mj) in delta.iter_mut().zip(mid) {
@@ -374,8 +390,16 @@ where
         → elim result [ Ok (Some root) ↦ (region : _) × specs.OneRoot N system root region | _ ↦ Unit {1} ]
     }
     ensures cause {
-        let cause = specs.RootCause value V-FnMut.post J-FnMut.post N mid c in
-        elim result [ Ok (Some _) ↦ (region : _) × cause (Ok (Some region)) | Ok None ↦ cause (Ok None) | Err e ↦ cause (Err e) ]
+        let cause = specs.RootCause value V-FnMut.post J-FnMut.post (specs.Natural J-FnMut.post N mid c) N mid c in
+        elim result [
+          | Ok (Some root) ↦ (region : _) × cause (Ok (Some (record { root = root; region = region })))
+              × ((system : specs.Points → specs.Points)
+                → ((t : V) (v : _) → V-FnMut.post value (specs.point_box mid) (Ok (Some v)) t → specs.AtCentre system mid v)
+                → ((s t : J) (y j : _) → J-FnMut.post s y (Ok (Some j)) t → specs.Slopes N system y j)
+                → specs.OneRoot N system root region)
+          | Ok None ↦ cause (Ok None)
+          | Err e ↦ cause (Err e)
+        ]
     }
 {
     Ok(krawczyk_region(mid, c, value, jacobian)?.map(|r| r.root))
@@ -400,8 +424,8 @@ where
         → elim result [ Ok (Some p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
     }
     ensures cause {
-        let cause = specs.RootCause value V-FnMut.post J-FnMut.post N mid c in
-        elim result [ Ok (Some p) ↦ cause (Ok (Some p.region)) | Ok None ↦ cause (Ok None) | Err e ↦ cause (Err e) ]
+        let cause = specs.RootCause value V-FnMut.post J-FnMut.post (specs.Natural J-FnMut.post N mid c) N mid c in
+        cause result
     }
 {
     krawczyk_region_refined(mid, c, value, jacobian, |_, _| false)
@@ -429,8 +453,8 @@ where
         → elim result [ Ok (Some p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
     }
     ensures cause {
-        let cause = specs.RootCause value V-FnMut.post J-FnMut.post N mid c in
-        elim result [ Ok (Some p) ↦ cause (Ok (Some p.region)) | Ok None ↦ cause (Ok None) | Err e ↦ cause (Err e) ]
+        let cause = specs.RootCause value V-FnMut.post J-FnMut.post (specs.Refined J-FnMut.post N mid c R-FnMut.post) N mid c in
+        cause result
     }
 {
     let mut jacobian = Enclosure {
@@ -497,8 +521,8 @@ where
         → elim result [ Ok (Some p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
     }
     ensures cause {
-        let cause = specs.ComponentCause value V-FnMut.post J-FnMut.post N mid c steps in
-        elim result [ Ok (Some p) ↦ cause (Ok (Some p.region)) | Ok None ↦ cause (Ok None) | Err e ↦ cause (Err e) ]
+        let cause = specs.ComponentCause value V-FnMut.post J-FnMut.post (specs.Natural J-FnMut.post N mid c) N mid c steps in
+        cause result
     }
 {
     let Some(f) = value(mid.map(Ivl::from))? else {
@@ -539,10 +563,11 @@ where
         → elim result [ Ok (types.Proved p) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
     }
     ensures cause {
+        let image = specs.Refined J-FnMut.post N mid.now c.now R-FnMut.post f.now in
         elim result [
-          | Ok (types.Proved p) ↦ specs.BoxOf mid.now radius p.region × (s t : J) × (j : _) × J-FnMut.post s p.region (Ok (Some j)) t
+          | Ok (types.Proved p) ↦ specs.IsProved image mid.now radius p
           | Ok types.Ended ↦ specs.Stops (λ y. (s t : J) × J-FnMut.post s y (Ok None) t) mid.now radius
-          | Ok (types.Attempt.Out k y) ↦ specs.IsOutside mid.now radius k y × (s t : J) × (j : _) × J-FnMut.post s y (Ok (Some j)) t
+          | Ok (types.Attempt.Out k y) ↦ specs.IsOutside image mid.now radius k y
           | Err e ↦ (y : _) × specs.BoxOf mid.now radius y × (s t : J) × J-FnMut.post s y (Err e) t
         ]
     }
@@ -631,11 +656,12 @@ where
         → elim result [ Ok (Some (types.Proved p)) ↦ specs.OneRoot N system p.root p.region | _ ↦ Unit {1} ]
     }
     ensures cause {
-        let within = specs.Within (growth ≡ types.Every) mid.now radius in
+        let image = specs.Refined J-FnMut.post N mid.now c.now R-FnMut.post f.now in
+        let within = specs.Within image (growth ≡ types.Every) mid.now radius in
         elim result [
-          | Ok (Some (types.Proved p)) ↦ within steps λ r. specs.BoxOf mid.now r p.region × (s t : J) × (j : _) × J-FnMut.post s p.region (Ok (Some j)) t
+          | Ok (Some (types.Proved p)) ↦ within steps λ r. specs.IsProved image mid.now r p
           | Ok (Some types.Ended) ↦ within steps (specs.Stops (λ y. (s t : J) × J-FnMut.post s y (Ok None) t) mid.now)
-          | Ok (Some (types.Attempt.Out k y)) ↦ (n : _) × (n + 1 ≡ steps) × (r : _) × specs.Chain (growth ≡ types.Every) mid.now radius n r × specs.IsOutside mid.now r k y × (s t : J) × (j : _) × J-FnMut.post s y (Ok (Some j)) t
+          | Ok (Some (types.Attempt.Out k y)) ↦ (n : _) × (n + 1 ≡ steps) × (r : _) × specs.Chain image (growth ≡ types.Every) mid.now radius n r × specs.IsOutside image mid.now r k y
           | Ok None ↦ (steps ≡ 0) × Unit {l}
           | Err e ↦ within steps λ r. (y : _) × specs.BoxOf mid.now r y × (s t : J) × J-FnMut.post s y (Err e) t
         ]

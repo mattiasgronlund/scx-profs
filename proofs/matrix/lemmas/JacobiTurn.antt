@@ -1,0 +1,396 @@
+-- One step of the solver on floats keeps `Held`: `Good`, with finite numbers and the drift of the values in the sweep.
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+use Rattle.core.specs.Numbers.F64 as F64
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.matrix.specs.Lemmas.JacobiEnds use cycle_good, cycle_row, cycle_six, swap_good, swap_row, swap_six
+from Rattle.matrix.specs.Lemmas.JacobiLaws use misses_pp, misses_pq, misses_qq, new_pp, new_pq, new_qq, rest, times
+from Rattle.matrix.specs.Lemmas.JacobiSteps use Beside, Close, Every, Good, Limits, Row, Six, Slim, Stepped, Turns, fine, kappa, row, row_small, six, six_small, spun, spun_six, step_good, turns_small, weight_small
+from Rattle.matrix.specs.Lemmas.JacobiTangent use Calm, Fine, Room, hidden_small, tangent_fine
+from Rattle.matrix.specs.Lemmas.Rotations use Near, OnCircle, Small, angle_near, first_of, least, product, rotation_near, rounded, second_of, sine_of, size, small, tau_of, top, ulp, zero_is
+from Rattle.matrix.specs.Sweeps use cosine, hides, hundred, tangent
+from Rattle.vectors.specs.Formulas use zero
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use add_val, mul_val, sub_val
+from RattleFloats.Proofs.Held use Held
+from RattleFloats.Proofs.Rounding use fl-fl
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use reals.Solver.Order as Order
+from std.Bool use false, true
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The state of the solver in the order of the columns `p`, `q` and the third one. The rows of `V` are `(a0, b0, c0)` and so on.
+pub record Pair : Type 0 where
+  pub dp : Float
+  pub dq : Float
+  pub dr : Float
+  pub x : Float
+  pub y : Float
+  pub w : Float
+  pub a0 : Float
+  pub b0 : Float
+  pub c0 : Float
+  pub a1 : Float
+  pub b1 : Float
+  pub c1 : Float
+  pub a2 : Float
+  pub b2 : Float
+  pub c2 : Float
+  pub bp : Float
+  pub bq : Float
+  pub br : Float
+  pub zp : Float
+  pub zq : Float
+  pub zr : Float
+
+abbrev pub entries : Pair → Six
+entries s = six (val s.dp) (val s.dq) (val s.dr) (val s.x) (val s.y) (val s.w)
+
+abbrev pub row0 : Pair → Row
+row0 s = row (val s.a0) (val s.b0) (val s.c0)
+
+abbrev pub row1 : Pair → Row
+row1 s = row (val s.a1) (val s.b1) (val s.c1)
+
+abbrev pub row2 : Pair → Row
+row2 s = row (val s.a2) (val s.b2) (val s.c2)
+
+-- The drift of one step: the values are the ones before the sweep plus their changes, but for this.
+abbrev pub omega_ : ℚ
+omega_ = 1 // (2 ^ 50)
+
+abbrev pub Drifts : ℚ → ℚ → Float → Float → Float → Type 0
+Drifts N j b z d = IsFinite b × IsFinite z × Small (val b) N × Small (val b + val z - val d) (j * (omega_ * N))
+
+-- After `k` steps, `j` of them in this sweep
+pub record Held_ (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) : Type 0 where
+  pub good : Good N Q A k (row0 s) (row1 s) (row2 s) (entries s)
+  pub cells : IsFinite s.dp × IsFinite s.dq × IsFinite s.dr × IsFinite s.x × IsFinite s.y × IsFinite s.w
+  pub first : IsFinite s.a0 × IsFinite s.b0 × IsFinite s.c0
+  pub second : IsFinite s.a1 × IsFinite s.b1 × IsFinite s.c1
+  pub third : IsFinite s.a2 × IsFinite s.b2 × IsFinite s.c2
+  pub driftp : Drifts N j s.bp s.zp s.dp
+  pub driftq : Drifts N j s.bq s.zq s.dq
+  pub driftr : Drifts N j s.br s.zr s.dr
+
+abbrev pub swap : Pair → Pair
+swap s = record {
+    dp = s.dp; dq = s.dr; dr = s.dq; x = s.y; y = s.x; w = s.w;
+    a0 = s.a0; b0 = s.c0; c0 = s.b0; a1 = s.a1; b1 = s.c1; c1 = s.b1; a2 = s.a2; b2 = s.c2; c2 = s.b2;
+    bp = s.bp; bq = s.br; br = s.bq; zp = s.zp; zq = s.zr; zr = s.zq }
+
+abbrev pub cycle : Pair → Pair
+cycle s = record {
+    dp = s.dq; dq = s.dr; dr = s.dp; x = s.w; y = s.x; w = s.y;
+    a0 = s.b0; b0 = s.c0; c0 = s.a0; a1 = s.b1; b1 = s.c1; c1 = s.a1; a2 = s.b2; b2 = s.c2; c2 = s.a2;
+    bp = s.bq; bq = s.br; br = s.bp; zp = s.zq; zq = s.zr; zr = s.zp }
+
+pub swap_held : (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) → Held_ N Q A k j s → Held_ N Q A k j (swap s)
+swap_held N Q A k j s h = record {
+    good = swap_good N Q A k (row0 s) (row1 s) (row2 s) (entries s) h.good;
+    cells = (h.cells.0, h.cells.2, h.cells.1, h.cells.4, h.cells.3, h.cells.5);
+    first = (h.first.0, h.first.2, h.first.1);
+    second = (h.second.0, h.second.2, h.second.1);
+    third = (h.third.0, h.third.2, h.third.1);
+    driftp = h.driftp; driftq = h.driftr; driftr = h.driftq }
+
+pub cycle_held : (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) → Held_ N Q A k j s → Held_ N Q A k j (cycle s)
+cycle_held N Q A k j s h = record {
+    good = cycle_good N Q A k (row0 s) (row1 s) (row2 s) (entries s) h.good;
+    cells = (h.cells.1, h.cells.2, h.cells.0, h.cells.5, h.cells.3, h.cells.4);
+    first = (h.first.1, h.first.2, h.first.0);
+    second = (h.second.1, h.second.2, h.second.0);
+    third = (h.third.1, h.third.2, h.third.0);
+    driftp = h.driftq; driftq = h.driftr; driftr = h.driftp }
+
+-- ---- The sizes
+
+abbrev pub Limited : ℚ → ℚ → ℚ → ℚ → Type 0
+Limited N Q k j = Room N × Limits N Q k × (𝟘 ≤ j) × (j ≤ nat 3)
+
+pub all_small : (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) → Limited N Q k j → Held_ N Q A k j s → Every (λ e. Small e N) (entries s)
+all_small N Q A k j s (room, lim, _, _) h =
+    six_small (entries s) N (lin (room.0 & //_nonneg 1 1) (reify atom) unfold follows in tt) (weight_small N Q k (entries s) lim h.good.total)
+
+-- ---- Steps without a rotation
+
+still : (N Q : ℚ) (A : Six) (k : ℚ) (u v w : Row) (m n : Six) → Limits N Q k → Good N Q A k u v w m → Close (kappa * N) n m → Good N Q A (k + 𝟙) u v w n
+still N Q A k u v w m n lim h (ep, eq, er, ex, ey, ew) =
+    step_good N Q A k 𝟙 𝟘 u v w u v w m n lim h
+      ((lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt), same u, same v, same w, refl, refl, refl,
+        (moved _ _ _ _ (lin tt (reify atom) unfold follows in tt) ep, moved _ _ _ _ (lin tt (reify atom) unfold follows in tt) eq, er,
+        moved _ _ _ _ (lin tt (reify atom) unfold follows in tt) ex, moved _ _ _ _ (lin tt (reify atom) unfold follows in tt) ey,
+        moved _ _ _ _ (lin tt (reify atom) unfold follows in tt) ew))
+  where
+    moved : (a b c e : ℚ) → c ≡ b → Small (a - b) e → Small (a - c) e
+    moved a b c e is (h, k) = (lin (is & h) (reify atom) unfold follows in tt, lin (is & k) (reify atom) unfold follows in tt)
+    same : (u : Row) → Beside u (spun 𝟙 𝟘 u)
+    same u = ((lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt),
+      (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt),
+      (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt))
+
+nothing : (a e N : ℚ) → 𝟙 ≤ N → 𝟘 ≤ e → Small (a - a) (e * N)
+nothing a e N N1 e0 = (lin (e0 ✕ N1 & e0) (reify atom) unfold follows in tt, lin (e0 ✕ N1 & e0) (reify atom) unfold follows in tt)
+
+longer : (N j b z d : ℚ) → 𝟙 ≤ N → Small (b + z - d) (j * (omega_ * N)) → Small (b + z - d) ((j + 𝟙) * (omega_ * N))
+longer N j b z d N1 (h, k) = (lin (h & N1) (reify atom) unfold follows in tt, lin (k & N1) (reify atom) unfold follows in tt)
+
+drift_on : (N j : ℚ) (b z d : Float) → 𝟙 ≤ N → Drifts N j b z d → Drifts N (j + 𝟙) b z d
+drift_on N j b z d N1 (B, Z, bs, h) = (B, Z, bs, longer N j (val b) (val z) (val d) N1 h)
+
+-- The pair stays.
+pub stay_held : (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) → Limited N Q k j → Held_ N Q A k j s → Held_ N Q A (k + 𝟙) (j + 𝟙) s
+stay_held N Q A k j s (room, lim, _, _) h =
+    let N1 = room.0 in
+    let e0 : 𝟘 ≤ kappa = //_nonneg 1 (2 ^ 43) in
+    let zero_ : (a : ℚ) → Small (a - a) (kappa * N) = λ a. nothing a kappa N N1 e0 in
+    record {
+      good = still N Q A k (row0 s) (row1 s) (row2 s) (entries s) (entries s) lim h.good (zero_ _, zero_ _, zero_ _, zero_ _, zero_ _, zero_ _);
+      cells = h.cells; first = h.first; second = h.second; third = h.third;
+      driftp = drift_on N j s.bp s.zp s.dp N1 h.driftp; driftq = drift_on N j s.bq s.zq s.dq N1 h.driftq; driftr = drift_on N j s.br s.zr s.dr N1 h.driftr }
+
+-- An entry that the value hides becomes 0.
+abbrev pub hide : Pair → Pair
+hide s = record {
+    dp = s.dp; dq = s.dq; dr = s.dr; x = zero; y = s.y; w = s.w;
+    a0 = s.a0; b0 = s.b0; c0 = s.c0; a1 = s.a1; b1 = s.b1; c1 = s.c1; a2 = s.a2; b2 = s.b2; c2 = s.c2;
+    bp = s.bp; bq = s.bq; br = s.br; zp = s.zp; zq = s.zq; zr = s.zr }
+
+pub hide_held : (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) → Limited N Q k j → Held_ N Q A k j s
+    → hides s.dp (Ops.◌*◌ hundred (F64.abs s.x)) ≡ true → Held_ N Q A (k + 𝟙) (j + 𝟙) (hide s)
+hide_held N Q A k j s lims h seen =
+    let (room, lim, _, _) = lims in
+    let N1 = room.0 in
+    let e0 : 𝟘 ≤ kappa = //_nonneg 1 (2 ^ 43) in
+    let zero_ : (a : ℚ) → Small (a - a) (kappa * N) = λ a. nothing a kappa N N1 e0 in
+    let (P, _, _, X, _, _) = all_small N Q A k j s lims h in
+    let (x1, x2) = hidden_small s.dp s.x N room h.cells.0 h.cells.3
+      (lin (P.0 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt, lin (P.1 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt) X seen in
+    let z = zero_is.1 in
+    let gone : Small (val zero - val s.x) (kappa * N) = (lin (x2 & z & N1) (reify atom) unfold follows in tt, lin (x1 & z & N1) (reify atom) unfold follows in tt) in
+    record {
+      good = still N Q A k (row0 s) (row1 s) (row2 s) (entries s) (entries (hide s)) lim h.good (zero_ _, zero_ _, zero_ _, gone, zero_ _, zero_ _);
+      cells = (h.cells.0, h.cells.1, h.cells.2, zero_is.0, h.cells.4, h.cells.5); first = h.first; second = h.second; third = h.third;
+      driftp = drift_on N j s.bp s.zp s.dp N1 h.driftp; driftq = drift_on N j s.bq s.zq s.dq N1 h.driftq; driftr = drift_on N j s.br s.zr s.dr N1 h.driftr }
+
+-- The end of a sweep: the values are the ones before it plus their changes.
+abbrev pub settle : Pair → Pair
+settle s = record {
+    dp = Ops.◌+◌ s.bp s.zp; dq = Ops.◌+◌ s.bq s.zq; dr = Ops.◌+◌ s.br s.zr; x = s.x; y = s.y; w = s.w;
+    a0 = s.a0; b0 = s.b0; c0 = s.c0; a1 = s.a1; b1 = s.b1; c1 = s.c1; a2 = s.a2; b2 = s.b2; c2 = s.c2;
+    bp = Ops.◌+◌ s.bp s.zp; bq = Ops.◌+◌ s.bq s.zq; br = Ops.◌+◌ s.br s.zr; zp = zero; zq = zero; zr = zero }
+
+added : (N j : ℚ) (b z d : Float) → Room N → 𝟘 ≤ j → j ≤ nat 3 → Small (val d) N → Drifts N j b z d
+    → IsFinite (Ops.◌+◌ b z) × Small (val (Ops.◌+◌ b z) - val d) (kappa * N)
+added N j b z d (N1, N2) j0 j1 few (B, Z, _, (h1, h2)) =
+    let N0 : 𝟘 ≤ N = lin (N1 & //_nonneg 1 1) (reify atom) unfold follows in tt in
+    let s : abs (val b + val z) ≤ nat 2 * N = size _ _ (lin (h1 & few.0 & j1 ✕ N0 & N0) (reify atom) unfold follows in tt,
+      lin (h2 & few.1 & j1 ✕ N0 & N0) (reify atom) unfold follows in tt) in
+    let (S, is) = add_val binary64 b z B Z (in_range _ (lin (s & N2) (reify atom) unfold follows in tt)) in
+    let (e1, e2) = rounded _ _ s in
+    (S, (lin (is & e1 & h1 & j1 ✕ N0 & N1) (reify atom) unfold follows in tt, lin (is & e2 & h2 & j1 ✕ N0 & N1) (reify atom) unfold follows in tt))
+
+pub settle_held : (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) → Limited N Q k j → k + 𝟙 ≤ nat 200 → Held_ N Q A k j s → Held_ N Q A (k + 𝟙) 𝟘 (settle s)
+settle_held N Q A k j s lims next h =
+    let (room, lim, j0, j1) = lims in
+    let N1 = room.0 in
+    let e0 : 𝟘 ≤ kappa = //_nonneg 1 (2 ^ 43) in
+    let zero_ : (a : ℚ) → Small (a - a) (kappa * N) = λ a. nothing a kappa N N1 e0 in
+    let (P, Q', R, _, _, _) = all_small N Q A k j s lims h in
+    let (SP, p) = added N j s.bp s.zp s.dp room j0 j1 P h.driftp in
+    let (SQ, q) = added N j s.bq s.zq s.dq room j0 j1 Q' h.driftq in
+    let (SR, r) = added N j s.br s.zr s.dr room j0 j1 R h.driftr in
+    let new = still N Q A k (row0 s) (row1 s) (row2 s) (entries s) (entries (settle s)) lim h.good (p, q, r, zero_ _, zero_ _, zero_ _) in
+    let (P2, Q2, R2, _, _, _) = six_small (entries (settle s)) N (lin (N1 & //_nonneg 1 1) (reify atom) unfold follows in tt)
+      (weight_small N Q (k + 𝟙) (entries (settle s)) (N1, lim.1, lin (lim.2 & //_nonneg 1 1) (reify atom) unfold follows in tt, next) new.total) in
+    let fresh : (d : Float) → IsFinite d → Small (val d) N → Drifts N 𝟘 d zero d =
+      λ d D few. (D, zero_is.0, few, (lin (zero_is.1) (reify atom) unfold follows in tt, lin (zero_is.1) (reify atom) unfold follows in tt)) in
+    record {
+      good = new; cells = (SP, SQ, SR, h.cells.3, h.cells.4, h.cells.5); first = h.first; second = h.second; third = h.third;
+      driftp = fresh _ SP P2; driftq = fresh _ SQ Q2; driftr = fresh _ SR R2 }
+
+-- ---- A rotation by the tangent `t`
+
+abbrev pub turn : Float → Pair → Pair
+turn t s =
+    let u = sine_of t in
+    let tau = tau_of t in
+    let h = Ops.◌*◌ t s.x in
+    record {
+      dp = Ops.◌-◌ s.dp h; dq = Ops.◌+◌ s.dq h; dr = s.dr; x = zero; y = first_of u tau s.y s.w; w = second_of u tau s.y s.w;
+      a0 = first_of u tau s.a0 s.b0; b0 = second_of u tau s.a0 s.b0; c0 = s.c0;
+      a1 = first_of u tau s.a1 s.b1; b1 = second_of u tau s.a1 s.b1; c1 = s.c1;
+      a2 = first_of u tau s.a2 s.b2; b2 = second_of u tau s.a2 s.b2; c2 = s.c2;
+      bp = s.bp; bq = s.bq; br = s.br; zp = Ops.◌-◌ s.zp h; zq = Ops.◌+◌ s.zq h; zr = s.zr }
+
+sine_near : (t : Float) → IsFinite t → Small (val t) top → Small (val (sine_of t) - val t * val (cosine t)) (3 // 2 * ulp)
+sine_near t T few =
+    let (C, _, _, circle) = angle_near t T (size _ _ few) in
+    let (c, _) = turns_small (val (cosine t)) (val (sine_of t)) (apart _ _ _ circle.0) in
+    let (a, b) = times (val t) (val (cosine t)) _ _ few c in
+    let s : abs (val t * val (cosine t)) ≤ 5 // 4 = size _ _ (lin a (reify atom) unfold follows in tt, lin b (reify atom) unfold follows in tt) in
+    let (_, is) = mul_val binary64 t (cosine t) T C (in_range _ (lin s (reify atom) unfold follows in tt)) in
+    let (e1, e2) = rounded _ _ s in
+    (lin (is & e1) (reify atom) unfold follows in tt, lin (is & e2) (reify atom) unfold follows in tt)
+  where
+    apart : (a b e : ℚ) → Near a b e → Small (a - b) e
+    apart a b e (h, k) = (lin h (reify atom) unfold follows in tt, lin k (reify atom) unfold follows in tt)
+
+-- The matrix of the solver, on exact numbers: `dp - t x`, `dq + t x` and 0 are near the entries of `Jᵀ M J`.
+abbrev One : ℚ → Type 0
+One a = Small a (𝟙 + 1 // (2 ^ 39))
+
+exact_turn : (N C S t dp dq x : ℚ) → 𝟙 ≤ N → Turns C S → Small t top → Small (S - t * C) (3 // 2 * ulp) → Small dp N → Small dq N → Small x N
+    → Small (rest t x (dq - dp)) (1 // (2 ^ 45) * N)
+    → Small (𝟘 - new_pq C S dp dq x) (1 // (2 ^ 44) * N) × Small (dp - t * x - new_pp C S dp dq x) (1 // (2 ^ 44) * N)
+      × Small (dq + t * x - new_qq C S dp dq x) (3 // (2 ^ 45) * N)
+exact_turn N C S t dp dq x N1 e ts s P Q X r =
+    let D = dq - dp in
+    let g = S - t * C in
+    let f = C * C + S * S - 𝟙 in
+    let (cs, _) = turns_small C S e in
+    let ds : Small D (nat 2 * N) = (lin (Q.0 & P.1) (reify atom) unfold follows in tt, lin (Q.1 & P.0) (reify atom) unfold follows in tt) in
+    let cc : Small (C * C) (𝟙 + 1 // (2 ^ 38)) = weaker _ _ _ (times C C _ _ cs cs) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) in
+    -- the part of the errors of the sine
+    let u : Small (nat 2 * (t * C * g) + g * g) (nat 4 * ulp) =
+      let (a1, a2) = times (t * C) g _ _ (times t C _ _ ts cs) s in
+      let (b1, b2) = times g g _ _ s s in
+      (lin (a1 & b1) (reify atom) unfold follows in tt, lin (a2 & b2) (reify atom) unfold follows in tt) in
+    let (p1, p2) = times (C * C) (rest t x D) _ _ cc r in
+    let (q1, q2) = times (C * C * t) (rest t x D) _ _ (times (C * C) t _ _ cc ts) r in
+    let (h1, h2) = times (C * g) D _ _ (times C g _ _ cs s) ds in
+    let (i1, i2) = times (nat 2 * (t * C * g) + g * g) x _ _ u X in
+    let (j1, j2) = times (nat 2 * (t * C * g) + g * g) D _ _ u ds in
+    let (k1, k2) = times f dp _ _ e P in
+    let (l1, l2) = times f dq _ _ e Q in
+    let (m1, m2) = times (C * g) x _ _ (times C g _ _ cs s) X in
+    let v : Small (f - (nat 2 * (t * C * g) + g * g)) (1 // (2 ^ 47)) = (lin (e.0 & u.1) (reify atom) unfold follows in tt, lin (e.1 & u.0) (reify atom) unfold follows in tt) in
+    let (n1, n2) = times (t * x) (f - (nat 2 * (t * C * g) + g * g)) _ _ (times t x _ _ ts X) v in
+    let is = misses_pq C S t dp dq x in
+    let pp = misses_pp C S t dp dq x in
+    let qq = misses_qq C S t dp dq x in
+    let one : Small (dp - t * x - new_pp C S dp dq x) (1 // (2 ^ 44) * N) =
+      (lin (pp & q2 & j2 & k2 & m1 & n1 & N1) (reify atom) unfold follows in tt, lin (pp & q1 & j1 & k1 & m2 & n2 & N1) (reify atom) unfold follows in tt) in
+    ((lin (is & p1 & h1 & i1 & N1) (reify atom) unfold follows in tt, lin (is & p2 & h2 & i2 & N1) (reify atom) unfold follows in tt), one,
+      (lin (qq & one.1 & k2 & l2 & N1) (reify atom) unfold follows in tt, lin (qq & one.0 & k1 & l1 & N1) (reify atom) unfold follows in tt))
+  where
+    weaker : (a m n : ℚ) → Small a m → m ≤ n → Small a n
+    weaker a m n (h, k) l = (lin (h & l) (reify atom) unfold follows in tt, lin (k & l) (reify atom) unfold follows in tt)
+
+-- A value or its change minus or plus `t x`: the float `h` is near `t x`.
+abbrev Moved : ℚ → Float → Float → Float → Type 0
+Moved N v h r = IsFinite r × Small (val r - (val v + val h)) (1 // (2 ^ 51) * N)
+
+plus_near : (N : ℚ) (v h : Float) → Room N → IsFinite v → IsFinite h → Small (val v) (nat 2 * N + 1 // 4 * N) → Small (val h) (9 // 8 * N)
+    → Moved N v h (Ops.◌+◌ v h)
+plus_near N v h (N1, N2) V H vs hs =
+    let s : abs (val v + val h) ≤ 7 // 2 * N = size _ _ (lin (vs.0 & hs.0 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt,
+      lin (vs.1 & hs.1 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let (R, is) = add_val binary64 v h V H (in_range _ (lin (s & N2) (reify atom) unfold follows in tt)) in
+    let (a, b) = rounded _ _ s in
+    (R, (lin (is & a & N1) (reify atom) unfold follows in tt, lin (is & b & N1) (reify atom) unfold follows in tt))
+
+minus_near : (N : ℚ) (v h : Float) → Room N → IsFinite v → IsFinite h → Small (val v) (nat 2 * N + 1 // 4 * N) → Small (val h) (9 // 8 * N)
+    → IsFinite (Ops.◌-◌ v h) × Small (val (Ops.◌-◌ v h) - (val v - val h)) (1 // (2 ^ 51) * N)
+minus_near N v h (N1, N2) V H vs hs =
+    let s : abs (val v - val h) ≤ 7 // 2 * N = size _ _ (lin (vs.0 & hs.1 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt,
+      lin (vs.1 & hs.0 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let (R, is) = sub_val binary64 v h V H (in_range _ (lin (s & N2) (reify atom) unfold follows in tt)) in
+    let (a, b) = rounded _ _ s in
+    (R, (lin (is & a & N1) (reify atom) unfold follows in tt, lin (is & b & N1) (reify atom) unfold follows in tt))
+
+change_small : (N j b z d : ℚ) → 𝟙 ≤ N → j ≤ nat 3 → Small b N → Small d N → Small (b + z - d) (j * (omega_ * N)) → Small z (nat 2 * N + 1 // 4 * N)
+change_small N j b z d N1 j1 B D (h, k) =
+    let N0 : 𝟘 ≤ N = lin (N1 & //_nonneg 1 1) (reify atom) unfold follows in tt in
+    (lin (h & B.1 & D.0 & j1 ✕ N0 & N0) (reify atom) unfold follows in tt, lin (k & B.0 & D.1 & j1 ✕ N0 & N0) (reify atom) unfold follows in tt)
+
+-- The rows of `V`
+abbrev RowDone : Float → Float → Float → Float → Type 0
+RowDone t a b c =
+    let u = sine_of t in
+    let tau = tau_of t in
+    IsFinite (first_of u tau a b) × IsFinite (second_of u tau a b)
+    × Beside (row (val (first_of u tau a b)) (val (second_of u tau a b)) (val c)) (spun (val (cosine t)) (val u) (row (val a) (val b) (val c)))
+
+row_done : (t a b c : Float) → IsFinite t → Small (val t) top → IsFinite a → IsFinite b → Slim (val a) → Slim (val b) → RowDone t a b c
+row_done t a b c T ts A B sa sb =
+    let (_, (X, (x1, x2)), (Y, (y1, y2))) = rotation_near t a b (17 // 16) T (size _ _ ts) A B (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (size _ _ sa) (size _ _ sb) in
+    (X, Y, ((lin x1 (reify atom) unfold follows in tt, lin x2 (reify atom) unfold follows in tt),
+      (lin y1 (reify atom) unfold follows in tt, lin y2 (reify atom) unfold follows in tt),
+      (lin (//_nonneg 1 1) (reify atom) unfold follows in tt, lin (//_nonneg 1 1) (reify atom) unfold follows in tt)))
+
+pub turn_held : (N Q : ℚ) (A : Six) (k j : ℚ) (t : Float) (s : Pair) → Limited N Q k j → Held_ N Q A k j s
+    → Fine N t s.x (val s.dq - val s.dp) → Held_ N Q A (k + 𝟙) (j + 𝟙) (turn t s)
+turn_held N Q A k j t s lims h (T, ts, r) =
+    let (room, lim, j0, j1) = lims in
+    let (N1, N2) = room in
+    let (P, Q', R, X, Y, W) = all_small N Q A k j s lims h in
+    let (F0, F1, F2, F3, F4, F5) = h.cells in
+    let U0 = row_small k (row0 s) lim.2 lim.3 h.good.g00 in
+    let U1 = row_small k (row1 s) lim.2 lim.3 h.good.g11 in
+    let U2 = row_small k (row2 s) lim.2 lim.3 h.good.g22 in
+    let (A0, B0, e0) = row_done t s.a0 s.b0 s.c0 T ts h.first.0 h.first.1 U0.0 U0.1 in
+    let (A1, B1, e1) = row_done t s.a1 s.b1 s.c1 T ts h.second.0 h.second.1 U1.0 U1.1 in
+    let (A2, B2, e2) = row_done t s.a2 s.b2 s.c2 T ts h.third.0 h.third.1 U2.0 U2.1 in
+    let (circle, (Y', (y1, y2)), (W', (w1, w2))) = rotation_near t s.y s.w N T (size _ _ ts) F4 F5
+      (lin N2 (reify atom) unfold follows in tt) (size _ _ Y) (size _ _ W) in
+    let C = val (cosine t) in
+    let S = val (sine_of t) in
+    let e : Turns C S = (lin circle.0 (reify atom) unfold follows in tt, lin circle.1 (reify atom) unfold follows in tt) in
+    let (xx, pp, qq) = exact_turn N C S (val t) (val s.dp) (val s.dq) (val s.x) N1 e ts (sine_near t T ts) P Q' X r in
+    -- the float `t x`
+    let (a1, a2) = times (val t) (val s.x) _ _ ts X in
+    let hs : abs (val t * val s.x) ≤ 17 // 16 * N = size _ _ (lin (a1 & N1) (reify atom) unfold follows in tt, lin (a2 & N1) (reify atom) unfold follows in tt) in
+    let (H, h_is) = mul_val binary64 t s.x T F3 (in_range _ (lin (hs & N2) (reify atom) unfold follows in tt)) in
+    let (b1, b2) = rounded _ _ hs in
+    let hf = Ops.◌*◌ t s.x in
+    let (c1, c2) = small _ _ hs in
+    let hn : Small (val hf) (9 // 8 * N) = (lin (h_is & b1 & c1 & N1) (reify atom) unfold follows in tt, lin (h_is & b2 & c2 & N1) (reify atom) unfold follows in tt) in
+    let wide : (a : ℚ) → Small a N → Small a (nat 2 * N + 1 // 4 * N) =
+      λ a few. (lin (few.0 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt, lin (few.1 & N1 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let (DP, dp) = minus_near N s.dp hf room F0 H (wide _ P) hn in
+    let (DQ, dq) = plus_near N s.dq hf room F1 H (wide _ Q') hn in
+    let (BP, ZP, bp, gp) = h.driftp in
+    let (BQ, ZQ, bq, gq) = h.driftq in
+    let (ZP', zp) = minus_near N s.zp hf room ZP H (change_small N j _ _ _ N1 j1 bp P gp) hn in
+    let (ZQ', zq) = plus_near N s.zq hf room ZQ H (change_small N j _ _ _ N1 j1 bq Q' gq) hn in
+    let z = zero_is.1 in
+    let close : Close (kappa * N) (entries (turn t s)) (spun_six C S (entries s)) =
+      ((lin (dp.0 & h_is & b2 & pp.0 & N1) (reify atom) unfold follows in tt, lin (dp.1 & h_is & b1 & pp.1 & N1) (reify atom) unfold follows in tt),
+        (lin (dq.0 & h_is & b1 & qq.0 & N1) (reify atom) unfold follows in tt, lin (dq.1 & h_is & b2 & qq.1 & N1) (reify atom) unfold follows in tt),
+        nothing (val s.dr) kappa N N1 (//_nonneg 1 (2 ^ 43)),
+        (lin (z & xx.0 & N1) (reify atom) unfold follows in tt, lin (z & xx.1 & N1) (reify atom) unfold follows in tt),
+        (lin (y1 & N1) (reify atom) unfold follows in tt, lin (y2 & N1) (reify atom) unfold follows in tt),
+        (lin (w1 & N1) (reify atom) unfold follows in tt, lin (w2 & N1) (reify atom) unfold follows in tt)) in
+    record {
+      good = step_good N Q A k C S (row0 s) (row1 s) (row2 s) (row0 (turn t s)) (row1 (turn t s)) (row2 (turn t s)) (entries s) (entries (turn t s)) lim h.good
+        (e, e0, e1, e2, refl, refl, refl, close);
+      cells = (DP, DQ, F2, zero_is.0, Y', W');
+      first = (A0, B0, h.first.2); second = (A1, B1, h.second.2); third = (A2, B2, h.third.2);
+      driftp = (BP, ZP', bp, (lin (gp.0 & zp.0 & dp.1 & N1) (reify atom) unfold follows in tt, lin (gp.1 & zp.1 & dp.0 & N1) (reify atom) unfold follows in tt));
+      driftq = (BQ, ZQ', bq, (lin (gq.0 & zq.0 & dq.1 & N1) (reify atom) unfold follows in tt, lin (gq.1 & zq.1 & dq.0 & N1) (reify atom) unfold follows in tt));
+      driftr = drift_on N j s.br s.zr s.dr N1 h.driftr }
+
+-- The rotation of the solver
+abbrev pub angle : Pair → Float
+angle s = tangent (Ops.◌-◌ s.dq s.dp) (Ops.◌*◌ hundred (F64.abs s.x)) s.x
+
+pub angle_held : (N Q : ℚ) (A : Six) (k j : ℚ) (s : Pair) → Limited N Q k j → Held_ N Q A k j s
+    → (hides (Ops.◌-◌ s.dq s.dp) (Ops.◌*◌ hundred (F64.abs s.x)) ≡ true → Calm (Ops.◌-◌ s.dq s.dp) s.x)
+    → Held_ N Q A (k + 𝟙) (j + 𝟙) (turn (angle s) s)
+angle_held N Q A k j s lims h calm =
+    let (room, _, _, _) = lims in
+    let (N1, N2) = room in
+    let (P, Q', _, X, _, _) = all_small N Q A k j s lims h in
+    let few : abs (val s.dq - val s.dp) ≤ nat 2 * N = size _ _ (lin (Q'.0 & P.1) (reify atom) unfold follows in tt, lin (Q'.1 & P.0) (reify atom) unfold follows in tt) in
+    let (H, is) = sub_val binary64 s.dq s.dp h.cells.1 h.cells.0 (in_range _ (lin (few & N2) (reify atom) unfold follows in tt)) in
+    let (a, b) = rounded _ _ few in
+    let (c, d) = small _ _ few in
+    turn_held N Q A k j (angle s) s lims h
+      (tangent_fine (Ops.◌-◌ s.dq s.dp) s.x N (val s.dq - val s.dp) room H h.cells.3 (subst⁻¹ (Held binary64) is (fl-fl binary64 _))
+        (lin (is & a & c & N1) (reify atom) unfold follows in tt, lin (is & b & d & N1) (reify atom) unfold follows in tt) X
+        (lin (is & a & N1) (reify atom) unfold follows in tt, lin (is & b & N1) (reify atom) unfold follows in tt) calm)

@@ -1,16 +1,24 @@
 -- What `eigen_system_jacobi` and `transpose` promise.
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕◌, ◌-◌ as ◌⊟◌
+from Rattle.core.specs.Numbers.F64 use abs
 from RattleGenerated.Prelude use Err, Ok, Result
-from RattleFloats.Ieee use Float, lt
+from RattleFloats.Ieee use Float, le, lt
+from RattleFloats.Value use val
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Limit, NumError, NumFailure, Invalid
 from Rattle.matrix.specs.Contracts use AllFinite, FailedBy, Ordered, Refused, Settles, Starts, Symmetric
 from Rattle.matrix.specs.Entries use Same, SameSize, cell
-from Rattle.matrix.specs.Sweeps use Unsettled, off_after
+from Rattle.matrix.specs.Sweeps use Sweeping, Unsettled, after, all_pairs, hides, hundred, limit_of, off, off_after, row_pairs
 from Rattle.matrix.types use Matrix, eigen-EigenSystem
-from Rattle.vectors.specs.Formulas use eff_zero
-from native.List use length
-from std.Bool use false
+from Rattle.matrix.specs.Elimination use entry
+from Rattle.vectors.specs.Formulas use eff_zero, zero
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌⊗◌, ◌+◌ as ◌⊕◌, ◌-◌ as ◌⊖◌, ◌//◌, ◌≤◌ as ◌⊑◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
 from std.Logic use ◌⊎◌, ◌≢◌
 from std.Path use ◌≡◌
 
@@ -18,10 +26,88 @@ from std.Path use ◌≡◌
 abbrev pub SameBelow : Matrix → Matrix → Type 0
 SameBelow a b = SameSize a b × ((r c : ℕ) → c ≤ r → r < a.rows → cell b r c ≡ cell a r c)
 
+-- ---- The pair `(p, q)` in the sweep `i`. Its two values are `dp` and `dq`, and its entry is `x`.
+
+-- The solver makes the entry 0 without a rotation.
+abbrev pub skips : ℕ → Float → Float → Float → Bool
+skips i dp dq x = not (ltb i 3) && hides dp (hundred ✕ (abs x)) && hides dq (hundred ✕ (abs x))
+
+-- An entry of at most this size can be a problem. 100 times this size is 1.25e-12.
+abbrev pub faint : ℚ
+faint = 1 // (8 * 10 ^ 13)
+
+-- If the solver uses the formula `x / h` of the tangent for a faint entry, then the difference `h` of the two values is not 0
+-- and not smaller than the entry. The first three sweeps have no rotation of a faint entry, thus they have no condition.
+abbrev pub Safe : ℕ → Float → Float → Float → Float → Type 0
+Safe i limit dp dq x =
+    3 ≤ i → val (abs x) ⊑ faint
+    → skips i dp dq x ≡ false → lt limit (abs x) ≡ true → hides (dq ⊟ dp) (hundred ✕ abs x) ≡ true
+    → (lt zero (abs (dq ⊟ dp)) ≡ true) × (le (abs x) (abs (dq ⊟ dp)) ≡ true)
+
+abbrev pub SafeAt : ℕ → ℕ → Float → ℕ → ℕ → Sweeping → Type 0
+SafeAt n i limit p q s = Safe i limit (get_or s.d p zero) (get_or s.d q zero) (entry n s.cells p q)
+
+-- The state `s` is the one before the sweep `i`. The pair `(p, q)` of this sweep is safe.
+abbrev pub Steady : ℕ → ℕ → ℕ → ℕ → Sweeping → Type 0
+Steady n i p q s =
+    let limit = limit_of n i (off n s.cells) in
+    SafeAt n i limit p q (row_pairs n i limit p (q - (p + 1)) (all_pairs n i limit p s))
+
+-- Each pair of the first `i` sweeps is safe.
+abbrev pub Gentle : Matrix → Matrix → ℕ → Type 0
+Gentle a e i = (k p q : ℕ) → k < i → p < q → q < a.rows → Steady a.rows k p q (after a e k)
+
+-- ---- The accuracy for a matrix of 3 rows, on exact numbers
+
+abbrev pub Within : ℚ → ℚ → Type 0
+Within x e = (x ⊑ e) × (Q.neg x ⊑ e)
+
+-- No entry is larger than `S`.
+abbrev pub AtMost : ℚ → Matrix → Type 0
+AtMost S a = (k : ℕ) → k < length a.«data» → Within (val (get_or a.«data» k zero)) S
+
+-- The entry `(r, c)` of the symmetric matrix with the entries of `a` on and above the diagonal: the solver reads only those.
+abbrev pub upper : Matrix → ℕ → ℕ → ℚ
+upper a r c = val (cond (ltb c r) (cell a c r) (cell a r c))
+
+-- The columns are orthonormal, but for `e` in each entry of `VᵀV - I`.
+abbrev pub Orthonormal3 : ℚ → Matrix → Type 0
+Orthonormal3 e v = (i j : ℕ) → i < 3 → j < 3 →
+    Within (val (cell v 0 i) ⊗ val (cell v 0 j) ⊕ val (cell v 1 i) ⊗ val (cell v 1 j) ⊕ val (cell v 2 i) ⊗ val (cell v 2 j) ⊖ cond (eqb i j) 𝟙 𝟘) e
+
+-- The column `i` is an eigenvector for the value `i`, but for `e` in each entry of `A V - V D`.
+abbrev pub Eigenvectors3 : ℚ → Matrix → List Float → Matrix → Type 0
+Eigenvectors3 e a d v = (r i : ℕ) → r < 3 → i < 3 →
+    Within (upper a r 0 ⊗ val (cell v 0 i) ⊕ upper a r 1 ⊗ val (cell v 1 i) ⊕ upper a r 2 ⊗ val (cell v 2 i) ⊖ val (cell v r i) ⊗ val (get_or d i zero)) e
+
+-- The bounds after `i` sweeps: of `VᵀV - I`, and of `A V - V D` for entries of at most `S` and the last sum above the diagonal
+abbrev pub tilt : ℕ → ℚ
+tilt i = Q.nat i ⊗ (3 // (2 ^ 39))
+
+abbrev pub residue : ℕ → ℚ → Float → ℚ
+residue i S sum = 17 // 8 ⊗ val sum ⊕ (Q.nat i ⊕ 𝟙) ⊗ (1 // (2 ^ 31) ⊗ (Q.nat 4 ⊗ S ⊕ 𝟙))
+
+-- What the sweeps leave for a matrix of 3 rows, for each limit `S` of its entries, if each rotation is safe
+abbrev pub Precise3 : Matrix → Matrix → ℕ → Float → List Float → Matrix → Type 0
+Precise3 a e i sum values vectors =
+    Gentle a e i → (S : ℚ) → 𝟘 ⊑ S → S ⊑ Q.nat (2 ^ 437) → AtMost S a
+    → Orthonormal3 (tilt i) vectors × Eigenvectors3 (residue i S sum) a values vectors
+
+-- The answer of a solver that converged, for a matrix of 3 rows. `sum` is the last sum above the diagonal, below 1e-12.
+abbrev pub Accurate3 : Matrix → List Float → Matrix → Type 0
+Accurate3 a values vectors =
+    (e : Matrix) × (i : ℕ) × (sum : Float) × Starts a e × (i < 50) × (lt sum eff_zero ≡ true) × (sum ≡ off_after a e i)
+    × Precise3 a e i sum values vectors
+
+-- The answer after 50 sweeps. The sum above the diagonal of the last state is not known to be small.
+abbrev pub Unfinished3 : Matrix → List Float → Matrix → Type 0
+Unfinished3 a values vectors = (e : Matrix) × Starts a e × Precise3 a e 50 (off_after a e 50) values vectors
+
 -- An answer: the values are in order (without a NaN they ascend), and each entry of the matrix above the diagonal is now the one
 -- below it. The three refusals come in this order. After the last one the entries above the diagonal have no promise.
 -- The values and the vectors are those of the float rotations of `Sweeps`, in the order of the values, and the solver stops before
--- the first sweep whose sum above the diagonal is below 1e-12. No bound is promised for their distance from the exact ones.
+-- the first sweep whose sum above the diagonal is below 1e-12. For 3 rows, `Lemmas.JacobiResult.solved_accurate` gives `Accurate3`.
+-- For more rows no bound is promised. An `Ok` with a wrong answer is known for 5 rows: a rotation there is not `Safe`.
 -- The third refusal is given exactly when each of the 50 sums is not below 1e-12, and it has the last sum. This can occur for a
 -- finite matrix near the identity: two equal values with a small entry between them can give the tangent `x / 0` and then a NaN.
 abbrev pub Solved : Matrix → Matrix → Result eigen-EigenSystem NumError → Type 0

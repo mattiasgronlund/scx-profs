@@ -4,19 +4,21 @@ from Rattle.core.specs.Numbers.F64 use abs, is_nan
 from Rattle.core.specs.Numbers.F64.Methods use binary64, total_cmp
 pub from Rattle.core.specs.Traits.Cmp use Ordering
 from Rattle.core.specs.Traits.Iterator.Results use greater
-from Rattle.loop_flatten.specs.Contracts use AllFlat, EachLine, Kept, Lands, height, limit, residual
+from Rattle.loop_flatten.specs.Contracts use AllFlat, EachLine, IsIndex, Kept, Lands, height, limit, residual
+from Rattle.vectors.specs.Contracts use FiniteV, IsNearUnit
 from Rattle.loop_flatten.specs.Counts use is_closed
-from Rattle.loop_flatten.specs.Exact use AllClose
+from Rattle.loop_flatten.specs.Exact use AllClose, AllUnit, Every, IsNear
 from Rattle.loop_flatten.specs.Moves use plane_of, rounds, settled
 from Rattle.loop_flatten.types use Flat, Flattened, LoopPlane
 from Rattle.std.specs.Collections.Hashed use Map
 from Rattle.vectors.types use Point3
-from RattleFloats.Ieee use Float, lt
+from RattleFloats.Ieee use Float, le, lt
+from RattleFloats.Value use IsFinite
 from RattleOwnership.References use MutValue
-from native.List use drop, length, take
+from native.List use drop, get_elem?, length, take
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
-from RattleLanguage.Options use any
+from RattleLanguage.Options use all
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -26,13 +28,13 @@ ring_of [] = []
 ring_of (_ ∷ []) = []
 ring_of (p ∷ q ∷ rest) = p ∷ ring_of (q ∷ rest)
 
--- A height that is NaN is not too high.
-abbrev pub too_high : Float → LoopPlane → Point3 Float → Bool
-too_high tol plane p = lt tol (abs (height plane p))
+-- The height of the corner is at most `tol`. A height that is a NaN is not.
+abbrev pub is_low : Float → LoopPlane → Point3 Float → Bool
+is_low tol plane p = le (abs (height plane p)) tol
 
--- The plane of a ring, if the ring has one and no corner is too high over it.
+-- The plane of a ring, if the ring has one and each corner is low over it.
 abbrev pub flat_plane : Float → List (Point3 Float) → Option LoopPlane
-flat_plane tol ring = elim (plane_of ring) [ some plane ↦ cond (any (too_high tol plane) ring) none (some plane) | none ↦ none ]
+flat_plane tol ring = elim (plane_of ring) [ some plane ↦ cond (all (is_low tol plane) ring) (some plane) none | none ↦ none ]
 
 -- The plane of a line that becomes a loop.
 abbrev pub start_plane : Float → List (Point3 Float) → Option LoopPlane
@@ -41,7 +43,7 @@ start_plane tol line = cond (is_closed line) (flat_plane tol (ring_of line)) non
 abbrev pub is_unfit : Float → List (Point3 Float) → Bool
 is_unfit tol line = cond (is_closed line) (elim (flat_plane tol (ring_of line)) [ some _ ↦ false | none ↦ true ]) false
 
--- The number of the closed lines whose ring has no plane, or a corner that is too high over it.
+-- The number of the closed lines whose ring has no plane, or a corner that is not low over it.
 abbrev pub unfit : Float → List (MutValue (List (Point3 Float))) → ℕ
 unfit _ [] = 0
 unfit tol (line ∷ rest) = cond (is_unfit tol line.old) (suc (unfit tol rest)) (unfit tol rest)
@@ -54,6 +56,20 @@ Starts tol loops (line ∷ rest) = elim (start_plane tol line.old) [
         × (length l.ring ≡ length (ring_of line.old)) × Starts tol others rest
     | none ↦ Starts tol loops rest
   ]
+
+-- The height is a number, and it is at most `tol`. If `tol` is finite, the exact distance is at most `tol` and the error.
+abbrev pub IsLow : Float → LoopPlane → Point3 Float → Type 0
+IsLow tol plane p =
+    (is_nan (height plane p) ≡ false)
+    × (IsFinite tol → IsNear tol plane p)
+
+-- For each line that becomes a loop: the normal of its plane is a unit vector, and each corner is low over the plane.
+abbrev pub EachFits : Float → List (MutValue (List (Point3 Float))) → Type 0
+EachFits _ [] = Unit
+EachFits tol (line ∷ rest) = elim (start_plane tol line.old) [
+    | some plane ↦ FiniteV plane.normal × IsNearUnit plane.normal × Every (IsLow tol plane) (ring_of line.old)
+    | none ↦ Unit
+  ] × EachFits tol rest
 
 -- ---- The loops that the function removes
 
@@ -86,21 +102,39 @@ worst places loops = worst_from places 0 none loops
 abbrev pub without : ℕ → List Flat → List Flat
 without i loops = take i loops ++ drop (i + 1) loops
 
--- The loops that stay: each time, all loops settle, and the worst one goes. It stops when no loop fails, or after `n` loops.
-unfoldable pub solved : (n : ℕ) → List (Point3 Float) → List Flat → List Flat
-solved zero _ loops = loops
-solved (suc n) start loops =
-    elim (worst (settled rounds loops start) loops) [ some it ↦ solved n start (without it.0 loops) | none ↦ loops ]
+-- The residual of each loop is a number.
+abbrev pub AllNumbers : List (Point3 Float) → List Flat → Type 0
+AllNumbers _ [] = Unit
+AllNumbers places (l ∷ rest) = (is_nan (residual l places) ≡ false) × AllNumbers places rest
 
--- The whole result. One map of the keys and one list of the places of the corners explain it.
+-- The loop at `i` can go: it did not settle, and if all residuals are numbers, it is the worst one. If a residual is a NaN,
+-- each loop that did not settle can go: the order of `f64::total_cmp` depends on the bits of the NaN, and Rattle keeps them open.
+abbrev pub Goes : List (Point3 Float) → List Flat → ℕ → Type 0
+Goes places loops i =
+    (l : Flat) × (get_elem? loops i ≡ some l) × (fails (residual l places) ≡ true)
+    × (AllNumbers places loops → worst places loops ≡ some (i, residual l places))
+
+-- `loops` is what stays of `first` after `n` loops went. Each time, all loops settle from the start, and one goes.
+abbrev pub Drops : ℕ → List (Point3 Float) → (first loops : List Flat) → Type 0
+Drops zero _ first loops = loops ≡ first
+Drops (suc n) start first loops =
+    (before : List Flat) × Drops n start first before
+    × (i : ℕ) × Goes (settled rounds before start) before i × (loops ≡ without i before)
+
+-- The whole result. One list of the places of the corners and one map of their keys explain it. `start` has the points where the
+-- corners start, and `index` gives for the key of a point its place in `start` (`IsIndex`). Thus a point that moves goes to the
+-- settled place of a corner that starts at this same point, but for the sign of a zero (`moves_from` in `specs/WitnessVoid.antt`).
+-- The clause does not say that the corners of a ring start at the points of its line. Thus it also accepts a result that moves
+-- no point, with an empty map. `not_proved` in `unit.py` gives the reason.
 -- `left` counts the closed lines that are not flat, and the loops that go because they did not settle.
--- `flattened` counts the loops that stay.
+-- `flattened` counts the loops that stay. The function stops to remove loops only when each loop that is left is flat, and
+-- a loop that is flat does not go. Thus the loops that stay are known if all residuals are numbers.
 abbrev pub Settles : Float → Flattened → (old new : List (MutValue (List (Point3 Float)))) → Type 0
 Settles tol done old new =
     (index : Map (List ℕ) ℕ) × (start : List (Point3 Float)) × (first loops : List Flat) × (places : List (Point3 Float))
-    × Starts tol first old
-    × (loops ≡ solved (length first) start first)
+    × IsIndex index start × Starts tol first old × EachFits tol old
+    × ((n : ℕ) × Drops n start first loops)
     × (places ≡ settled rounds loops start)
     × (done.flattened ≡ length loops)
     × (done.left + length loops ≡ unfit tol old + length first)
-    × Kept loops old × AllFlat places loops × AllClose places loops × EachLine (Lands index loops places) old new
+    × Kept loops old × AllFlat places loops × AllUnit loops × AllClose places loops × EachLine (Lands index loops places) old new

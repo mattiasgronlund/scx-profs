@@ -8,15 +8,15 @@ from Rattle.core.specs.Traits.Clone use Equal
 from Rattle.errors.specs use Filled
 from RattleGenerated.Prelude use None, Option, Some
 from Rattle.ordered_solve.crate.needs use
-    impl-Band-new-returns-goal, impl-Band-get-returns-goal, impl-Band-add-returns-goal, impl-Band-add-known-11
+    impl-Band-new-returns-goal, impl-Band-get-returns-goal, impl-Band-add-returns-goal
 from Rattle.ordered_solve.crate.proofs.Lists use found
 from Rattle.ordered_solve.crate.proofs.Tables use cell_new, in_when, place_low, spot
-from Rattle.ordered_solve.specs.Contracts use BandAdds, Counted, Fills, IsSized, cell, in_band, meets, place, upper, zero
+from Rattle.ordered_solve.specs.Contracts use BandAdds, Counted, Fills, IsSized, cell, has_place, in_band, is_lost, meets, place, upper, zero
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌⊞◌
 from Rattle.ordered_solve.types use Band-Type
-from RattleFloats.Ieee use Float
+from RattleFloats.Ieee use Float, eq
 from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-replicate, length-set, replicate, set
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -46,8 +46,8 @@ impl-Band-new-returns known =
   let (_, all) = subst (λ r. Fills Equal known.in_ok-count.field-0 zero r) known.in_ok-filled.is known.filled.ensures.value in
   let blank = all_blank all ∙ ap (λ c. replicate c zero) count in
   (counted, known.if-bw-gt18000.is, refl, refl, blank, λ p q.
-    ap (λ a. cell (record { n = known.args.n; bw = known.args.bw; a = a }) p q) blank
-    ∙ grind only (upper_blank))
+    ap (λ a. cell (record { n = known.args.n; bw = known.args.bw; a = a; outside = false }) p q) blank
+    ∙ grind only (upper_blank), refl)
 
 pub place_reads : (m : Band-Type) (r s : ℕ) → cell m r s ≡ elim (place m.n m.bw r s) [
   | Some i ↦ get_or m.a i zero
@@ -76,51 +76,91 @@ Stored n bw r s v old new =
     ((in_band n bw r s ≡ false) × (new ≡ old))
     ⊎ ((inside : in_band n bw r s ≡ true) × (new ≡ set old (r * (bw + 1) + (s - r)) (get_or old (r * (bw + 1) + (s - r)) zero ⊞ v)))
 
-pub stored_adds : (m : Band-Type) (new : List Float) (r s : ℕ) (v : Float) → IsSized m.n m.bw m.a → Stored m.n m.bw r s v m.a new
-    → IsSized m.n m.bw new × BandAdds r s v m (record { n = m.n; bw = m.bw; a = new })
-stored_adds m new r s v sized (inl (out, same)) =
+pub stored_adds : (m : Band-Type) (new : List Float) (lost : Bool) (r s : ℕ) (v : Float) → IsSized m.n m.bw m.a → Stored m.n m.bw r s v m.a new
+    → lost ≡ (m.outside || is_lost m.n m.bw r s v) → IsSized m.n m.bw new × BandAdds r s v m (record { n = m.n; bw = m.bw; a = new; outside = lost })
+stored_adds m new lost r s v sized (inl (out, same)) marks =
     ( subst (IsSized m.n m.bw) (sym same) sized
-    , ((refl, refl), (λ p q. ap (λ a. cell (record { n = m.n; bw = m.bw; a = a }) p q) same ∙ grind only (out)), λ _. same) )
-stored_adds m new r s v sized (inr (inside, is)) =
+    , ((refl, refl), (λ p q. ap (λ a. cell (record { n = m.n; bw = m.bw; a = a; outside = lost }) p q) same ∙ grind only (out)), (λ _. same), marks) )
+stored_adds m new lost r s v sized (inr (inside, is)) marks =
     let x = get_or m.a (r * (m.bw + 1) + (s - r)) zero ⊞ v in
     let (few, thin, long) = sized in
     let (low, _, _) = in_when m.n m.bw r s inside in
     ( (few, thin, ap length is ∙ grind only (length-set) ∙ long)
     , ((refl, refl)
-    , (λ p q. ap (λ a. cell (record { n = m.n; bw = m.bw; a = a }) p q) is ∙ cell_new m.n m.bw m.a sized r s x inside p q
+    , (λ p q. ap (λ a. cell (record { n = m.n; bw = m.bw; a = a; outside = lost }) p q) is ∙ cell_new m.n m.bw m.a sized r s x inside m.outside lost p q
         ∙ grind only (inside, low))
-    , λ out. absurd (grind only (inside, out))) )
+    , (λ out. absurd (grind only (inside, out))), marks) )
 
 pub cased : {A : Type 0} (o : Option A) → (o ≡ None) ⊎ ((x : A) × (o ≡ Some x))
 cased None = inl refl
 cased (Some x) = inr (x, refl)
 
-pub stores {𝓁} : (known : impl-Band-add-known-11 {𝓁})
-    → Stored known.args.self.old.n known.args.self.old.bw known.args.r known.args.s known.args.v known.args.self.old.a known.if-r-s.self-a
-stores known =
+-- The place `(r, s)` of a pair `s < r` is lost when the row is past the end, or the pair is too far from the diagonal.
+under : (n bw r s : ℕ) → s < r → (n ≤ r) ⊎ (bw < r - s) → has_place n bw r s ≡ false
+under n bw r s below (inl out) = grind only (below, out)
+under n bw r s below (inr far) = grind only (below, far)
+
+kept_under : (n bw r s : ℕ) → s < r → r < n → r - s ≤ bw → has_place n bw r s ≡ true
+kept_under n bw r s below low near = grind only (below, low, near)
+
+over : (n bw r s : ℕ) → r ≤ s → in_band n bw r s ≡ false → has_place n bw r s ≡ false
+over n bw r s up off = grind only (up, off)
+
+over_in : (n bw r s : ℕ) → r ≤ s → in_band n bw r s ≡ true → has_place n bw r s ≡ true
+over_in n bw r s up inside = grind only (up, inside)
+
+pub unmarked : (had has zeroed : Bool) → has ≡ true → had ≡ (had || (not has && not zeroed))
+unmarked true has zeroed is = refl
+unmarked false has zeroed is = grind only is
+
+lost_is : (n bw r s : ℕ) (v : Float) (has zeroed : Bool) → has_place n bw r s ≡ has → eq v zero ≡ zeroed → is_lost n bw r s v ≡ not has && not zeroed
+lost_is n bw r s v has zeroed is is' = λ i. not (is i) && not (is' i)
+
+pub impl-Band-add-returns {𝓁} : impl-Band-add-returns-goal {𝓁}
+impl-Band-add-returns known =
   let m = known.args.self.old in
-  elim known.if-r-s.branch [
-  | inr way ↦ inl (grind only (way.if-r-s.is), way.self-a-is)
-  | inl way ↦ elim way.match-index.branch [
-    | inr none ↦ inl (grind only (none.in-None.is, way.if-r-s.is, way.index.ensures), way.self-a-is ∙ none.self-a-is)
-    | inl some ↦
-      let i = some.in-Some.field-0 in
-      let inside : in_band m.n m.bw known.args.r known.args.s ≡ true = grind only (some.in-Some.is, way.if-r-s.is, way.index.ensures) in
-      let spot : i ≡ known.args.r * (m.bw + 1) + (known.args.s - known.args.r) = grind only (some.in-Some.is, way.if-r-s.is, way.index.ensures, inside) in
-      let (low, small, near) = in_when m.n m.bw known.args.r known.args.s inside in
-      let fits : i < length m.a = subst (λ i. i < length m.a) (sym spot) (place_low m.n m.bw known.args.r known.args.s m.a known.ranges.self-invariant.sized low small near) in
-      inr (inside, elim way.after-match-index.branch [
+  let r = known.args.r in
+  let s = known.args.s in
+  let v = known.args.v in
+  let left : Stored m.n m.bw r s v m.a known.if-r-s.self-a × (known.if-r-s.self-outside ≡ (m.outside || is_lost m.n m.bw r s v)) = elim known.if-r-s.branch [
+    | inl way ↦
+      let below = way.if-r-s.is in
+      let is : way.after-if-r-n.value ≡ is_lost m.n m.bw r s v = elim way.after-if-r-n.branch [
+        | inl gone ↦ gone.value-is ∙ sym (lost_is m.n m.bw r s v false false (under m.n m.bw r s below (elim gone.after-if-r-n-then-r-s.branch [
+            | inl far ↦ inl far.if-r-n.is
+            | inr far ↦ inr far.if-r-bw.is ])) gone.if-v-ne0.is)
+        | inr stays ↦ stays.value-is ∙ sym (elim stays.not-then-r-bw.branch [
+            | inl near ↦ ap (λ t. not t && not (eq v zero)) (kept_under m.n m.bw r s below near.if-r-n.is near.if-r-bw.is)
+            | inr zeroed ↦ grind only (zeroed.if-v-ne0.is) ])
+      ] in
+      (inl (grind only below, way.self-a-is), way.self-outside-is ∙ ap (λ t. m.outside || t) is)
+    | inr way ↦
+      let up = way.if-r-s.is in
+      elim way.match-index.branch [
+      | inr none ↦
+        let off : in_band m.n m.bw r s ≡ false = grind only (none.in-None.is, up, way.index.ensures) in
+        ( inl (off, way.self-a-is ∙ none.self-a-is)
+        , way.self-outside-is ∙ elim way.after-match-index.branch [
+          | inl found ↦ absurd (grind only (none.value-is, found.in-Some-get_mut.is))
+          | inr past ↦ past.self-outside-is ∙ ap (λ t. m.outside || (not t && not (eq v zero))) (sym (over m.n m.bw r s up off))
+          ] )
+      | inl some ↦
+        let i = some.in-Some.field-0 in
+        let inside : in_band m.n m.bw r s ≡ true = grind only (some.in-Some.is, up, way.index.ensures) in
+        let spot : i ≡ r * (m.bw + 1) + (s - r) = grind only (some.in-Some.is, up, way.index.ensures, inside) in
+        let (low, small, near) = in_when m.n m.bw r s inside in
+        let fits : i < length m.a = subst (λ i. i < length m.a) (sym spot) (place_low m.n m.bw r s m.a known.ranges.self-invariant.sized low small near) in
+        elim way.after-match-index.branch [
         | inr none ↦ absurd (grind only (none.in-None-get_mut.is, some.value-is, some.get_mut.ensures, some.deref_mut.ensures, fits))
         | inl found ↦
           let part = found.in-Some-get_mut.field-0 in
           let at : get_elem? m.a i ≡ Some part.old = grind only (found.in-Some-get_mut.is, some.value-is, some.get_mut.ensures, some.deref_mut.ensures) in
           let kept : some.borrow-deref_mut.new ≡ set m.a i part.new = grind only (found.in-Some-get_mut.is, some.value-is, some.get_mut.ensures, some.deref_mut.ensures) in
-          way.self-a-is ∙ some.self-a-is ∙ kept ∙ ap (λ x. set m.a i x) (found.end-x ∙ ap (λ x. x ⊞ known.args.v) (sym (looked m.a i part.old at)))
-          ∙ ap (λ i. set m.a i (get_or m.a i zero ⊞ known.args.v)) spot
-      ])
-  ]
-]
-
-pub impl-Band-add-returns {𝓁} : impl-Band-add-returns-goal {𝓁}
-impl-Band-add-returns known = subst (λ b. BandAdds known.args.r known.args.s known.args.v known.args.self.old b) (sym known.end-self)
-    (stored_adds known.args.self.old known.if-r-s.self-a known.args.r known.args.s known.args.v known.ranges.self-invariant.sized (stores known)).1
+          ( inr (inside, way.self-a-is ∙ some.self-a-is ∙ kept ∙ ap (λ x. set m.a i x) (found.end-x ∙ ap (λ x. x ⊞ v) (sym (looked m.a i part.old at)))
+              ∙ ap (λ i. set m.a i (get_or m.a i zero ⊞ v)) spot)
+          , way.self-outside-is ∙ found.self-outside-is ∙ unmarked m.outside _ (eq v zero) (over_in m.n m.bw r s up inside) )
+        ]
+      ]
+  ] in
+  subst (λ b. BandAdds r s v m b) (sym known.end-self)
+    (stored_adds m known.if-r-s.self-a known.if-r-s.self-outside r s v known.ranges.self-invariant.sized left.0 left.1).1

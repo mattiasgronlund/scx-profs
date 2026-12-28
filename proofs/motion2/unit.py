@@ -1,7 +1,7 @@
 """The unit of `proofs/motion2` for `compare.py`."""
 from units import Unit
 
-RIGID = ("new", "along", "then", "shifted", "inverse", "angle", "shift", "vector", "point")
+RIGID = ("new", "onto", "along", "then", "shifted", "inverse", "angle", "shift", "vector", "point")
 SIMILARITY = (
     "new", "scale", "angle", "mirrored", "shift", "vector", "point", "direction_angle", "sweep", "preimage",
 )
@@ -28,22 +28,12 @@ UNIT = Unit(
         " f64::from_bits(x.to_bits())).to_bits(),)) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use vectors::{ EFF_ZERO_SQ, FloatTests, Point2, UnitVec2,'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use vectors::{ FloatTests, Point2, UnitVec2,'
         " Vec2 }; type Real = MaybeNan<f64>; impl Rigid2 {} impl Similarity2 {}",
     },
     structs={("lib", "Rigid2"): "motion2", ("lib", "Similarity2"): "motion2"},
     consts={("lib", "Rigid2::IDENTITY"): "motion2"},
     impls={("lib", "<Similarity2 as From<Rigid2>>"): ("motion2", ())},
-    different={
-        ("lib", "Rigid2::onto"): (
-            "motion2",
-            "`normalized` of the trait `PlaneVec` gives a `Vec2`, thus `f.dot(t)` stands for `f.dot(*t)`: only `//vectors` can make a `UnitVec2`",
-        ),
-    },
-    helpers={
-        ("lib", "trait PlaneVec"): "it has `normalized` with a `Vec2` as its result: only `//vectors` can make a `UnitVec2`",
-        ("lib", "impl for <Vec2 as PlaneVec>"): "it has `normalized` with a `Vec2` as its result: only `//vectors` can make a `UnitVec2`",
-    },
     complete=("motion2",),
     not_proved=(
         "`Rigid2::onto`: that `point` puts `from` exactly on `to` is false for doubles. The contract gives the limit 2^-52 times the"

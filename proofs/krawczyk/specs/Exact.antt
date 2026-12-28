@@ -1,0 +1,133 @@
+-- What the matrix functions compute, one operation after the other. The laws in `Contracts` say that no number is lost, and
+-- everything satisfies them. These relations say which result it is: each step is what an operation of the code gives.
+-- For `Ivl` they fix each bit of the result (`Fixed`).
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs use AddsQ, AnyPlace, HoldsAt, Multiplies, ScalesQ, ScalesR, SubsQ, cmax, grown_up, point, scales_at
+from Rattle.interval.specs.Rounded use mag
+from Rattle.interval.types use Ivl
+from Rattle.krawczyk.specs.Contracts use point_box
+from Rattle.krawczyk.specs.Scaled use NoScales, Scales, one
+from RattleFloats.Ieee use Float, add, binary64, div, fin, is_nan, lt, mul, nan
+from RattleIntegers.Integer use pos
+from native.Bool use eqb
+from native.List use length
+from reals.Dedekind use ℝ
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub naught : Float
+naught = fin false 0 (pos 0)
+
+-- The code of `mag_or_nan`: a NaN where an end is a NaN, and the larger one of the two sizes
+abbrev pub size_or_nan : Ivl → Float
+size_or_nan x = cond (is_nan x.lo || is_nan x.hi) (nan false true 0) (mag x)
+
+-- The code of `worst`
+abbrev pub worse : (q row : Float) → Float
+worse q row = cond (is_nan q || is_nan row) (nan false true 0) (cmax q row)
+
+-- The number that an entry of the matrix of `contraction` starts with
+abbrev pub unit_float : (i j : ℕ) → Float
+unit_float i j = cond (eqb i j) one naught
+
+-- What `lift` gives for an interval
+abbrev pub Lifted : Float → Ivl → Type 0
+Lifted d r = (r.lo ≡ d) × (r.hi ≡ d)
+
+-- What `scaled` gives for an interval: the product with [y, y], bit for bit
+abbrev pub ScaledBits : Ivl → Float → Ivl → Type 0
+ScaledBits a y r = ScalesQ a y r × Multiplies (point y) a r
+
+pub scales_bits : (t : ℝ) → AnyPlace t → ScalesR ScaledBits (HoldsAt t)
+scales_bits t place a y r (made, _) = scales_at t place a y r made
+
+mod _ {T : Type 0} (scaled : T → Float → T → Type 0) (minus : T → T → T → Type 0) where
+  -- `c` less the products of the two lists, one after the other
+  abbrev pub LessRow : (c : T) (y : List Float) (g : List T) (out : T) → Type 0
+  LessRow c [] _ out = out ≡ c
+  LessRow c (_ ∷ _) [] out = out ≡ c
+  LessRow c (v ∷ y) (t ∷ g) out = (p next : T) × scaled t v p × minus c p next × LessRow next y g out
+
+  -- Each entry of `start_minus_y`
+  abbrev pub LessAt : (start : List T) (y : List (List Float)) (g : List T) (i : ℕ) (o : T) → Type 0
+  LessAt start y g i o = (c : T) × (row : List Float) × HasAt start i c × HasAt y i row × LessRow c row g o
+
+  abbrev pub LessRows : (n : ℕ) (start : List T) (y : List (List Float)) (g out : List T) → Type 0
+  LessRows n start y g out = (length out ≡ n) × ((i : ℕ) (o : T) → HasAt out i o → LessAt start y g i o)
+
+  -- The same for the column `j` of `jac`
+  abbrev pub LessColumn : (j : ℕ) (c : T) (y : List Float) (jac : List (List T)) (out : T) → Type 0
+  LessColumn j c [] _ out = out ≡ c
+  LessColumn j c (_ ∷ _) [] out = out ≡ c
+  LessColumn j c (v ∷ y) (row ∷ jac) out =
+      (t p next : T) × HasAt row j t × scaled t v p × minus c p next × LessColumn j next y jac out
+
+  -- Each entry of the matrix of `contraction`: it starts with 1 on the diagonal and with 0 elsewhere.
+  abbrev pub UnitAt : (lifted : Float → T → Type 0) (y : List (List Float)) (jac : List (List T)) (i j : ℕ) (o : T) → Type 0
+  UnitAt lifted y jac i j o = (c : T) × (yi : List Float) × lifted (unit_float i j) c × HasAt y i yi × LessColumn j c yi jac o
+
+  abbrev pub UnitLess : (lifted : Float → T → Type 0) (n : ℕ) (y : List (List Float)) (jac cm : List (List T)) → Type 0
+  UnitLess lifted n y jac cm = (length cm ≡ n)
+      × ((i : ℕ) (ci : List T) → HasAt cm i ci → (length ci ≡ n) × ((j : ℕ) (o : T) → HasAt ci j o → UnitAt lifted y jac i j o))
+
+mod _ {T : Type 0} (times plus : T → T → T → Type 0) where
+  abbrev pub PlusRow : (c : T) (row delta : List T) (out : T) → Type 0
+  PlusRow c [] _ out = out ≡ c
+  PlusRow c (_ ∷ _) [] out = out ≡ c
+  PlusRow c (t ∷ row) (d ∷ delta) out = (p next : T) × times t d p × plus c p next × PlusRow next row delta out
+
+  -- Each entry of `plus_c_times`
+  abbrev pub PlusAt : (start : List T) (c : List (List T)) (delta : List T) (i : ℕ) (o : T) → Type 0
+  PlusAt start c delta i o = (s : T) × (row : List T) × HasAt start i s × HasAt c i row × PlusRow s row delta o
+
+  abbrev pub PlusRows : (n : ℕ) (start : List T) (c : List (List T)) (delta out : List T) → Type 0
+  PlusRows n start c delta out = (length out ≡ n) × ((i : ℕ) (o : T) → HasAt out i o → PlusAt start c delta i o)
+
+mod _ {T : Type 0} (hull : T → Ivl → Type 0) where
+  -- The sizes of a row, added one after the other
+  abbrev pub RowSize : (r : Float) (ci : List T) (out : Float) → Type 0
+  RowSize r [] out = out ≡ r
+  RowSize r (t ∷ ci) out = (h : Ivl) × hull t h × RowSize (grown_up (add binary64 r (size_or_nan h))) ci out
+
+  -- The limit that `contraction` gives: the largest one of the rows
+  abbrev pub NormFrom : (q : Float) (cm : List (List T)) (out : Float) → Type 0
+  NormFrom q [] out = out ≡ q
+  NormFrom q (ci ∷ cm) out = (r : Float) × RowSize naught ci r × NormFrom (worse q r) cm out
+
+  -- The same with the scales: each size times d j / d i
+  abbrev pub ScaledSize : (di r : Float) (ci : List T) (d : List Float) (out : Float) → Type 0
+  ScaledSize di r [] _ out = out ≡ r
+  ScaledSize di r (_ ∷ _) [] out = out ≡ r
+  ScaledSize di r (t ∷ ci) (dj ∷ d) out = (h : Ivl) × hull t h
+      × ScaledSize di (grown_up (add binary64 r (grown_up (mul binary64 (size_or_nan h) (grown_up (div binary64 dj di)))))) ci d out
+
+  abbrev pub ScaledNormFrom : (d : List Float) (q : Float) (cm : List (List T)) (rest : List Float) (out : Float) → Type 0
+  ScaledNormFrom d q [] _ out = out ≡ q
+  ScaledNormFrom d q (_ ∷ _) [] out = out ≡ q
+  ScaledNormFrom d q (ci ∷ cm) (di ∷ rest) out = (r : Float) × ScaledSize di naught ci d r × ScaledNormFrom d (worse q r) cm rest out
+
+  -- Which limit `contraction_in` gives: `p` is that of the maximum norm. The scaled one is tried only where `p` is not below 1,
+  -- and taken only where it is less than `p`.
+  abbrev pub NormIn : (n : ℕ) (jm : List (List Float)) (cm : List (List T)) (q : Float) (scales : Option (List Float)) → Type 0
+  NormIn n jm cm q none = NormFrom naught cm q
+      × ((lt q one ≡ true) ⊎ NoScales n jm
+        ⊎ ((d : List Float) × (s : Float) × Scales jm d × ScaledNormFrom d naught cm d s × (lt s q ≡ false)))
+  NormIn n jm cm q (some d) = (p : Float) × NormFrom naught cm p × (lt p one ≡ false) × Scales jm d
+      × ScaledNormFrom d naught cm d q × (lt q p ≡ true)
+
+-- The step from the centre
+abbrev pub DeltaAt : (x : List Ivl) (mid : List Float) (i : ℕ) (d : Ivl) → Type 0
+DeltaAt x mid i d = (a : Ivl) × (m : Float) × HasAt x i a × HasAt mid i m × SubsQ a (point m) d
+
+abbrev pub Deltas : (n : ℕ) (x : List Ivl) (mid : List Float) (delta : List Ivl) → Type 0
+Deltas n x mid delta = (length delta ≡ n) × ((i : ℕ) (d : Ivl) → HasAt delta i d → DeltaAt x mid i d)
+
+-- What `k_operator` computes: `less` is mid - Y g, and `delta` is x - mid.
+abbrev pub OperatorSteps : (n : ℕ) (mid : List Float) (y : List (List Float)) (g : List Ivl) (c : List (List Ivl))
+    (x out : List Ivl) → Type 0
+OperatorSteps n mid y g c x out = (less delta : List Ivl) × LessRows ScaledBits SubsQ n (point_box mid) y g less
+    × Deltas n x mid delta × PlusRows Multiplies AddsQ n less c delta out

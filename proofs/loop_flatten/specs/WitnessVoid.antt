@@ -1,0 +1,117 @@
+-- Wrong results that the promises refuse.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_eq
+from Rattle.core.specs.Lemmas.Traits.Hash use same_nat
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌
+from Rattle.loop_flatten.specs.Causes use Settles
+from Rattle.loop_flatten.specs.Contracts use EachLine, EachPoint, IsIndex, IsKey, IsWord, KeysOf, Lands, index_in, landed, next, place, rings, same
+from Rattle.loop_flatten.specs.Moves use rounds, settled
+from Rattle.loop_flatten.types use Flat, Flattened
+from Rattle.std.specs.Collections.Hashed use Map, lookup
+from Rattle.vectors.specs.Formulas use zero as nought
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use MutValue
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The same coordinates, but for the sign of a zero: `-0 + 0` is `0`.
+abbrev pub IsSamePoint : (p q : Point3 Float) → Type 0
+IsSamePoint p q = (p.x + nought ≡ q.x + nought) × (p.y + nought ≡ q.y + nought) × (p.z + nought ≡ q.z + nought)
+
+same_word : (x y : Float) (v w : ℕ) → v ≡ w → IsWord x v → IsWord y w → x + nought ≡ y + nought
+same_word x y v w is one two = sym one ∙ subst (λ u. IsWord y u) (sym is) two
+
+one_key : (p q : Point3 Float) (k : List ℕ) → IsKey p k → IsKey q k → IsSamePoint p q
+one_key p q k (a, b, c, is, px, py, pz) (d, e, f, is', qx, qy, qz) =
+    let all = sym is ∙ is' in
+    (same_word p.x q.x a d (cc) px qx, same_word p.y q.y b e (cc) py qy, same_word p.z q.z c f (cc) pz qz)
+
+-- The place of a key is the place of the point that has it.
+placed : (k : List ℕ) (keys : List (List ℕ)) (at : List (Point3 Float)) (i : ℕ) → KeysOf keys at → place k keys ≡ some i
+    → (s : Point3 Float) × (get_elem? at i ≡ some s) × IsKey s k
+placed k [] at i of has = cc
+placed k (x ∷ keys) [] i of has = absurd of
+placed k (x ∷ keys) (s ∷ at) i (first, rest) has = one (λ j. placed k keys at j rest) (same k x) refl i has
+  where
+    More : Type 0
+    More = (j : ℕ) → place k keys ≡ some j → (t : Point3 Float) × (get_elem? at j ≡ some t) × IsKey t k
+
+    later : More → (o : Option ℕ) → place k keys ≡ o → (i : ℕ) → next o ≡ some i → (t : Point3 Float) × (get_elem? (s ∷ at) i ≡ some t) × IsKey t k
+    later more none is i next_is = cc
+    later more (some j) is zero next_is = cc
+    later more (some j) is (suc i) next_is = more i (is ∙ (cc))
+
+    one : More → (b : Bool) → same k x ≡ b → (i : ℕ) → cond b (some 0) (next (place k keys)) ≡ some i
+        → (t : Point3 Float) × (get_elem? (s ∷ at) i ≡ some t) × IsKey t k
+    one more true is zero _ = (s, refl, subst (IsKey s) (sym (same_if_list_eq _ k x is same_nat)) first)
+    one more true is (suc i) never = cc
+    one more false is i next_is = later more (place k keys) refl i next_is
+
+-- The index of a point is the place of a corner that starts at this point.
+own_place : (index : Map (List ℕ) ℕ) (start : List (Point3 Float)) (p : Point3 Float) (k : List ℕ) (i : ℕ)
+    → IsIndex index start → IsKey p k → lookup index (same k) ≡ some i → (s : Point3 Float) × (get_elem? start i ≡ some s) × IsSamePoint s p
+own_place index start p k i (keys, (looks, of)) is has =
+    let (s, at, key) = placed k keys start i of (sym (looks k) ∙ has) in
+    (s, at, one_key s p k key is)
+
+-- An index that leads a point to the place of an other point is refused. Without `IsIndex` it was permitted.
+pub other_place_refuses : (index : Map (List ℕ) ℕ) (start : List (Point3 Float)) (p s : Point3 Float) (k : List ℕ) (i : ℕ)
+    → IsKey p k → lookup index (same k) ≡ some i → get_elem? start i ≡ some s → (IsSamePoint s p → ⊥) → IsIndex index start → ⊥
+other_place_refuses index start p s k i is has at differs indexes =
+    let (t, there, own) = own_place index start p k i indexes is has in
+    let one : t ≡ s = cc in
+    differs (subst (λ t. IsSamePoint t p) one own)
+
+-- The point stays, or it goes to the settled place of a corner of a loop that starts at this same point.
+abbrev pub MovesFrom : List Flat → List (Point3 Float) → (old new : Point3 Float) → Type 0
+MovesFrom loops start p q =
+    (q ≡ p)
+    ⊎ ((i : ℕ) × (s : Point3 Float) × (index_in i (rings loops) ≡ true) × (get_elem? start i ≡ some s) × IsSamePoint s p
+      × (get_elem? (settled rounds loops start) i ≡ some q))
+
+moved : (index : Map (List ℕ) ℕ) (loops : List Flat) (start places : List (Point3 Float)) (p q : Point3 Float)
+    → IsIndex index start → places ≡ settled rounds loops start → Lands index loops places p q → MovesFrom loops start p q
+moved index loops start places p q indexes settles (k, is, goes) = one (lookup index (same k)) refl goes
+  where
+    to : (i : ℕ) (o : Option (Point3 Float)) → get_elem? places i ≡ o → lookup index (same k) ≡ some i → index_in i (rings loops) ≡ true
+        → q ≡ elim o [ some to ↦ to | none ↦ p ] → MovesFrom loops start p q
+    to i none _ _ _ goes = inl goes
+    to i (some t) there has among goes =
+        let (s, at, own) = own_place index start p k i indexes is has in
+        inr (i, s, among, at, own, ap (λ ps. get_elem? ps i) (sym settles) ∙ there ∙ ap some (sym goes))
+
+    corner : (i : ℕ) (b : Bool) → index_in i (rings loops) ≡ b → lookup index (same k) ≡ some i
+        → q ≡ cond b (elim (get_elem? places i) [ some to ↦ to | none ↦ p ]) p → MovesFrom loops start p q
+    corner i true among has goes = to i (get_elem? places i) refl has among goes
+    corner i false _ _ goes = inl goes
+
+    one : (o : Option ℕ) → lookup index (same k) ≡ o
+        → q ≡ elim o [ some i ↦ cond (index_in i (rings loops)) (elim (get_elem? places i) [ some to ↦ to | none ↦ p ]) p | none ↦ p ]
+        → MovesFrom loops start p q
+    one none _ goes = inl goes
+    one (some i) has goes = corner i (index_in i (rings loops)) refl has goes
+
+each_point : (R T : Point3 Float → Point3 Float → Type 0) → ((p q : Point3 Float) → R p q → T p q)
+    → (old new : List (Point3 Float)) → EachPoint R old new → EachPoint T old new
+each_point R T gives [] [] _ = tt
+each_point R T gives (p ∷ ps) (q ∷ qs) (first, rest) = (gives p q first, each_point R T gives ps qs rest)
+each_point R T gives [] (_ ∷ _) never = never
+each_point R T gives (_ ∷ _) [] never = never
+
+each_line : (R T : Point3 Float → Point3 Float → Type 0) → ((p q : Point3 Float) → R p q → T p q)
+    → (old new : List (MutValue (List (Point3 Float)))) → EachLine R old new → EachLine T old new
+each_line R T gives [] [] _ = tt
+each_line R T gives (x ∷ xs) (y ∷ ys) (first, rest) = (each_point R T gives x.old y.old first, each_line R T gives xs ys rest)
+each_line R T gives [] (_ ∷ _) never = never
+each_line R T gives (_ ∷ _) [] never = never
+
+-- Each point that moves goes to the settled place of a corner that starts at this point.
+pub moves_from : (tol : Float) (done : Flattened) (old new : List (MutValue (List (Point3 Float)))) → Settles tol done old new
+    → (loops : List Flat) × (start : List (Point3 Float)) × EachLine (MovesFrom loops start) old new
+moves_from tol done old new (index, start, first, loops, places, indexes, starts, each, drops, settles, _, _, _, _, _, _, landing) =
+    (loops, start, each_line (Lands index loops places) (MovesFrom loops start) (λ p q. moved index loops start places p q indexes settles) old new landing)

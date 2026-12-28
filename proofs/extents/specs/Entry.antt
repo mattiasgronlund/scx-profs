@@ -1,0 +1,379 @@
+-- `ray_entry` against the exact ray: when it answers `None`, no point of the exact ray is in the box.
+from Prim.Native.Nat use ℕ, ◌^◌
+use Prim.Native.Nat as N
+use native.Nat as Nat
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌, lit
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.extents.specs.Boxes use Slab, clip, entry, padding, widened3
+from Rattle.extents.specs.Contracts use Valid3
+from Rattle.extents.specs.Distances use In3
+from Rattle.extents.specs.Order use Good, finite_number
+from Rattle.extents.specs.Rays use ray_at
+from Rattle.extents.specs.Squares use zero_good, zero_value
+from Rattle.extents.types use Extent3d
+from Rattle.ranges.specs.Formulas use zero
+from Rattle.ranges.specs.Order use le_trans
+from Rattle.ranges.specs.Rounded use difference_is, made_is, near, sum_is, tiny, unit
+from Rattle.vectors.specs.Formulas use is_finite, length
+from Rattle.extents.specs.Formulas use finite3
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, eq, fin, finite, fits, inf, is_nan, le, low, lt, nan, round
+from RattleFloats.Proofs.FloatOps use Made, div_made, eq_iff, le_iff, sub_val
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_mono, fl_of_nonneg, grid_of-//
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, ltb→lt, pow-add, pow_pos
+from RattleFloats.Support.Scale use grid, overflow, round_val
+from RattleFloats.Value use IsFinite, fl, grid_of, largest, signed, val
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleSep.Proofs.Ieee.Fits use cond-fits, round-fits
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv, ℚ_algebra, ≤_dec
+from reals.Solver.Order use abs-≤, abs_nonneg, neg-≤-abs, square_nonneg, ≤-abs
+from RattleGenerated.Prelude use None, Option, Some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- A rounded number is finite unless the rounding of its value passes the largest double
+
+beyond : (g p q : ℕ) → N.◌≤◌ (2 ^ (N.◌+◌ p q)) g → nat (2 ^ q) ≤ g // (2 ^ p)
+beyond g p q over =
+    (//_le_iff (2 ^ q) 1 g (2 ^ p) omega (pow_pos p)).1 (omega only (over, pow-add 2 p q))
+
+pub under_end : largest binary64 < nat (2 ^ 1024)
+under_end reached =
+    let most = N.◌-◌ (2 ^ 1024) (2 ^ 971) in
+    omega only (ltb→lt most (2 ^ 1024) tt, (//_le_iff (2 ^ 1024) 1 most 1 omega omega).0 reached)
+
+-- `r` is a rounding of `v`, and `v` rounded without an upper end is not above a double. Then `r` is not +inf.
+pub stays : (x r : Float) (v : ℚ) → Good x → Made binary64 r v → fl binary64 v ≤ val x → ¬ (r ≡ inf false)
+stays x r v good (true, a, c, positive, is, value) under top =
+    grind_qf only (sym (with_sign-round true binary64 true a c), is, top)
+stays x r v good (false, a, c, positive, is, value) under top =
+    let up : 𝟘 ≤ v = lin (value & //_nonneg a c) (reify atom) unfold follows in tt in
+    let at = fl_of_nonneg binary64 v up in
+    let cells : grid_of binary64 v ≡ grid binary64 a c = ap (grid_of binary64) value ∙ grid_of-// binary64 a c positive in
+    let small : N.◌<◌ (grid binary64 a c) (overflow binary64) = Nat.lt_of_not-le λ over.
+      lin (beyond _ (low binary64) 1024 over & subst (λ (n : ℕ). fl binary64 v ≡ n // (2 ^ low binary64)) cells at & under
+        & (Good_in_range x good).1 & under_end) (reify atom) unfold follows in tt in
+    subst (λ f. HasValue f false (grid binary64 a c) (2 ^ low binary64)) (sym is ∙ top) (round_val binary64 a c small)
+
+pub made_fits : (r : Float) (v : ℚ) → Made binary64 r v → T (fits binary64 r)
+made_fits r v (s, a, c, _, is, _) = subst⁻¹ (λ f. T (fits binary64 f)) is (round-fits binary64 s a c)
+
+pub made_number : (r : Float) (v : ℚ) → Made binary64 r v → is_nan r ≡ false
+made_number r v (s, a, c, _, is, _) = ap is_nan is ∙ is_nan-round binary64 s a c
+
+-- ---- The two ends of the walk
+
+-- `lo` is a number, and it is not above a double that is not below `t` rounded.
+abbrev pub Low : ℚ → Float → Type 0
+Low t lo = (is_nan lo ≡ false) × ((h : Float) → Good h → fl binary64 t ≤ val h → T (le lo h))
+
+-- `hi` is not below 0, and when it is finite it is a double that is not below `t` rounded.
+abbrev pub High : ℚ → Float → Type 0
+High t hi = T (le zero hi) × (IsFinite hi → Good hi × (fl binary64 t ≤ val hi))
+
+pub low_zero : (t : ℚ) → 𝟘 ≤ t → Low t zero
+low_zero t up = (refl, λ h good over.
+    (le_iff zero h tt good.0).1 (lin (RattleFloats.Proofs.Rounding.fl_nonneg binary64 t up & over & zero_value) (reify atom) unfold follows in tt))
+
+pub high_end : (t : ℚ) → High t (inf false)
+high_end t = (tt, λ never. absurd never)
+
+-- The two ends of the walk do not pass each other.
+pub apart : (t : ℚ) (lo hi : Float) → Low t lo → High t hi → lt hi lo ≡ true → ⊥
+apart t lo (fin s m e) low high past =
+    let (good, over) = high.1 tt in
+    grind_qf only (low.1 (fin s m e) good over, past, low.0)
+apart t lo (inf false) _ _ past = grind_qf only past
+apart t lo (inf true) _ high _ = absurd (grind_qf only high.0)
+apart t lo (nan _ _ _) _ high _ = absurd (grind_qf only high.0)
+
+-- A rounded number that is not above `t` before the rounding is a low end.
+made_low : (t : ℚ) (r : Float) (v : ℚ) → Made binary64 r v → v ≤ t → Low t r
+made_low t r v made under = (made_number r v made, go r refl)
+  where
+    go : (f : Float) → r ≡ f → (h : Float) → Good h → fl binary64 t ≤ val h → T (le f h)
+    go (fin s m e) is h good over =
+        let finite : IsFinite r = subst⁻¹ IsFinite is tt in
+        let value = made_is r v made finite in
+        subst (λ f. T (le f h)) is
+          ((le_iff r h finite good.0).1 (lin (value & fl_mono binary64 v t under & over) (reify atom) unfold follows in tt))
+    go (inf true) _ h good _ = grind_qf only good.0
+    go (inf false) is h good over = absurd
+        (stays h r v good made (lin (fl_mono binary64 v t under & over) (reify atom) unfold follows in tt) is)
+    go (nan s q p) is _ _ _ = absurd (grind_qf only (made_number r v made, is))
+
+-- And one that is not below `t` before the rounding is a high end.
+made_high : (t : ℚ) (r : Float) (v : ℚ) → 𝟘 ≤ t → Made binary64 r v → t ≤ v → High t r
+made_high t r v up made over =
+    ( Rattle.ranges.specs.Order.made_above zero r v zero_good made (lin (up & over & zero_value) (reify atom) unfold follows in tt)
+    , λ finite.
+        let value = made_is r v made finite in
+        ((finite, made_fits r v made), lin (value & fl_mono binary64 t v over) (reify atom) unfold follows in tt) )
+
+low_least : (t : ℚ) (x y : Float) → is_nan x ≡ false → is_nan y ≡ false → Low t x ⊎ Low t y → Low t (least x y)
+low_least t x y X Y one = pick (lt x y || is_nan y) refl
+  where
+    pick : (b : Bool) → (lt x y || is_nan y) ≡ b → Low t (cond b x y)
+    pick true is = elim one [
+      | inl low ↦ low
+      | inr low ↦ (X, λ h good over. le_trans x y h (grind_qf only (is, Y)) (low.1 h good over))
+    ]
+    pick false is = elim one [
+      | inr low ↦ low
+      | inl low ↦ (Y, λ h good over. le_trans y x h (grind_qf only (is, X, Y)) (low.1 h good over))
+    ]
+
+-- What is not below a high end is a high end, if it is a double.
+lift : (t : ℚ) (a b : Float) → T (fits binary64 b) → T (le a b) → High t a → High t b
+lift t a b fit up high =
+    ( le_trans zero a b high.0 up
+    , λ finite.
+        let A : IsFinite a = grind_qf only (up, high.0, finite) in
+        let (good, over) = high.1 A in
+        ((finite, fit), lin (over & (le_iff a b A finite).0 up) (reify atom) unfold follows in tt) )
+
+high_greatest : (t : ℚ) (x y : Float) → is_nan x ≡ false → is_nan y ≡ false → T (fits binary64 x) → T (fits binary64 y)
+    → High t x ⊎ High t y → High t (greatest x y)
+high_greatest t x y X Y fx fy one = pick (lt y x || is_nan y) refl
+  where
+    pick : (b : Bool) → (lt y x || is_nan y) ≡ b → High t (cond b x y)
+    pick true is = elim one [ | inl high ↦ high | inr high ↦ lift t y x fx (grind_qf only (is, Y)) high ]
+    pick false is = elim one [ | inr high ↦ high | inl high ↦ lift t x y fy (grind_qf only (is, X, Y)) high ]
+
+pub low_both : (t : ℚ) (x y : Float) → Low t x → Low t y → Low t (greatest x y)
+low_both t x y one two = pick (lt y x || is_nan y)
+  where
+    pick : (b : Bool) → Low t (cond b x y)
+    pick true = one
+    pick false = two
+
+pub high_both : (t : ℚ) (x y : Float) → High t x → High t y → High t (least x y)
+high_both t x y one two = pick (lt x y || is_nan y)
+  where
+    pick : (b : Bool) → High t (cond b x y)
+    pick true = one
+    pick false = two
+
+-- ---- One axis
+
+-- The two float differences of the padded sides and the origin are finite, and the exact step `t * d` is between them,
+-- with a gap of `g` on each side.
+abbrev pub Room : (g t : ℚ) → Slab → Type 0
+Room g t (o, d, a, b) =
+    IsFinite d × IsFinite (a -ᶠ o) × IsFinite (b -ᶠ o) × (val (a -ᶠ o) + g ≤ t * val d) × (t * val d + g ≤ val (b -ᶠ o))
+    × (eq d zero ≡ true → (le a o && le o b) ≡ true)
+
+pub inv_up : (w : ℚ) → 𝟘 ≤ w → ¬ (w ≡ 𝟘) → 𝟘 ≤ inv w
+inv_up w up nonzero = lin (square_nonneg ℚ_algebra (inv w) ✕ up & multiple (inv w) (mul-inv w nonzero)) (reify atom) unfold follows in tt
+
+pub inv_down : (w : ℚ) → w ≤ 𝟘 → ¬ (w ≡ 𝟘) → inv w ≤ 𝟘
+inv_down w down nonzero = lin (square_nonneg ℚ_algebra (inv w) ✕ down & multiple (inv w) (mul-inv w nonzero)) (reify atom) unfold follows in tt
+
+pub record Ends (t : ℚ) (x y : Float) : Type 0 where
+  pub first : is_nan x ≡ false
+  pub second : is_nan y ≡ false
+  pub low_end : Low t (least x y)
+  pub high_end : High t (greatest x y)
+
+pub quotients : (g t : ℚ) (o d a b : Float) → 𝟘 ≤ g → 𝟘 ≤ t → Room g t (o, d, a, b) → eq d zero ≡ false
+    → Ends t ((a -ᶠ o) /ᶠ d) ((b -ᶠ o) /ᶠ d)
+quotients g t o d a b gap up (D, A, B, from, to, _) steep =
+    let w = val d in
+    let nonzero : ¬ (w ≡ 𝟘) = λ is. grind_qf only (steep, (eq_iff d zero D tt).1 (is ∙ sym zero_value)) in
+    let unity = mul-inv w nonzero in
+    let x = (a -ᶠ o) /ᶠ d in
+    let y = (b -ᶠ o) /ᶠ d in
+    let X : Made binary64 x (val (a -ᶠ o) * inv w) = div_made binary64 (a -ᶠ o) d A D nonzero in
+    let Y : Made binary64 y (val (b -ᶠ o) * inv w) = div_made binary64 (b -ᶠ o) d B D nonzero in
+    let nx = made_number x _ X in
+    let ny = made_number y _ Y in
+    let fx = made_fits x _ X in
+    let fy = made_fits y _ Y in
+    elim (≤_dec 𝟘 w) [
+      | inl positive ↦
+          let i = inv_up w positive nonzero in
+          let one = made_low t x _ X (lin (from ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt) in
+          let two = made_high t y _ up Y (lin (to ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt) in
+          record { first = nx; second = ny; low_end = low_least t x y nx ny (inl one); high_end = high_greatest t x y nx ny fx fy (inr two) }
+      | inr below ↦
+          let negative : w ≤ 𝟘 = lin below (reify atom) unfold follows in tt in
+          let i = inv_down w negative nonzero in
+          let one = made_low t y _ Y (lin (to ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt) in
+          let two = made_high t x _ up X (lin (from ✕ i & gap ✕ i & multiple t unity) (reify atom) unfold follows in tt) in
+          record { first = nx; second = ny; low_end = low_least t x y nx ny (inr one); high_end = high_greatest t x y nx ny fx fy (inl two) }
+    ]
+
+-- ---- The walk
+
+abbrev pub Rooms : (g t : ℚ) → List Slab → Type 0
+Rooms g t [] = Unit
+Rooms g t (s ∷ rest) = Room g t s × Rooms g t rest
+
+pub passes_all : (g t : ℚ) (size lo hi : Float) (l : List Slab) → 𝟘 ≤ g → 𝟘 ≤ t → Rooms g t l → Low t lo → High t hi
+    → clip size lo hi l ≡ None → ⊥
+unfolding clip
+passes_all g t size lo hi [] gap up rooms low high none = grind_qf only none
+passes_all g t size lo hi ((o, d, a, b) ∷ rest) gap up (room, rooms) low high none =
+    split (λ l h. passes_all g t size l h rest gap up rooms) (eq d zero) refl
+  where
+    Next : Type 0
+    Next = (l h : Float) → Low t l → High t h → clip size l h rest ≡ None → ⊥
+
+    x : Float
+    x = (a -ᶠ o) /ᶠ d
+
+    y : Float
+    y = (b -ᶠ o) /ᶠ d
+
+    split : Next → (flat : Bool) → eq d zero ≡ flat → ⊥
+    split next true is = next lo hi low high (grind_qf only (none, is, room.5 is))
+    split next false is = on (lt (least hi (greatest x y)) (greatest lo (least x y))) refl
+      where
+        on : (past : Bool) → lt (least hi (greatest x y)) (greatest lo (least x y)) ≡ past → ⊥
+        on true past =
+            let ends = quotients g t o d a b gap up room is in
+            apart t _ _ (low_both t lo (least x y) low ends.low_end) (high_both t hi (greatest x y) high ends.high_end) past
+        on false past =
+            let ends = quotients g t o d a b gap up room is in
+            next _ _ (low_both t lo (least x y) low ends.low_end) (high_both t hi (greatest x y) high ends.high_end)
+              (grind_qf only (none, is, past, ends.first, ends.second))
+
+-- ---- The sizes for which the padding holds the rounding
+
+-- 2^1000: an end for the numbers, so that no difference overflows.
+abbrev pub wide : ℚ
+wide = nat (2 ^ 1000)
+
+abbrev eight_wide : N.ℕ
+eight_wide = N.◌*◌ 8 (2 ^ 1000)
+
+wide_fits : nat 8 * wide ≤ largest binary64
+wide_fits =
+    let most = N.◌-◌ (2 ^ 1024) (2 ^ 971) in
+    lin ((//_le_iff eight_wide 1 most 1 omega omega).1 (omega only (ltb→lt eight_wide most tt))) (reify atom) unfold follows in tt
+
+-- No number of the box or of the origin is larger than `m`.
+abbrev pub Sized : Extent3d → Point3 Float → ℚ → Type 0
+Sized e p m =
+    (abs (val e.min.x) ≤ m × abs (val e.min.y) ≤ m × abs (val e.min.z) ≤ m)
+    × (abs (val e.max.x) ≤ m × abs (val e.max.y) ≤ m × abs (val e.max.z) ≤ m)
+    × (abs (val p.x) ≤ m × abs (val p.y) ≤ m × abs (val p.z) ≤ m)
+
+-- 2^50 paddings are not below `m`, and the numbers are at most 2^1000.
+abbrev pub Padded : Float → ℚ → Type 0
+Padded pad m = (m ≤ nat (2 ^ 50) * val pad) × (m ≤ wide) × (val pad ≤ wide)
+
+mod _ (m : ℚ) (pad : Float) (P : IsFinite pad) (E : Padded pad m) where
+  -- The padding is not below 0, because it is larger than a part of a size.
+  pub one_room : (t : ℚ) (o d mn mx : Float) → IsFinite o → IsFinite d → IsFinite mn → IsFinite mx
+      → IsFinite (mn -ᶠ pad) → IsFinite (mx +ᶠ pad) → abs (val o) ≤ m → abs (val mn) ≤ m → abs (val mx) ≤ m
+      → 1 // (2 ^ 14) ≤ val pad
+      → val mn ≤ val o + t * val d → val o + t * val d ≤ val mx → Room (1 // 4 * val pad) t (o, d, mn -ᶠ pad, mx +ᶠ pad)
+  one_room t o d mn mx O D N X A B so sn sx least_pad from to =
+      let a = mn -ᶠ pad in
+      let b = mx +ᶠ pad in
+      let q = val pad in
+      let (few, small, thin) = E in
+      let a_is = difference_is mn pad A in
+      let b_is = sum_is mx pad B in
+      let (a1, a2) = near (val mn - q) in
+      let (b1, b2) = near (val mx + q) in
+      let o1 = ≤-abs ℚ_algebra (val o) in
+      let o2 = neg-≤-abs ℚ_algebra (val o) in
+      let n1 = ≤-abs ℚ_algebra (val mn) in
+      let n2 = neg-≤-abs ℚ_algebra (val mn) in
+      let x1 = ≤-abs ℚ_algebra (val mx) in
+      let x2 = neg-≤-abs ℚ_algebra (val mx) in
+      let sa : abs (val mn - q) ≤ m + q = abs-≤ ℚ_algebra _ _
+        (lin (n1 & sn & least_pad) (reify atom) unfold follows in tt) (lin (n2 & sn & least_pad) (reify atom) unfold follows in tt) in
+      let sb : abs (val mx + q) ≤ m + q = abs-≤ ℚ_algebra _ _
+        (lin (x1 & sx & least_pad) (reify atom) unfold follows in tt) (lin (x2 & sx & least_pad) (reify atom) unfold follows in tt) in
+      let low1 : val a ≤ val mn - q + unit * (m + q) + tiny = lin (a_is & a1 & sa) (reify atom) unfold follows in tt in
+      let low2 : val mn - q ≤ val a + unit * (m + q) + tiny = lin (a_is & a2 & sa) (reify atom) unfold follows in tt in
+      let high1 : val b ≤ val mx + q + unit * (m + q) + tiny = lin (b_is & b1 & sb) (reify atom) unfold follows in tt in
+      let high2 : val mx + q ≤ val b + unit * (m + q) + tiny = lin (b_is & b2 & sb) (reify atom) unfold follows in tt in
+      let ga : abs (val a - val o) ≤ nat 3 * m + nat 2 * q = abs-≤ ℚ_algebra _ _
+        (lin (low1 & n1 & sn & o1 & o2 & so & least_pad) (reify atom) unfold follows in tt)
+        (lin (low2 & n2 & sn & o2 & o1 & so & least_pad) (reify atom) unfold follows in tt) in
+      let gb : abs (val b - val o) ≤ nat 3 * m + nat 2 * q = abs-≤ ℚ_algebra _ _
+        (lin (high1 & x1 & sx & o1 & o2 & so & least_pad) (reify atom) unfold follows in tt)
+        (lin (high2 & x2 & sx & o2 & o1 & so & least_pad) (reify atom) unfold follows in tt) in
+      let (FA, va) = sub_val binary64 a o A O (range (val a - val o) ga) in
+      let (FB, vb) = sub_val binary64 b o B O (range (val b - val o) gb) in
+      let (c1, _) = near (val a - val o) in
+      let (_, e2) = near (val b - val o) in
+      ( D, FA, FB
+      , lin (va & c1 & ga & low1 & from & few & least_pad) (reify atom) unfold follows in tt
+      , lin (vb & e2 & gb & high2 & to & few & least_pad) (reify atom) unfold follows in tt
+      , λ still.
+          let zero_step : t * val d ≡ 𝟘 = ap (λ z. t * z) ((eq_iff d zero D tt).0 (subst T (sym still) tt) ∙ zero_value) ∙ RattleFloats.Solve.Rat.ring (reify atom) (unfold RattleFloats.Solve.Rat.alike in tt) in
+          let m_up : 𝟘 ≤ m = lin (o1 & o2 & so) (reify atom) unfold follows in tt in
+          let first = (le_iff a o A O).1 (lin (low1 & from & zero_step & few & least_pad & m_up) (reify atom) unfold follows in tt) in
+          let second = (le_iff o b O B).1 (lin (high2 & to & zero_step & few & least_pad & m_up) (reify atom) unfold follows in tt) in
+          grind_qf only (first, second) )
+    where
+      range : (g : ℚ) → abs g ≤ nat 3 * m + nat 2 * val pad → RattleFloats.Proofs.FloatOps.InRange binary64 g
+      range g bound =
+          let (few, small, thin) = E in
+          let up = ≤-abs ℚ_algebra g in
+          let down = neg-≤-abs ℚ_algebra g in
+          ( lin (down & bound & small & thin & wide_fits & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt
+          , lin (up & bound & small & thin & wide_fits & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt )
+
+-- ---- The law
+
+last_value : 1 // (2 ^ 14) ≤ val (lit 0x3f1a36e2eb1c432d)
+unfolding val
+last_value =
+    let digits : ℕ = 0x1a36e2eb1c432d in
+    (//_le_iff 1 (2 ^ 14) digits (2 ^ 66) omega omega).1 (omega only (ltb→lt (2 ^ 66) (N.◌*◌ digits (2 ^ 14)) tt))
+
+-- The padding is at least 2^-14, because `max(1e-4)` is the last step.
+pub least_padding : (e : Extent3d) (tol : Float) → IsFinite (padding e tol) → 1 // (2 ^ 14) ≤ val (padding e tol)
+least_padding e tol finite =
+    let last = lit 0x3f1a36e2eb1c432d in
+    let over : T (le last (padding e tol)) = grind_qf only finite in
+    lin ((le_iff last (padding e tol) tt finite).0 over & last_value) (reify atom) unfold follows in tt
+
+-- When the answer is `None`, no point of the exact ray is in the box.
+abbrev pub SeesAll : Extent3d → Point3 Float → Vec3 Float → Float → Type 0
+SeesAll e p v tol = (m : ℚ) → Sized e p m → Padded (padding e tol) m → Rattle.extents.specs.Rays.Misses e p v
+
+pub none_misses : (e : Extent3d) (p : Point3 Float) (v : Vec3 Float) (tol : Float) → entry e p v tol ≡ None → SeesAll e p v tol
+none_misses e p v tol none m (sl, sh, so) padded valid t up inside = go (finite3 p && is_finite v) (finite pad) (is_finite sides.0 && is_finite sides.1) refl refl refl
+  where
+    pad : Float
+    pad = padding e tol
+
+    sides : Vec3 Float × Vec3 Float
+    sides = widened3 e pad
+
+    slabs : List Slab
+    slabs = (p.x, v.x, sides.0.x, sides.1.x) ∷ (p.y, v.y, sides.0.y, sides.1.y) ∷ (p.z, v.z, sides.0.z, sides.1.z) ∷ []
+
+    go : (a b c : Bool) → (finite3 p && is_finite v) ≡ a → finite pad ≡ b → (is_finite sides.0 && is_finite sides.1) ≡ c → ⊥
+    go false b c is _ _ = grind_qf only (none, is)
+    go true false c is1 is2 _ = grind_qf only (none, is1, is2)
+    go true true false is1 is2 is3 = grind_qf only (none, is1, is2, is3)
+    go true true true is1 is2 is3 =
+        let P : IsFinite pad = subst T (sym is2) tt in
+        let least_pad = least_padding e tol P in
+        let ((px, py, pz), (dx, dy, dz)) : (IsFinite p.x × IsFinite p.y × IsFinite p.z) × (IsFinite v.x × IsFinite v.y × IsFinite v.z) = grind_qf only is1 in
+        let ((ax, ay, az), (bx, b_y, bz)) : (IsFinite sides.0.x × IsFinite sides.0.y × IsFinite sides.0.z)
+            × (IsFinite sides.1.x × IsFinite sides.1.y × IsFinite sides.1.z) = grind_qf only is3 in
+        let one = one_room m pad P padded t in
+        passes_all (1 // 4 * val pad) t (length v) zero (inf false) slabs (lin least_pad (reify atom) unfold follows in tt) up
+          ( one p.x v.x e.min.x e.max.x px dx valid.0.0 valid.0.1 ax bx so.0 sl.0 sh.0 least_pad inside.0.0 inside.0.1
+          , (one p.y v.y e.min.y e.max.y py dy valid.1.0 valid.1.1 ay b_y so.1 sl.1 sh.1 least_pad inside.1.0 inside.1.1
+          , (one p.z v.z e.min.z e.max.z pz dz valid.2.0 valid.2.1 az bz so.2 sl.2 sh.2 least_pad inside.2.0 inside.2.1
+          , tt)) )
+          (low_zero t up) (high_end t)
+          (grind_qf only (none, is1, is2, is3))

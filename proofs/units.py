@@ -12,7 +12,7 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FMATH = "crates/scx-num/src/fmath"
 EFT = "crates/scx-num/src/eft.rs"
-PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/scx-algo/src/geom/line.rs", "crates/scx-algo/src/cdt.rs")  # Files whose `pub use` the rule 56 follows.
+PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/scx-algo/src/geom/line.rs", "crates/scx-algo/src/cdt.rs", "crates/scx-nurbs/src/lib.rs")  # Files whose `pub use` the rule 56 follows.
 # Functions of `different` that a Rust file does not call, though it has a call with the same name. The Rust text of these functions
 # is not in this repository. A run with a checkout of SCX does not use this list: there the texts show it.
 NOT_CALLED = {
@@ -79,6 +79,8 @@ class Unit:
     unlike: dict = dataclasses.field(default_factory=dict)  # Like `different`, for `struct S`, `enum E`, `trait T`, `impl for <S as T>` and `const N`.
     helpers: dict = dataclasses.field(default_factory=dict)  # `fn f` and so on that only the Rattle text of `different` uses: the reason.
     lifted: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, closure): the head of the function that the closure becomes (rule 100).
+    chosen: dict = dataclasses.field(default_factory=dict)  # (Rust file, function, its last parameter): the function by the size of an array that the parameter becomes (rule 185).
+    twins: dict = dataclasses.field(default_factory=dict)  # (Rattle file, `S::g`): the compared function `S::f` with the same text and another contract (rule 196).
     macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     capacities: dict = dataclasses.field(default_factory=dict)  # (Rattle file, trait): the Rust file and the `struct` whose `const` parameter the trait limits (rule 136).
     text: dict = dataclasses.field(default_factory=dict)
@@ -100,7 +102,7 @@ class Unit:
         return dataclasses.replace(self, text={**self.text, file: text})
 
     def without_lifted(self):
-        return dataclasses.replace(self, lifted={})
+        return dataclasses.replace(self, lifted={}, chosen={})
 
 
 EXP = Unit(
@@ -374,7 +376,7 @@ ROOTS = Unit(
             "fast_two_sum": "crate::eft",
             "two_prod_err": "crate::eft",
             "exact_root": "super",
-            "accurate": "super",  # Only `unit2` uses this one and the next two. `fmath_unit` proves a later text of it.
+            "accurate": "super",  # Only `unit2` uses this one and the next two. `fmath_unit` proves `unit2`.
             "dd": "super",
             "two_prod": "crate::eft",
         },
@@ -864,15 +866,12 @@ DD = Unit(
         ("lib", "round_scaled_if"): "dd",
     },
     imports={"dd": {"fast_two_sum": "crate::eft", "two_prod": "crate::eft", "two_sum": "crate::eft"}},
+    # `fmath_unit` proves `round_or` with the call of the closure.
     fixed={
         ("dd", "round_or"): "fn round_or(hi: f64, lo: f64, r: f64, accurate: impl FnOnce() -> f64) -> f64"
         " { match round_if(hi, lo, r) { Some(v) => v, None => accurate(), } }",
     },
     heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
-    not_proved=(
-        "of this text of `round_or` in `dd.rs`, the call of the closure (the proof is about `round_if`, which it calls;"
-        " only `unit2` uses `round_or`, and `fmath_unit` proves another text of the two, with the call)",
-    ),
 )
 
 # The two products without an FMA, which wasm32 uses.
@@ -1855,10 +1854,14 @@ KRAWCZYK = Unit(
         " { self.into_iter().enumerate() } }",
     },
     not_proved=(
-        "`radii_in` when `b_mag` has a NaN: `cmax` drops it, and the radii can be too small",
-        "`eliminate4` and `inverse4` with the `skip` and `zip` of `core`: the proof has its own `iter_mut`, `skip`, `zip` and"
-        " `enumerate` for the rows and the entries."
-        " They have the same effect, and the comparison does not see that they are not those of `core`",
+        "`radii_in` gives no limit for an entry of b where `b_mag` has a NaN: the NaN counts as an entry 0 of b (proved: the first"
+        " promise, `nan_lost`), and no radius is a NaN (clause `numbers`), so the result does not show it. The documentation of Rust"
+        " gives no promise for this case. The caller `feet_series` of `scx-surface` refuses such a case itself: this is read and tested,"
+        " not proved",
+        "`eliminate4` and `inverse4` with the `skip`, `zip` and `enumerate` of `core`: the proof has its own ones. The library does not"
+        " say that an item that `Iterator::nth` (thus `Skip`) or the last `next` of `Zip` drops keeps its value, and `dropped` of `Skip`,"
+        " `Zip` and `Enumerate` is `Unit`. The own functions have the same effect, and the comparison does not see that they are not those"
+        " of `core`",
     ),
     complete=("krawczyk",),
 )
@@ -1921,6 +1924,11 @@ EXPANSION = Unit(
         ("lib", "Expansion::abs"): "expansion",
         ("lib", "Expansion::scale"): "expansion",
         ("lib", "Expansion::mul"): "expansion",
+        ("lib", "Expansion::dot"): "expansion",
+        ("lib", "Expansion::cross"): "expansion",
+        ("lib", "Expansion::between"): "expansion",
+        ("lib", "Expansion::vector"): "expansion",
+        ("lib", "Expansion::height"): "expansion",
         ("lib", "Expansion::sign"): "expansion",
         ("lib", "Expansion::quotient"): "expansion",
         ("lib", "Expansion::enclosure"): "expansion",
@@ -1933,11 +1941,19 @@ EXPANSION = Unit(
         ("lib", "Approx::round"): "expansion",
         ("lib", "Approx::together"): "expansion",
     },
-    imports={"expansion": {"eft": "crate", "dd": "crate::fmath", "Ivl": "crate::interval"}},
+    imports={
+        "expansion": {
+            "eft": "crate",
+            "dd": "crate::fmath",
+            "Ivl": "crate::interval",
+            "Point3": "crate::vector3d",
+            "Vec3": "crate::vector3d",
+        },
+    },
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::iter; use core::num::MaybeNan; use fmath_dd as dd;'
-        " use fmath_dd as eft; use interval::Ivl; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
+        " use fmath_dd as eft; use interval::Ivl; use vectors::{Point3, Vec3}; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
     },
     structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
     consts={("lib", "Approx::ZERO"): "expansion"},
@@ -1946,8 +1962,18 @@ EXPANSION = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
         " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
+    # Their contracts permit a NaN in the terms.
+    twins={
+        ("lib", "Expansion::enclosure_any"): "Expansion::enclosure",
+        ("lib", "Expansion::approx_any"): "Expansion::approx",
+    },
     complete=("expansion",),
-    not_proved=("`expansion` and `exact_signs` for a target that is not `x86_64-linux`",),
+    not_proved=(
+        "`expansion` and `exact_signs` for a target that is not `x86_64-linux`",
+        "`height` for a point or a normal with a NaN or an infinity: it gives an interval, but there is no promise about that interval",
+        "how wide the interval of `height` is where the normal is shorter than 2 ^ -50 or longer than 2 ^ 400,"
+        " or where `(q - o) · n` is larger than 2 ^ 900",
+    ),
 )
 
 EXACT_SIGNS = Unit(
@@ -2238,7 +2264,7 @@ def crate_unit(path):
     return module.UNIT
 
 
-# The files import this module, so this must be its last statement.
+# The files import this module, so this must be after all that they import.
 PARTS["algo"] = (
     *EXACT,
     EXACT_DD,
@@ -2246,3 +2272,6 @@ PARTS["algo"] = (
     KRAWCZYK,
     *(crate_unit(p) for p in sorted((ROOT / "proofs").glob("*/unit.py"))),
 )
+
+# This repository also has the Rust text of `round_or` and `unit2`.
+UNITS = (*UNITS, *(u for u in PARTS["algo"] if u.name == "fmath_unit"))

@@ -44,6 +44,7 @@ UNIT = Unit(
         ("lib", "step_down"): "math",
         ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>::try_from"): "math",
         ("lib", "<[[f64; 4]; 4] as From<Affine>>::from"): "math",
+        ("lib", "Frame::toward_y"): "frame",
     },
     imports={
         "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}},
@@ -66,7 +67,8 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; mod certified; use certified::{ Bounded,'
-        " Verdict, gamma }; use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
+        " Verdict, gamma }; use dense::{ in_plain_range, unit_scale };"
+        " use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
         " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point2,"
         " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
@@ -76,11 +78,10 @@ UNIT = Unit(
     structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("lib", "Frame2"): "frame", ("rt_certified", "Bounded"): "certified"},
     enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("lib", "Sense"): "frame", ("rt_certified", "Verdict"): "certified"},
     consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame", ("lib", "Frame2::WORLD"): "frame",
-            ("lib", "IMAGE_SQUARE"): "frame"},
+            ("lib", "IMAGE_SQUARE"): "frame", ("lib", "FRAME_LEAN"): "frame"},
     rattle_only={
-        # `vectors` has `Vec2::normalized` under the name `normalized2`.
         ("lib", "Unitizes"): "trait Unitizes: Copy { fn normalized(self) -> Option<UnitVec2>; }",
-        ("lib", "<Vec2 as Unitizes>"): "impl Unitizes for Vec2 { fn normalized(self) -> Option<UnitVec2> { self.normalized2() } }",
+        ("lib", "<Vec2 as Unitizes>"): "impl Unitizes for Vec2 { fn normalized(self) -> Option<UnitVec2> { self.normalized() } }",
         ("lib", "InfiniteTest"): "trait InfiniteTest: Copy { fn is_infinite(self) -> bool; }",
         ("lib", "<f64 as InfiniteTest>"): "impl InfiniteTest for f64 { fn is_infinite(self) -> bool { self.abs() == INFINITY } }",
     },
@@ -98,14 +99,11 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Frame::toward_y"): ("frame", "it is the same, but no rule shows that `length_and_unit` is not the one of `Vec2`"),
         ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`"),
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
-        ("lib", "const FRAME_LEAN"): "`Frame::toward_y` uses it. It has the value `MaybeNan::new(16.0 * f64::EPSILON)`",
         ("lib", "const SIXTEEN"): "`Affine::keeps_sizes` uses it for `16.0`",
-        ("lib", "const EPSILON"): "`Affine::keeps_sizes` uses it for `f64::EPSILON`",
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "fn <Vec3 as AxisDirection>::canonical_axis_direction"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "trait AxisDirection"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
@@ -116,13 +114,12 @@ UNIT = Unit(
     ),
     complete=("frame",),
     not_proved=(
-        "`Affine::is_regular`: its formula is proved, and that `Yes` and `No` are true on the exact values of the scaled entries (`specs/Decided.antt`, `specs/Refusal.antt`, with conditions on the entries, and for `Yes` also on the ratio and the sizes); not yet the scale by a power of two",
         "`math`: all items that are not of `Affine`",
         "the name of the operation in the errors of `Affine::rotation`",
-        "`Affine::about` and `Affine::rotation`: that they keep the point has a rounding bound only for coordinates of at most `2^497`, and for `about` only for entries of at most `1 + 2^-40`; there is no bound for the branch with the factor 0.125",
-        "`Frame::turned`: that a finite angle and a good frame always give a frame, and a bound between the old and the new z axis",
+        "`Affine::about` and `Affine::rotation`: that they keep the point has a rounding bound only for coordinates of at most `2^497`, and for `about` only for entries of at most `1 + 2^-40`; for larger coordinates the translation of `about` has a bound (`about_lands`, `specs/AboutFar.antt`), if the exact translation is at most `2^1023`",
+        "`Frame::turned`: a bound between the old and the new z axis; that it gives a frame is proved for axes `x` and `z` within `2^-7` of unit and of square (`turn_exists`, `specs/TurnExists.antt`)",
         "`Frame::half_turn_about_x`: that the new y is the negated y is proved on exact numbers (`specs/PlacementLaws.antt`); on floats it is false for the signs of zeros (`half_turn_x_zero`, `specs/PlacementBounds.antt`)",
-        "`Frame::transformed`: a similarity with a very large or a very small scale can give `None`; there is no proved range of scales that always gives a frame",
+        "`Frame::transformed`: a similarity with a very large or a very small scale, and a map such as a shear with a scale below about 1e-6, can give `None`; `image_exists` (`specs/ImageExists.antt`) gives a range of scales and a condition on the map that always give a frame, and it is not the largest range",
         "`Affine::mul`: each entry has a rounding bound (`mul_near`, `specs/Bounded.antt`); there is no bound for `apply` of a product against two calls of `apply`",
         "`Frame::to_local` before `Frame::to_world`: only on exact numbers; the other order has a rounding bound (`there_and_back`)",
         "the bounds of `specs/Bounded.antt` are for entries of at most `1 + 2^-40` and for a limited size of the coordinates",

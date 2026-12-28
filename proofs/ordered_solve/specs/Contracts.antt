@@ -12,7 +12,7 @@ from Rattle.fmath_powi.specs use IsPowi
 pub from Rattle.ordered_solve.specs.Blocks use Key, in_band, key_cmp, meets, owner_of
 from Rattle.ordered_solve.specs.Blocks use Answered, Part, Rules, Shrunk, Solution, System, dealt, enter, own, patches, reach, run, shared, spots
 from Rattle.ordered_solve.specs.Formulas use Numbers, backward, factored, forward, less, pivot
-from Rattle.ordered_solve.types use Band-Type, BlockNormal, Normal, SolveError, Storage
+from Rattle.ordered_solve.types use Band-Type, BlockNormal, Dense-Type, Normal, SolveError, Storage
 from Rattle.std.specs.Collections.BTree use altered, keys, lookup
 from RattleIntegers.Integer use pos
 from native.Bool use eqb, leb, ltb
@@ -24,6 +24,8 @@ from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 from text.TextBytes use bytes
 
+-- `Allocation` has no condition in `Fills`, `BandStarts`, `Factors`, `Stops` and `BlockStops`: an allocation can fail at each time,
+-- and no contract says when. `specs/Results.antt` has the laws for each result that is not `Allocation`.
 abbrev pub zero : Float
 zero = lit 0
 
@@ -54,21 +56,31 @@ place n bw r s =
     cond (leb r s) (cond (in_band n bw r s) (Some (r * (bw + 1) + (s - r))) None)
       (cond (in_band n bw s r) (Some (s * (bw + 1) + (r - s))) None)
 
+-- The storage can hold an entry in row `r` and column `s`: the place is in the matrix, and in the band on one side of the
+-- diagonal or on the other.
+abbrev pub has_place : (n bw r s : ℕ) → Bool
+has_place n bw r s = cond (leb r s) (in_band n bw r s) (in_band n bw s r)
+
+-- An `add` of `v` at (r, s) loses a number: there is no place, and `v` is not 0. A NaN is not 0.
+abbrev pub is_lost : (n bw r s : ℕ) (v : Float) → Bool
+is_lost n bw r s v = not (has_place n bw r s) && not (eq v zero)
+
 abbrev pub SameSize : Band-Type → Band-Type → Type 0
 SameSize a b = (b.n ≡ a.n) × (b.bw ≡ a.bw)
 
 -- `v` goes to the entry (r, s) and to its mirror, for `r ≤ s` in the band. All other entries stay. For `s < r`, or
--- outside the band, nothing changes, and `v` is lost.
+-- outside the band, the storage does not change. The mark `outside` is set for a `v` that is not 0 and has no place.
 abbrev pub BandAdds : (r s : ℕ) (v : Float) (a b : Band-Type) → Type 0
 BandAdds r s v a b =
     SameSize a b
     × ((p q : ℕ) → cell b p q ≡ cond (in_band a.n a.bw r s && meets r s p q) (cell a r s ⊞ v) (cell a p q))
     × (in_band a.n a.bw r s ≡ false → b.a ≡ a.a)
+    × (b.outside ≡ (a.outside || is_lost a.n a.bw r s v))
 
 abbrev pub BandStarts : (n bw : ℕ) → Result Band-Type SolveError → Type 0
 BandStarts n bw (Ok m) =
     (n ≤ 18000) × (bw ≤ 18000) × (m.n ≡ n) × (m.bw ≡ bw) × (m.a ≡ replicate (n * (bw + 1)) zero)
-    × ((p q : ℕ) → cell m p q ≡ zero)
+    × ((p q : ℕ) → cell m p q ≡ zero) × (m.outside ≡ false)
 BandStarts n bw (Err e) =
     ((18000 < n) × (e ≡ SolveError.TooLarge))
     ⊎ ((n ≤ 18000) × (18000 < bw) × (e ≡ SolveError.InvalidShape))
@@ -108,16 +120,23 @@ at l i = get_or l i zero
 abbrev pub half : Band-Type → ℕ → ℕ → Float
 half m = upper m.n m.bw m.a
 
+-- A pivot that the code accepts: it is positive and finite.
+abbrev pub good : Float → Bool
+good d = lt zero d && finite d
+
+-- A band that lost a number is refused, before all other causes. If not, `f` is the factor, or the first bad pivot stops
+-- the code.
 abbrev pub Factors : Band-Type → Result Band-Type SolveError → Type 0
 Factors m (Ok f) =
-    SameSize m f
-    × ((k : ℕ) → k < m.n → lt zero (pivot float m.n m.bw (half m) k) ≡ true)
+    (m.outside ≡ false) × (f.outside ≡ false) × SameSize m f
+    × ((k : ℕ) → k < m.n → good (pivot float m.n m.bw (half m) k) ≡ true)
     × ((r s : ℕ) → in_band m.n m.bw r s ≡ true → half f r s ≡ factored float m.n m.bw (half m) m.n r s)
 Factors m (Err e) =
-    ((e ≡ SolveError.FitSingular)
-        × ((k : ℕ) × (k < m.n) × (lt zero (pivot float m.n m.bw (half m) k) ≡ false)
-            × ((j : ℕ) → j < k → lt zero (pivot float m.n m.bw (half m) j) ≡ true)))
-    ⊎ (e ≡ SolveError.Allocation)
+    ((m.outside ≡ true) × (e ≡ SolveError.InvalidShape))
+    ⊎ ((m.outside ≡ false) × (e ≡ SolveError.FitSingular)
+        × ((k : ℕ) × (k < m.n) × (good (pivot float m.n m.bw (half m) k) ≡ false)
+            × ((j : ℕ) → j < k → good (pivot float m.n m.bw (half m) j) ≡ true)))
+    ⊎ ((m.outside ≡ false) × (e ≡ SolveError.Allocation))
 
 -- `y` and `x` are the answers of the two substitutions with the factor `u`.
 abbrev pub Substituted : (u : Band-Type) (b x : List Float) → Type 0
@@ -202,7 +221,7 @@ Held m = (length m.owner ≤ 18000) × ((x p : ℕ) → owner_of m.owner x ≡ S
 -- What `Normal::new` and `Normal::blocks` promise, and `add` keeps. A `Band` always has its sizes.
 abbrev pub SoundIn : Storage → Type 0
 SoundIn (Storage.Band _) = Unit
-SoundIn (Storage.Dense a n) = (n ≤ 18000) × (length a ≡ n * n)
+SoundIn (Storage.Dense m) = (m.n ≤ 18000) × (length m.a ≡ m.n * m.n)
 SoundIn (Storage.Blocks m) = Held m
 
 abbrev pub Sound : Normal → Type 0
@@ -210,7 +229,8 @@ Sound m = SoundIn m.field-0
 
 abbrev pub StartsIn : (n bw : ℕ) → Storage → Type 0
 StartsIn n bw (Storage.Band m) = (4 * bw < n) × BandStarts n bw (Ok m)
-StartsIn n bw (Storage.Dense a n') = (n ≤ 4 * bw) × (bw ≤ 18000) × (n ≤ 18000) × (n' ≡ n) × (a ≡ replicate (n * n) zero)
+StartsIn n bw (Storage.Dense m) =
+    (n ≤ 4 * bw) × (bw ≤ 18000) × (n ≤ 18000) × (m.n ≡ n) × (m.bw ≡ bw) × (m.a ≡ replicate (n * n) zero) × (m.outside ≡ false)
 StartsIn n bw (Storage.Blocks _) = ⊥
 
 abbrev pub Starts : (n bw : ℕ) → Result Normal SolveError → Type 0
@@ -232,15 +252,18 @@ BlockAdds r s v a b =
         let sum = option_or (lookup (key_cmp (r, s)) a.entries) zero ⊞ v in
         b.entries ≡ altered (key_cmp (r, s)) (Some ((r, s), sum)) (Some sum) a.entries)
 
--- One cell of the dense form gets `v`, and its mirror does not. Out of range, `v` is lost.
-abbrev pub DenseAdds : (r s : ℕ) (v : Float) (n : ℕ) (a b : List Float) → Type 0
-DenseAdds r s v n a b =
-    (in_range n r s ≡ false → b ≡ a)
-    × (in_range n r s ≡ true → b ≡ set a (r * n + s) (tall a n r s ⊞ v))
+-- One cell of the dense form gets `v`, and its mirror does not. The dense form has a place for the same entries as `Band`,
+-- and sets the mark `outside` for the same `v`.
+abbrev pub DenseAdds : (r s : ℕ) (v : Float) (a b : Dense-Type) → Type 0
+DenseAdds r s v a b =
+    (b.n ≡ a.n) × (b.bw ≡ a.bw)
+    × (has_place a.n a.bw r s ≡ false → b.a ≡ a.a)
+    × (has_place a.n a.bw r s ≡ true → b.a ≡ set a.a (r * a.n + s) (tall a.a a.n r s ⊞ v))
+    × (b.outside ≡ (a.outside || is_lost a.n a.bw r s v))
 
 abbrev pub AddsIn : (r s : ℕ) (v : Float) (a b : Storage) → Type 0
 AddsIn r s v (Storage.Band a) (Storage.Band b) = BandAdds r s v a b
-AddsIn r s v (Storage.Dense a n) (Storage.Dense b n') = (n' ≡ n) × DenseAdds r s v n a b
+AddsIn r s v (Storage.Dense a) (Storage.Dense b) = DenseAdds r s v a b
 AddsIn r s v (Storage.Blocks a) (Storage.Blocks b) = BlockAdds r s v a b
 AddsIn _ _ _ _ _ = ⊥
 
@@ -265,7 +288,7 @@ BlocksStart owner (Err e) = BlockStarts owner (Err e)
 -- ---- The solve by patches
 
 abbrev pub Positive : (n bw : ℕ) → (ℕ → ℕ → Float) → Type 0
-Positive n bw a = (k : ℕ) → k < n → lt zero (pivot float n bw a k) ≡ true
+Positive n bw a = (k : ℕ) → k < n → good (pivot float n bw a k) ≡ true
 
 -- The formulas of `specs/Blocks.antt` on doubles. A sum starts at `-0.0`.
 abbrev pub doubles : Rules Float
@@ -278,25 +301,29 @@ doubles = record {
   Whole = λ a b n x. Dense a b n (Ok x);
 }
 
--- The solve of the band matrix `a` stops: a pivot is not positive, or an answer is not finite.
+-- The solve of the band matrix `a` stops: a pivot is not positive and finite, or an answer is not finite.
 abbrev pub Singular : (n bw : ℕ) (a : ℕ → ℕ → Float) → Type 0
 Singular n bw a =
-    (k : ℕ) × (k < n) × (lt zero (pivot float n bw a k) ≡ false)
-    × ((j : ℕ) → j < k → lt zero (pivot float n bw a j) ≡ true)
+    (k : ℕ) × (k < n) × (good (pivot float n bw a k) ≡ false)
+    × ((j : ℕ) → j < k → good (pivot float n bw a j) ≡ true)
 
 abbrev pub Overflows : (n bw : ℕ) (a : ℕ → ℕ → Float) (b : List Float) → Type 0
 Overflows n bw a b = (x : List Float) × Answered doubles n bw a b x × ((r : ℕ) × (r < n) × (finite (at x r) ≡ false))
 
--- Why the solve of a patch with `k` coordinates stops
-abbrev pub Stops : (k : ℕ) (b : List Float) (blk couple : List (Key × Float)) → SolveError → Type 0
-Stops k b blk couple e =
-    (e ≡ SolveError.Allocation)
-    ⊎ BandStarts (max k 1) (reach doubles blk) (Err e)
-    ⊎ ((0 < k) × (e ≡ SolveError.FitSingular) × Singular k (reach doubles blk) (own doubles k blk))
+-- Why the solve of a patch with `k` coordinates stops, after it has its band: a pivot, or an answer that is not finite
+abbrev pub PatchStops : (k : ℕ) (b : List Float) (blk couple : List (Key × Float)) → SolveError → Type 0
+PatchStops k b blk couple e =
+    ((0 < k) × (e ≡ SolveError.FitSingular) × Singular k (reach doubles blk) (own doubles k blk))
     ⊎ ((0 < k) × (e ≡ SolveError.FitNonFinite) × Positive k (reach doubles blk) (own doubles k blk)
         × (Overflows k (reach doubles blk) (own doubles k blk) b
           ⊎ ((c : ℕ × List Float) × (i : ℕ) × (get_elem? (run (enter doubles k) [] couple) i ≡ Some c)
               × Overflows k (reach doubles blk) (own doubles k blk) c.1)))
+
+-- All causes for a patch. `InvalidShape` is not a cause: the band of a patch has a place for each entry of its block.
+-- `Allocation` has no condition: no contract says when an allocation fails. See `specs/Results.antt`.
+abbrev pub Stops : (k : ℕ) (b : List Float) (blk couple : List (Key × Float)) → SolveError → Type 0
+Stops k b blk couple e =
+    (e ≡ SolveError.Allocation) ⊎ BandStarts (max k 1) (reach doubles blk) (Err e) ⊎ PatchStops k b blk couple e
 
 -- The place of a coordinate before it has one: `usize::MAX`
 abbrev pub unplaced : ℕ
@@ -317,18 +344,22 @@ mod _ (m : BlockNormal) (b : List Float) where
   width = length (shared doubles m.owner m.entries b unplaced)
 
   -- With these places a patch, the shared system or an answer that is not finite stops the code.
-  abbrev pub StopsAt : SolveError → Type 0
-  StopsAt e =
+  -- `Patch` has the causes for one patch.
+  abbrev pub StopsBy : (Patch : (k : ℕ) (b : List Float) (blk couple : List (Key × Float)) → SolveError → Type 0) → SolveError → Type 0
+  StopsBy Patch e =
       ((p : ℕ) × (p < patches doubles m.owner m.entries b unplaced)
           × ((s : System doubles) × (parts : List (Part doubles)) × Shrunk doubles m.owner m.entries b unplaced p s parts)
           × (let mine = get_or (spots doubles m.owner m.entries b unplaced).1 p [] in
-              Stops (length mine) (map (at b) mine) (get_or (dealt doubles m.owner m.entries b unplaced).1 p [])
+              Patch (length mine) (map (at b) mine) (get_or (dealt doubles m.owner m.entries b unplaced).1 p [])
                 (get_or (dealt doubles m.owner m.entries b unplaced).2 p []) e))
       ⊎ ((s : System doubles) × (parts : List (Part doubles))
           × Shrunk doubles m.owner m.entries b unplaced (patches doubles m.owner m.entries b unplaced) s parts
           × (0 < width) × Dense s.0 s.1 width (Err e))
       ⊎ ((e ≡ SolveError.BlocksNonFinite)
           × ((x : List Float) × Solution doubles m.owner m.entries b unplaced x × ((r : ℕ) × (r < length x) × (finite (at x r) ≡ false))))
+
+  abbrev pub StopsAt : SolveError → Type 0
+  StopsAt = StopsBy Stops
 
   -- The causes after the test of the shape: storage, too many shared unknowns, a patch, the shared system, or an answer
   -- that is not finite
@@ -347,7 +378,8 @@ mod _ (m : BlockNormal) (b : List Float) where
 
 abbrev pub AnswersIn : (m : Storage) (b : List Float) → Result (List Float) SolveError → Type 0
 AnswersIn (Storage.Band m) b result = Solves m b result
-AnswersIn (Storage.Dense a n) b result = Dense a b n result
+AnswersIn (Storage.Dense m) b result =
+    ((m.outside ≡ true) × (result ≡ Err SolveError.InvalidShape)) ⊎ ((m.outside ≡ false) × Dense m.a b m.n result)
 AnswersIn (Storage.Blocks m) b result = BlockSolves m b result
 
 abbrev pub Answers : (m : Normal) (b : List Float) → Result (List Float) SolveError → Type 0

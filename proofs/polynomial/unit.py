@@ -23,6 +23,26 @@ UNIT = Unit(
         ("lib", "Poly::exact"): "polynomial",
         ("lib", "outer_start"): "polynomial",
         ("lib", "monotone_start"): "polynomial",
+        ("lib", "newton"): "polynomial",
+        ("lib", "taylor"): "polynomial",
+        ("lib", "balanced"): "polynomial",
+        ("lib", "split"): "polynomial",
+        ("lib", "roots_between"): "polynomial",
+        ("lib", "pick"): "polynomial",
+        ("lib", "scaled_roots"): "polynomial",
+        ("lib", "solve"): "polynomial",
+        ("lib", "exact_roots"): "polynomial",
+        ("lib", "solve_cubic"): "polynomial",
+        ("lib", "solve_quartic"): "polynomial",
+        ("lib", "Poly::compensated"): "polynomial",
+        ("lib", "Poly::compensated_slope"): "polynomial",
+        ("lib", "polish"): "polynomial",
+        ("lib", "classify"): "polynomial",
+        ("lib", "cubic_roots"): "polynomial",
+        ("lib", "quadratic_roots"): "polynomial",
+        ("lib", "quartic_roots"): "polynomial",
+        ("lib", "Sample::taylor"): "polynomial",
+        ("lib", "cubic"): "polynomial",
     },
     structs={("lib", n): "polynomial" for n in ("Roots", "Bracket", "Sample", "Poly")},
     imports={
@@ -35,10 +55,18 @@ UNIT = Unit(
         },
     },
     known={"polynomial": {"Deref": "core::ops"}},
-    # Rule 130: it is `xs.sort_by(f64::total_cmp)`.
+    # Rules 130, 184, 188 and 189 read these texts.
     fixed={
         ("lib", "sort_floats"): "fn sort_floats(xs: &mut [Real]) { if xs.iter().any(|x| { x.is_nan() }) { xs.sort_by(FloatTests::total_cmp); }"
         " else { xs.sort_by(NumberOrder::total_cmp); } }",
+        ("lib", "no_start"): "fn no_start<F: Fn() -> Real>(_start: F) -> Option<F> { None }",
+        ("lib", "is_in_order"): "fn is_in_order(samples: &[Sample]) -> bool"
+        " { for (a, b) in samples.iter().zip(samples.iter().skip(1)) { if !(a.x <= b.x) { return false; } } true }",
+        ("lib", "sort_samples"): "fn sort_samples(samples: &mut [Sample])"
+        " { if samples.iter().any(|s| { s.x.is_nan() }) { samples.sort_by(|a, b| { FloatTests::total_cmp(&a.x, &b.x) }); }"
+        " else { samples.sort_by(|a, b| { NumberOrder::total_cmp(&a.x, &b.x) }); } }",
+        ("lib", "found_in"): "fn found_in(inner: &[Option<Real>; 4]) -> Roots"
+        " { let mut found = Roots::new(); for root in inner { if let Some(x) = *root { found.push(x); } } found }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::marker::Unconditional; use core::num::MaybeNan;'
@@ -62,38 +90,16 @@ UNIT = Unit(
         ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
-    closures={("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
-    helpers={
-        ("lib", "fn no_start"): "it gives `None` for the start that `newton` can have, with a type",
-        ("lib", "fn found_in"): "it stands for `inner.iter().flatten()` in `roots_between`",
-        ("lib", "fn pick"): "it is the closure `pick` of `roots_between` in Rust",
-        ("lib", "fn solve"): "it chooses the function that `scaled_roots` gets as a parameter in Rust",
-        ("lib", "const EIGHT"): "a name for `8.0`: only a function of `different` uses it",
+    lifted={
+        ("polynomial", "roots_between", "pick"):
+            "fn pick(quadratic: Option<(f64, f64)>, lo: f64, hi: f64, start: Option<f64>, fallback: impl Fn() -> f64) -> f64",
     },
-    different={
-        ("lib", "newton"): ("polynomial", "the type parameter `F: Fn() -> f64` stands for `impl Fn() -> f64`"),
-        ("lib", "taylor"): ("polynomial", "`t[k..].iter_mut().rev()` stands for `t.iter_mut().skip(k).rev()`"),
-        ("lib", "balanced"): ("polynomial", "`zip(0..N as i32)` stands for `zip(0..)`"),
-        ("lib", "split"): ("polynomial", "the closure of `find` has no type that a rule can read"),
-        ("lib", "roots_between"): ("polynomial", "`slots.next()` stands for the first `zip`, `found_in(&inner)` for `inner.iter().flatten()`, and the function `pick` for the closure"),
-        ("lib", "scaled_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "exact_roots"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "solve_cubic"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "solve_quartic"): ("polynomial", "`solve::<N>` chooses the function by `N`, and Rust gives the function as a parameter of `scaled_roots`"),
-        ("lib", "Poly::compensated"): ("polynomial", "`errs[..rest.len()].iter_mut().rev().zip(rest.iter().rev())` stands for `errs.iter_mut().zip(rest).rev()`"),
-        ("lib", "Poly::compensated_slope"): ("polynomial", "`rev` is before `zip`, with a slice in place of `skip(1)`"),
-        ("lib", "polish"): ("polynomial", "it is the same, and it calls `Poly::compensated`"),
-        ("lib", "classify"): ("polynomial", "it is the same, and it calls `taylor`"),
-        ("lib", "cubic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
-        ("lib", "quadratic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
-        ("lib", "quartic_roots"): ("polynomial", "it is the same, and it calls `roots_between`"),
-        ("lib", "Sample::taylor"): ("polynomial", "it is the same, and it calls `taylor`"),
-        ("lib", "cubic"): ("polynomial", "it is the same, and it calls `cubic_roots`"),
+    chosen={
+        ("polynomial", "scaled_roots", "solve"): "fn solve<const N: usize>(c: &[f64; N]) -> Roots { match *c.as_slice() {"
+        " [c0, c1, c2] => quadratic_roots(&[c0, c1, c2]), [c0, c1, c2, c3] => cubic(&[c0, c1, c2, c3]),"
+        " [c0, c1, c2, c3, c4] => quartic_roots(&[c0, c1, c2, c3, c4]), _ => Roots::new(), } }",
     },
-    signatures=(
-        ("lib", "newton"),
-        ("lib", "scaled_roots"),
-    ),
+    closures={("lib", "split"): ("find(|k| -> bool",), ("lib", "Poly::compensated_slope"): ("map(|t: (usize, (Real, Real))| -> (Real, Real)",)},
     consts={
         ("lib", "FINE_STEP"): "polynomial",
         ("lib", "MAX_STEPS"): "polynomial",
@@ -108,6 +114,29 @@ UNIT = Unit(
         " and two of them can be equal only when the two are at most 2^-1022 in size."
         " Open: that the roots of the balanced coefficients are always finite, and that `times` gets no two roots so small"
         " (its factor is at least 2^-950, thus the two roots are at most 2^-72 in size)",
+        "that no root of a cubic is lost in the cases that `CubicKept` leaves out. `CubicKept` is about two critical points next to each other:"
+        " with the same sign, that is not 0, the exact p keeps this sign between them, and with different signs one search ran."
+        " Open: a cubic with no two critical points, the parts of the line outside the critical points, a critical point that is not `IsClear`,"
+        " and coefficients c0 and c1 that are both below 2^-200 in size, while the largest one is near 1 (`IsHeavy`)."
+        " Also open: that the interval of a search has only one exact root",
+        "that no root of a quartic is lost, as the module comment defines it. It is false for the landed text, and a test in Rust shows it."
+        " The coefficients have the bits 0x400fffffffffffde, 0x402ffffffffffff5, 0x4038000000000000, 0x4030000000000000 and 0x400ffffffffffff6."
+        " An exact root is -1. The nearest result is -0.9999997646178469, thus 2.4e-7 away, and the limit there is about 2.9e-11."
+        " The fault is in the search for an outer root. The computed slope there is only rounding,"
+        " and the steps of `polish` go from one side of the root to the other side until the limit of 100 steps",
+        "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
+        " The exact p keeps this sign between them when the pair is as `IsJoined` says: the slopes and the bend at the samples are not too large for the sizes of p."
+        " Open: that each pair of samples of `quartic_roots` is so, the parts of the line outside the samples, a sample that is not `IsClear`,"
+        " and that the interval of a search has only one exact root",
+        "that a sample of `classify` is near its critical point. `IsCalmed` says only that the computed slope at the sample is smaller than at the start,"
+        " but for a last step of at most 2^-51 of the place. The code does not look at the slope after this last step."
+        " A slope that is not a number also ends the steps",
+        "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
+        " With a finite tolerance, `IsNear` gives the limit",
+        "a distance to an exact root for each returned root. `IsReturned` was to give it for a search with `finish`, but its present form says nothing:"
+        " the proof can select an infinite place. The same fault is in `IsCarried`, the clause on the polynomial before the scaling. A repair is in work."
+        " Also open: a limit for the value of the code at the point before a last step that is not a step of Newton's method, the searches with no `finish`,"
+        " and a search where each of the 100 steps of `polish` moved the point more",
     ),
     left_out={
         "math": (

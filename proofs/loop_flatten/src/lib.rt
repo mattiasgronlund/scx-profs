@@ -11,7 +11,7 @@ use core::num::casts::FloatCast;
 use hash::FixedState;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use vectors::{Point3, Vec3, sqrt};
+use vectors::{FloatTests, Point3, Vec3, sqrt};
 
 type Real = MaybeNan<f64>;
 
@@ -62,8 +62,8 @@ impl LoopPlane {
     #[total]
     fn of(ring: &[Point3]) -> Option<Self>
         ensures { result ≡ specs.plane_of ring.now }
-        // If the square of the sum does not overflow, the normal is a unit vector along the sum. For up to 2^20 corners of
-        // at most 2^240 it does not, and the centre and the sum are near the exact ones.
+        // The normal of each plane is a unit vector along the sum. For up to 2^20 corners of at most 2^488, the centre and the
+        // sum are near the exact ones. The length of the sum is finite for corners of at most 2^242.
         ensures exact { specs.IsPlane ring.now result }
     {
         if ring.len() < 3 {
@@ -84,7 +84,7 @@ impl LoopPlane {
                     )
                 });
         let len = sqrt(normal.dot(normal));
-        if len.is_nan() || len <= LEAST_NORMAL {
+        if !len.is_finite() || len <= LEAST_NORMAL {
             return None;
         }
         Some(Self {
@@ -116,7 +116,7 @@ impl Flat {
             .iter()
             .filter_map(|&i| places.get(i))
             .map(|&p| self.plane.height(p).abs())
-            .fold(0.0, Real::max)
+            .fold(0.0, |most, h| if h.is_nan() || h > most { h } else { most })
     }
 }
 
@@ -124,6 +124,8 @@ impl Flat {
 struct Places {
     index: HashMap<[u64; 3], usize, FixedState>,
     at: Vec<Point3>,
+    // The map gives for the key of each place the index of this place, and it has no other key.
+    ghost indexed: { specs.IsIndex index at },
 }
 
 impl Default for Places {
@@ -210,6 +212,8 @@ pub fn flatten_closed_loops(polylines: &mut [&mut [Point3]], tol: Real) -> Flatt
     requires { specs.closed_corners polylines.old < 2 ^ 32 }
     ensures count { result.flattened + result.left ≡ specs.tried tol polylines.old }
     ensures sizes { specs.SameSizes polylines.old polylines.new }
+    // A point that moves goes to the settled place of a corner that starts at this same point. The clause does not say that the
+    // corners of a loop start at the points of its line. Thus it also accepts a result that moves no point.
     ensures settled { specs.is_active tol ≡ true → specs.Settles tol result polylines.old polylines.new }
     ensures untouched { specs.is_active tol ≡ false → polylines.new ≡ polylines.old }
 {
@@ -227,7 +231,7 @@ pub fn flatten_closed_loops(polylines: &mut [&mut [Point3]], tol: Real) -> Flatt
             continue;
         }
         let flat =
-            LoopPlane::of(ring).filter(|plane| !ring.iter().any(|&p| plane.height(p).abs() > tol));
+            LoopPlane::of(ring).filter(|plane| ring.iter().all(|&p| plane.height(p).abs() <= tol));
         match flat {
             Some(plane) => loops.push(Flat {
                 ring: ring.iter().map(|&p| corners.add(p)).collect(),

@@ -21,17 +21,13 @@ UNIT = Unit(
         **{("lib", n): "point_set" for n in ("frame_of", "box_of", "convex_hull")},
         **{("lib", f"PointSet::{n}"): "point_set" for n in SET},
         **{("lib", f"PointLoop::{n}"): "point_set" for n in LOOP},
+    }
+    | {("lib", n): "point_set" for n in ("PointSet::new",)}
+    | {("lib", n): "point_set" for n in ("least_area_direction", "PointSet::tighten", "PointSet::tight_pbox", "PointSet::tight_pbox_about",)},
+    closures={
+        ("lib", "least_area_direction"): ("at = |i: usize| -> [Real; 2]", "dot = |a: [Real; 2], d: [Real; 2]| -> Real", "edge = |i: usize| -> [Real; 2]"),
     },
     different={
-        ("lib", "least_area_direction"): (
-            "point_set",
-            "`dyn Fn` has no contract in Rattle. Each of the three calls of the closure `arg` is its body `(1..m).fold(..)`,"
-            " with the key in its place. No rule accepts that",
-        ),
-        ("lib", "PointSet::tighten"): ("point_set", "it is the same, and it calls `least_area_direction`"),
-        ("lib", "PointSet::tight_pbox"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
-        ("lib", "PointSet::tight_pbox_about"): ("point_set", "it is the same, and it calls `PointSet::tighten`"),
-        ("lib", "PointSet::new"): ("point_set", "it is the same, and it calls `best_fit_plane`"),
     },
     imports={
         "point_set": {
@@ -67,6 +63,9 @@ UNIT = Unit(
     not_proved=(
         "that the vertices of `convex_hull` are the exact convex hull, or are not more than the points: the two are false for"
         " the rounded turn test",
+        "that `convex_hull` makes its two passes over the points in the order of `total_cmp`: the contract accepts the passes over the points in"
+        " another order, and then the vertices can miss a corner. The same is true for the hull in the contracts of `tighten`, `tight_pbox` and"
+        " `tight_pbox_about`",
         "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",
         "that the sum in `containment` is the exact winding number: this is false for a diagonal step with a rounded cross product",
     ),

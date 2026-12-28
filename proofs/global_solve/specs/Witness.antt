@@ -1,0 +1,109 @@
+-- A simple caller of `solve`: its hooks keep all promises of `BranchSolver` together. `Examples` has examples for the box test.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
+from Rattle.budget.specs use left
+from Rattle.budget.types use Budget
+from Rattle.errors.specs use Name
+from Rattle.errors.types use solve-SolveError, solve-SolveFailure
+from Rattle.global_solve.specs.Formulas use boxes, may_contain
+from Rattle.global_solve.specs.Safety use InBoxes, Safe, Solves, Spot
+from Rattle.global_solve.specs.Search use Nodes, SplitsAll
+from Rattle.global_solve.types use Accumulator, Next, Split-Type
+from Rattle.solution.types use Solution
+from Rattle.split_tree.specs.Contracts use is_leaf
+from Rattle.split_tree.types use Node, NodeId
+from RattleGenerated.Prelude use Err, None, Ok, Result, Some
+from RattleOwnership.References use RefValue
+from native.List use get_elem?
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- All promises of a caller: `S` is its state, and the last three arguments are what its hooks do.
+abbrev pub Promises : {S T O E : Type 0} → (after : S → Accumulator O → ℕ → Type 0) → (settled : S → Accumulator O → Nodes T → Type 0)
+    → (raises : solve-SolveError E → Type 0) → (chooses : Split-Type → Nodes T → Type 0)
+    → (solves : Nodes T → (S × Accumulator O × Budget) → Result Next (solve-SolveError E) → (S × Accumulator O × Budget) → Type 0)
+    → (tests : Nodes T → Accumulator O → S → Result Bool (solve-SolveError E) → S → Type 0)
+    → (splits : Nodes T → Accumulator O → Result Split-Type (solve-SolveError E) → Type 0) → Type 0
+Promises {S} {T} {O} {E} after settled raises chooses solves tests splits =
+    ((nodes : Nodes T) (it it' : S) (found found' : Accumulator O) (budget budget' : Budget) (result : Result Next (solve-SolveError E))
+      → solves nodes (it, found, budget) result (it', found', budget')
+      → ((n : ℕ) → after it found n → after it' found' n)
+        × ((budget'.limit ≡ budget.limit) × (left budget' ≤ left budget))
+        × (result ≡ Ok Next.Done → settled it' found' nodes)
+        × ((others : Nodes T) → settled it found others → settled it' found' others)
+        × ((error : _) → result ≡ Err error → raises error))
+    × ((nodes : Nodes T) (found : Accumulator O) (it it' : S) (result : Result Bool (solve-SolveError E))
+      → tests nodes found it result it'
+      → ((n : ℕ) → after it found n → after it' found (n + 1))
+        × (result ≡ Ok false → settled it' found nodes)
+        × ((others : Nodes T) → settled it found others → settled it' found others)
+        × ((error : _) → result ≡ Err error → raises error))
+    × ((nodes : Nodes T) (found : Accumulator O) (result : Result Split-Type (solve-SolveError E))
+      → splits nodes found result
+      → ((split : _) → result ≡ Ok split → chooses split nodes) × ((error : _) → result ≡ Err error → raises error))
+
+-- A caller that asks whether the boxes hold a solution. It uses `boxes_may_contain`, `all_leaves` and `split_largest`
+-- as they are. At a branch of leaves, `record_nodes` keeps the nodes as an answer. Its state is the count of the tests.
+mod _ {T O : Type 0} where
+  abbrev pub counted : ℕ → Accumulator O → ℕ → Type 0
+  counted it _ n = it ≡ n
+
+  -- The boxes of the branch hold no solution, or there is an answer. Thus no answer at the end of the search shows that no
+  -- leaves of the trees hold a solution.
+  abbrev pub no_solution : ℕ → Accumulator O → Nodes T → Type 0
+  no_solution _ found nodes =
+      found.solutions ≡ [] → (spots : List Spot) → InBoxes (boxes nodes) spots
+      → Solves found.options.operation found.options.tolerance found.best_sq spots → ⊥
+
+  abbrev pub no_split : {E : Type 0} → solve-SolveError E → Type 0
+  no_split error = (operation : Name) × (trees : ℕ) × (error ≡ solve-SolveError.Failed operation (solve-SolveFailure.NoNodeToSubdivide trees))
+
+  abbrev pub of_a_pair : Split-Type → Nodes T → Type 0
+  of_a_pair split nodes = (n : RefValue (Node T)) × (get_elem? nodes split.tree ≡ Some n) × (is_leaf n.now ≡ false)
+
+  -- What `record_nodes` does. It does not change the budget.
+  abbrev pub records : {E : Type 0} → Nodes T → (ℕ × Accumulator O × Budget) → Result Next (solve-SolveError E) → (ℕ × Accumulator O × Budget) → Type 0
+  records _ before result after =
+      (result ≡ Ok Next.Done) × (answer : Solution O ℕ)
+      × (after ≡ (before.0, record before.1 { solutions = before.1.solutions ++ answer ∷ [] }, before.2))
+
+  -- What the contract of `boxes_may_contain` says, and a count.
+  abbrev pub tests_boxes : {E : Type 0} → Nodes T → Accumulator O → ℕ → Result Bool (solve-SolveError E) → ℕ → Type 0
+  tests_boxes nodes found it result it' =
+      (it' ≡ suc it)
+      × (result ≡ Ok (may_contain found.options.operation found.options.tolerance found.best_sq (boxes nodes)))
+      × (result ≡ Ok false → Safe found.options.operation found.options.tolerance found.best_sq (boxes nodes) false)
+
+  -- What the contract of `split_largest` says.
+  abbrev pub splits_largest : {E : Type 0} → Nodes T → Accumulator O → Result Split-Type (solve-SolveError E) → Type 0
+  splits_largest nodes found result =
+      (trees : List (RefValue (List (Node T)))) × (ids : List NodeId)
+      × ((split : _) → result ≡ Ok split → SplitsAll trees ids nodes split.tree)
+      × ((error : _) → result ≡ Err error → no_split error)
+
+  never_empty : (found : List (Solution O ℕ)) (answer : Solution O ℕ) → found ++ answer ∷ [] ≡ [] → ⊥
+  never_empty [] _ is = absurd (grind only (is))
+  never_empty (_ ∷ _) _ is = absurd (grind only (is))
+
+  -- The hooks of this caller keep all promises, with one choice of the four ghost relations.
+  pub hooks_witness : {E : Type 0} → Promises {S = ℕ} {T = T} {O = O} {E = E} counted no_solution no_split of_a_pair records tests_boxes splits_largest
+  hooks_witness =
+      ( λ nodes it it' found found' budget budget' result did.
+          let answer = did.1 in
+          let same : (it' ≡ it) × (found' ≡ record found { solutions = found.solutions ++ answer ∷ [] }) × (budget' ≡ budget) =
+              (ap (λ x. x.0) did.2, ap (λ x. x.1) did.2, ap (λ x. x.2) did.2) in
+          let filled : found'.solutions ≡ [] → ⊥ = λ is. never_empty found.solutions answer (sym (ap (λ x. x.solutions) same.1) ∙ is) in
+          ( (λ n is. same.0 ∙ is)
+          , (ap (λ b. b.limit) same.2, subst (λ b. left b ≤ left budget) (sym same.2) (grind only))
+          , (λ _ is _ _ _. filled is)
+          , (λ _ _ is _ _ _. filled is)
+          , (λ error is. absurd (grind only (is, did.0))) )
+      , λ nodes found it it' result did.
+          ( (λ n is. did.0 ∙ ap suc is ∙ grind only)
+          , (λ is _ spots held solves. did.2 is refl spots held solves)
+          , (λ _ kept. kept)
+          , (λ error is. absurd (grind only (is, did.1))) )
+      , λ nodes found result did.
+          ( (λ split is. let whole = did.2 split is in
+              (whole.0, whole.3, ap (λ c. elim c [ Some _ ↦ false | None ↦ true ]) whole.4))
+          , did.3 ) )

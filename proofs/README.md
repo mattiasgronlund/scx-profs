@@ -57,7 +57,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 |---|---|
 | `compare.py` | compares the Rust and the Rattle text; it needs only Python 3.9 or later. `--scx DIR` takes the Rust files of an SCX checkout. `--part NAME` compares only the functions that one SCX change brings (the table in the [README](../README.md) has the names): the slow paths are older texts there, and the proof does not cover them |
 | `units.py` | the files and the functions that `compare.py` compares |
-| `predicates/`, `expansion/`, `exact_signs/` | the exact signs of `crates/scx-num/src/predicates.rs`, and the expansions of `expansion.rs`. Only `compare.py --part exact --scx DIR` compares them, because this repository has no copy of these two Rust files |
+| `predicates/`, `expansion/`, `exact_signs/` | the exact signs of `crates/scx-num/src/predicates.rs`, and the expansions of `expansion.rs`. This repository has no copy of these two Rust files. `compare.py --part exact --scx DIR` compares them, where `DIR` has the SCX branch that `ALGO.md` names, which is not public. SCX `main` has another text, so the command fails there. SCX PR #877 (a draft) has the text of `predicates.rs` |
 | `compare_mass.py` | compares the crates of `scx-mass` that have a `pairs.py`, with `--scx DIR`. `DIR` is an SCX checkout: each `pairs.py` names a commit, and the program reads the text of that commit. `--files` reads the files of `DIR` as they are. `--crate NAME` compares one crate, `--list` prints each accepted difference with its reason, and `--self-test` changes each compared token. It does not show that a premise is true, and it does not read the contracts. Its first lines have the rules, the limits, and how to add a crate |
 | `check.sh` | runs `compare.py` and then checks the proofs; it needs Rattle. With an SCX checkout as the second argument, it also runs `compare_mass.py`. No CI runs it |
 | `gen_tables.py` | writes `src/tables.rt` and `specs/Tables.antt` of `fmath_exp`, `fmath_log`, `fmath_angle` and `fmath_trig` from the Rust tables |
@@ -73,6 +73,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `fmath_trig_rare/` | `fmath/trig.rs`, the rare paths of `sin`, `cos`, `sin_cos` and `tan`: each value of the first two phases is the nearest double, and `fmath_trig_last` has the last phase. `fmath_trig` calls it. Its `gen_tables.py` writes its two table files |
 | `fmath_trig_last/` | the last phase of `sin`, `cos`, `tan` and the sine in degrees in `fmath/accurate.rs`: the reduction by the bits of `2/pi`, the two series and `ziv`. The result is the rounding of a number within a part in `2^465` of the true value. The three doubles of `sin_quadrant_terms` have a sum within `2^-159` of the sine |
 | `fmath_terms/` | `sin_cos_terms` of `fmath/mod.rs`: for a finite argument, the sum of each three doubles is within `2^-159` of the sine or the cosine |
+| `fmath_unit/` | `unit2` of `fmath/root.rs`: for two finite arguments that are not both 0, each component is the double nearest to the exact component, ties to even. Also `round_or`, `round_ball_or` and `round_scaled_or` of `fmath/dd.rs`, with the call of the closure |
 | `eft_products/` | `less_product` and `exact_product` of `eft.rs`. `specs/Promises.antt` has the promises. `compare.py` does not compare them yet |
 | `fmath_log_last/` | the last phase in `fmath/accurate.rs` of the logarithms and of `asinh`, `acosh` and `atanh`. `specs/Promises.antt` has the promise of `ln_big` |
 | `fmath_angle_rare/` | the rare paths `atan_rare`, `atan2_rare`, `asin_rare` and `acos_rare` of `fmath/inverse.rs`: all special values and two double-double phases, where each value is the nearest double, and then the last phase of `fmath_angle_last/` |
@@ -121,7 +122,6 @@ and an inverse with one result for each argument. Before this return the code do
 **What the proof does not cover:**
 
 - a root that the test does not find. The promise is only about a result `Some`;
-- that the generic functions end: Rattle does not permit `#[total]` with a method of a trait;
 - "bit for bit" claims of `interval.rs`: the promise of `product` is one rounding and a very small error;
 - the distance from a result of `solve4` or `inverse4` to the exact solution. The promise is about the residual: the exact
   product of the matrix and the result is near the right side.
@@ -142,7 +142,7 @@ in turn, and it must refuse every change. The same is true for `compare_mass.py`
 
 `RATTLE` is a checkout of Rattle at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`, on x86-64 Linux.
 Rattle has no compiler in its repository: its `bootstrap.sh` builds one in four to six hours. After that,
-the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs take seconds.
+a run of `check.sh` takes some minutes with a cache, and much longer without one.
 `check.sh` uses `bazel`; set `BAZEL` to use another name, such as `bazelisk`.
 
 ## What the proofs do not cover
@@ -152,12 +152,6 @@ the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs ta
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
   The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
-- **The closure call** in the `round_or` of this repository. The proof in `fmath_dd/` is about `round_if`, which `round_or`
-  calls. Only `unit2` uses it. `fmath_unit/` proves another text of `round_or`, the one of SCX, with the closure call.
-- **`unit2` of this repository.** `fmath_unit/` proves the `unit2` of SCX, which `compare.py --part algo --scx DIR` compares:
-  for two finite arguments that are not both 0, each component is the double nearest to the exact component, ties to
-  even. The text in `fmath/root.rs` of this repository is older. If the quotient is the least normal number, it does not look
-  for a midpoint, and the proof does not cover it.
 - **The text of `less_product` and `exact_product`.** `eft_products/` has their proofs, but `compare.py` does not
   compare these two functions yet: it has no rule for the form of one constant and for one trait.
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.

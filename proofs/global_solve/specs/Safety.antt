@@ -1,13 +1,14 @@
 -- When a box test is safe: `false` only if the boxes hold no solution that the search must find.
 -- The points have exact rational coordinates. The points of the objects are not only doubles.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌
 from Rattle.extents.specs.Apart use Doubles3
 from Rattle.extents.specs.Contracts use Valid3
+from Rattle.extents.specs.Formulas use far_squared, near_squared
 from Rattle.extents.types use Extent3d
 from Rattle.global_solve.types use Operation
 from Prim.Native.Nat use ◌^◌
-from Rattle.ranges.specs.Formulas use zero as nought
 from Rattle.vectors.types use Point3
-from RattleFloats.Ieee use Float, binary64, fits, inf, le
+from RattleFloats.Ieee use Float, binary64, fits, inf, lt
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, val
 from reals.Rational.Rat use nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
@@ -81,6 +82,21 @@ IsFarther tol best p q =
       ⊎ ((far held : ℚ) × (𝟘 ≤ far) × (far * far ≤ apart_sq p q) × (𝟘 ≤ held) × (val best ≤ held * held)
         × ((with_margin held ≤ far) ⊎ (Good tol × (𝟘 ≤ val tol) × (with_margin held ≤ far + val tol)))))
 
+-- The larger margin: 2^-49 of the distance, and 2^-499.
+abbrev pub wide_margin : ℚ → ℚ
+wide_margin d = d + 1 // (2 ^ 49) * d + 1 // (2 ^ 499)
+
+-- `far` is not below the distance of the points, and `low` is not above it. The pair counts when the distance is not farther
+-- from d than the tolerance, but for the margin. So a refused pair of points has a distance that is above d + tol or below
+-- d - tol, or that is inside these limits by less than the margin. Above 2^509 a square can overflow.
+abbrev pub IsLevel : (d tol : Float) → Spot → Spot → Type 0
+IsLevel d tol p q =
+    IsFinite d × (𝟘 ≤ val d) × (val d ≤ nat (2 ^ 509))
+    × ((tol ≡ inf false)
+      ⊎ (Good tol × (𝟘 ≤ val tol)
+        × (far low : ℚ) × (𝟘 ≤ far) × (apart_sq p q ≤ far * far) × (far ≤ nat (2 ^ 509)) × (𝟘 ≤ low) × (low * low ≤ apart_sq p q)
+        × (wide_margin far ≤ val d + val tol) × (wide_margin (val d) ≤ low + val tol)))
+
 -- The test of these operations looks only at the first two boxes.
 abbrev pub FirstTwo : (Spot → Spot → Type 0) → List Spot → Type 0
 FirstTwo P (p ∷ q ∷ _) = P p q
@@ -93,6 +109,7 @@ Solves Operation.Intersect tol _ spots = AllNear tol spots
 Solves Operation.IntersectionTest tol _ spots = AllNear tol spots
 Solves Operation.Minimize tol best spots = FirstTwo (IsNearer tol best) spots
 Solves Operation.Maximize tol best spots = FirstTwo (IsFarther tol best) spots
+Solves (Operation.AtDistance d) tol _ spots = FirstTwo (IsLevel d tol) spots
 Solves Operation.Normalize _ _ _ = Unit {0}
 Solves Operation.Find _ _ _ = Unit {0}
 Solves Operation.ProjectedTangentThroughPoint _ _ _ = Unit {0}
@@ -105,26 +122,36 @@ Solves Operation.SurfaceProjectedIntersect _ _ _ = Unit {0}
 Solves _ _ _ _ = ⊥
 
 -- `false` only if no points in the boxes are a solution. `Intersect` has no margin. `Minimize` and
--- `Maximize` have the margin of `with_margin`.
+-- `Maximize` have the margin of `with_margin`. `AtDistance` has the margin of `wide_margin`.
 abbrev pub Safe : Operation → (tol best : Float) → List Extent3d → (answer : Bool) → Type 0
 Safe op tol best boxes answer =
     answer ≡ false → (spots : List Spot) → InBoxes boxes spots → Solves op tol best spots → ⊥
 
--- The boxes hold a pair of points that is nearer than d and a pair that is farther, each with 2^-49 of the distance and 2^-499.
-abbrev pub wide_margin : ℚ → ℚ
-wide_margin d = d + 1 // (2 ^ 49) * d + 1 // (2 ^ 499)
-
+-- The boxes hold a pair of points that is nearer than d and a pair that is farther, each with the margin of `wide_margin`.
 abbrev pub Straddles : Float → Extent3d → Extent3d → Type 0
 Straddles d a b =
     IsFinite d × (𝟘 ≤ val d) × (val d ≤ nat (2 ^ 509))
     × ((p q : Spot) × InBox a p × InBox b q × (near : ℚ) × (𝟘 ≤ near) × (apart_sq p q ≤ near * near) × (wide_margin near ≤ val d))
     × ((p q : Spot) × InBox a p × InBox b q × (far : ℚ) × (𝟘 ≤ far) × (far * far ≤ apart_sq p q) × (wide_margin (val d) ≤ far))
 
--- `AtDistance` keeps two boxes if they hold a nearer pair and a farther pair. The test does not use the tolerance:
--- two points at 0.9995 are refused for the distance 1 and the tolerance 1e-3. So `Safe` makes no promise for it.
-abbrev pub KeepsLevel : Operation → List Extent3d → (answer : Bool) → Type 0
-KeepsLevel (Operation.AtDistance d) (a ∷ b ∷ _) answer = answer ≡ false → Sound a → Sound b → Straddles d a b → ⊥
-KeepsLevel _ _ _ = Unit {0}
+-- The boxes hold a pair of points at the exact distance d. The tolerance is not below the margin of the rounding, or the
+-- rounded squares of the farthest and the nearest points are not on the wrong side of the rounded square of d.
+-- For the tolerance 0, one of the two conditions is necessary: `proofs.Exactly` has a pair at the exact distance that is refused.
+abbrev pub Holds : (d tol : Float) → Extent3d → Extent3d → Type 0
+Holds d tol a b =
+    IsFinite d × (𝟘 ≤ val d) × (val d ≤ nat (2 ^ 509))
+    × ((p q : Spot) × InBox a p × InBox b q × (apart_sq p q ≡ val d * val d))
+    × ((tol ≡ inf false)
+      ⊎ (Good tol × (𝟘 ≤ val tol)
+        × ((1 // (2 ^ 49) * val d + 1 // (2 ^ 499) ≤ val tol)
+          ⊎ ((lt (far_squared a b) (d ⊛ d) ≡ false) × (lt (d ⊛ d) (near_squared a b) ≡ false)))))
+
+-- `AtDistance` keeps two boxes if they hold a nearer pair and a farther pair, for each tolerance, also for a tolerance that
+-- is below 0 or a NaN. It keeps two boxes with a pair at the exact distance. `Safe` has the promise for the other pairs.
+abbrev pub KeepsLevel : Operation → (tol : Float) → List Extent3d → (answer : Bool) → Type 0
+KeepsLevel (Operation.AtDistance d) tol (a ∷ b ∷ _) answer =
+    answer ≡ false → Sound a → Sound b → (Straddles d a b → ⊥) × (Holds d tol a b → ⊥)
+KeepsLevel _ _ _ _ = Unit {0}
 
 -- The box that holds one point.
 abbrev pub dot : Point3 Float → Extent3d
@@ -133,16 +160,15 @@ dot p = record { min = p; max = p }
 abbrev pub spot_of : Point3 Float → Spot
 spot_of p = record { x = val p.x; y = val p.y; z = val p.z }
 
--- The defect of the test of `AtDistance`: for two points, the tolerance has no effect. The test refuses each pair that is
--- nearer or farther than the distance by more than the margin of `wide_margin`, for each tolerance that is not below 0.
--- A correct test refuses only a pair that is nearer or farther by more than the tolerance.
+-- The test of `AtDistance` for two points is not wider than the tolerance: it refuses each pair that is nearer or farther
+-- than the distance by more than the tolerance and the margin of `wide_margin`.
 -- The bounds of `2 ^ 509` keep each square finite.
-abbrev pub IgnoresTolerance : Operation → (tol : Float) → List Extent3d → (answer : Bool) → Type 0
-IgnoresTolerance (Operation.AtDistance d) tol (a ∷ b ∷ _) answer =
-    (p q : Point3 Float) → a ≡ dot p → b ≡ dot q → Sound a → Sound b → T (le nought tol)
+abbrev pub RefusesBeyond : Operation → (tol : Float) → List Extent3d → (answer : Bool) → Type 0
+RefusesBeyond (Operation.AtDistance d) tol (a ∷ b ∷ _) answer =
+    (p q : Point3 Float) → a ≡ dot p → b ≡ dot q → Sound a → Sound b → Good tol → 𝟘 ≤ val tol
     → IsFinite d → 𝟘 ≤ val d → val d ≤ nat (2 ^ 509)
-    → ((e : ℚ) × (𝟘 ≤ e) × (apart_sq (spot_of p) (spot_of q) ≤ e * e) × (wide_margin e ≤ val d))
+    → ((e : ℚ) × (𝟘 ≤ e) × (apart_sq (spot_of p) (spot_of q) ≤ e * e) × (wide_margin (e + val tol) ≤ val d))
       ⊎ ((e : ℚ) × (𝟘 ≤ e) × (e * e ≤ apart_sq (spot_of p) (spot_of q))
-        × (apart_sq (spot_of p) (spot_of q) ≤ nat (2 ^ 509) * nat (2 ^ 509)) × (wide_margin (val d) ≤ e))
+        × (apart_sq (spot_of p) (spot_of q) ≤ nat (2 ^ 509) * nat (2 ^ 509)) × (wide_margin (val d + val tol) ≤ e))
     → answer ≡ false
-IgnoresTolerance _ _ _ _ = Unit {0}
+RefusesBeyond _ _ _ _ = Unit {0}

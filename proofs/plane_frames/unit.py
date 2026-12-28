@@ -7,12 +7,14 @@ FUNCTIONS = (
     "plane_offset_square_to",
     "centroid_and_mean_radius",
     "own_direction", "box_extent_along", "axis_along_own_axes",
+    "rectangle_frame", "rectangle_three_point_dimensions", "rectangle_three_point",
 )
 
 UNIT = Unit(
     name="plane_frames",
     generic=True,
-    rust={"math": "crates/scx-num/src/math.rs"},
+    rust={"math": "crates/scx-num/src/math.rs", "vector2d": "crates/scx-num/src/vector2d.rs"},
+    vectors="vector2d",
     rattle={"lib": "proofs/plane_frames/src/lib.rt"},
     functions={("lib", n): "math" for n in FUNCTIONS},
     imports={
@@ -31,18 +33,13 @@ UNIT = Unit(
     structs={("lib", "RectangleFrame"): "math", ("lib", "PointSetSummary"): "math"},
     enums={("lib", "AxisRefusal"): "math"},
     consts={("lib", "OP_CENTROID"): "math"},
-    closures={("lib", "axis_squared_frame"): ("clean = |v: Vec3| -> Option<Vec3>", "c = |a: Real| -> Real")},
-    different={
-        ("lib", "rectangle_frame"): ("math", "`hypot` of the crate stands for `fmath::hypot`"),
-        ("lib", "rectangle_three_point_dimensions"): ("math", "it is the same, and it calls `rectangle_frame`"),
-        ("lib", "rectangle_three_point"): ("math", "it is the same, and it calls `rectangle_frame`"),
-    },
-    helpers={
-        ("lib", "const MINUS_ONE"): "a name for `- 1.0`: only a function of `different` uses it",
-    },
+    closures={("lib", "rectangle_frame"): ("whole = |x: Real, of: [Real; 2]| -> bool",),
+              ("lib", "axis_squared_frame"): ("clean = |v: Vec3| -> Option<Vec3>", "c = |a: Real| -> Real")},
     not_proved=(
-        "`math`: all items outside the lines 865 to 1285, apart from `rad_to_deg` and `det3`",
+        "`math`: all items outside the lines 875 to 1326, apart from `rad_to_deg` and `det3`",
         "the name of the operation in the errors of `centroid_and_mean_radius`",
-        "the error value of `orthonormal_frame`",
+        "the name of the operation in the error of `orthonormal_frame` for a `y` that is not finite",
+        "the comment of `HEIGHT_KEPT` gives some 2^-30 of the height as the error: the proof gives 2^-29",
+        "the rounding errors of `box_extent_along` and `plane_offset_square_to`: the laws are for their formulas on exact numbers",
     ),
 )

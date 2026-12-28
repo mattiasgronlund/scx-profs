@@ -2,7 +2,7 @@
 from RattleFloats.Ieee use Float, binary64, is_nan, le, lt, of_int
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit
 from Rattle.core.specs.Numbers.F64.Plain use greatest
-from Rattle.geom.specs.Common use finite_point, given
+from Rattle.geom.specs.Common use IsNumber, finite_point, given
 from Rattle.geom.specs.Leasts use IsFirstLeast
 from Rattle.geom.specs.Polygon use two
 from Rattle.geom.types use ball-Ball as Ball
@@ -40,12 +40,12 @@ from_origin p = record { x = p.x; y = p.y; z = p.z }
 abbrev pub distance : Point3 Float → Point3 Float → Float
 distance p q = length (gap p q)
 
-abbrev pub holds : Ball → Point3 Float → Bool
-holds b p = le (distance p b.center) (b.radius + rounding * (b.radius + length (from_origin b.center)))
+abbrev pub covers : Ball → Point3 Float → Bool
+covers b p = le (distance p b.center) (b.radius + rounding * (b.radius + length (from_origin b.center)))
 
-abbrev pub holds_all : Ball → List (Point3 Float) → Bool
-holds_all b [] = true
-holds_all b (p ∷ rest) = holds b p && holds_all b rest
+abbrev pub covers_all : Ball → List (Point3 Float) → Bool
+covers_all b [] = true
+covers_all b (p ∷ rest) = covers b p && covers_all b rest
 
 abbrev pub farthest : Point3 Float → Float → List (Point3 Float) → Float
 farthest center far [] = far
@@ -103,7 +103,7 @@ IsAt (Some c) center = center ≡ c
 -- A ball that `smallest_holding` keeps.
 abbrev pub Kept : List (Point3 Float) → Option Ball → Type 0
 Kept r None = Unit {0}
-Kept r (Some b) = (b ≡ with_center b.center r) × (holds_all b r ≡ true)
+Kept r (Some b) = (b ≡ with_center b.center r) × (covers_all b r ≡ true)
 
 abbrev pub Shuffled : List (Point3 Float) → List (Point3 Float) → Type 0
 Shuffled new old = Perm new old
@@ -138,9 +138,9 @@ or_mean r (Some c) = c
 abbrev pub IsSmallestHolding : List (Point3 Float) → Ball → Type 0
 IsSmallestHolding r b =
     (c : Option (Point3 Float)) × (b ≡ with_center (or_mean r c) r)
-    × IsFirstLeast (λ q. holds_all (with_center q r) r) (λ q. (with_center q r).radius) (centres r) c
+    × IsFirstLeast (λ q. covers_all (with_center q r) r) (λ q. (with_center q r).radius) (centres r) c
 
--- ---- What the loops of `enclosing` leave
+-- ---- What the loops of `smallest` leave
 
 -- The ball of no size at `q`.
 abbrev pub only_at : Point3 Float → Ball
@@ -156,14 +156,15 @@ Reaches r b = (b ≡ with_center b.center r) × IsAt (exact_center r) b.center �
 abbrev pub LastOut : (Made : Point3 Float → List (Point3 Float) → Ball → Type 0) → List (Point3 Float) → Ball → Type 0
 LastOut Made ps b =
     (before : List (Point3 Float)) × (q : Point3 Float) × (after : List (Point3 Float))
-    × (ps ≡ before ++ q ∷ after) × (holds_all b after ≡ true) × Made q before b
+    × (ps ≡ before ++ q ∷ after) × (covers_all b after ≡ true) × Made q before b
 
 -- The ball is the first one and holds all of `ps`, or some point was the last one outside.
 abbrev pub Settles : (First : Ball → Type 0) → (Made : Point3 Float → List (Point3 Float) → Ball → Type 0)
     → List (Point3 Float) → Ball → Type 0
-Settles First Made ps b = (First b × (holds_all b ps ≡ true)) ⊎ LastOut Made ps b
+Settles First Made ps b = (First b × (covers_all b ps ≡ true)) ⊎ LastOut Made ps b
 
--- With three points on its boundary: a ball through a fourth point has no test of the points before that one.
+-- With three points on its boundary: a ball through a fourth point has no test of the points before that one. `HoldsRest`
+-- says what this means for the ball that comes out.
 abbrev pub SettlesOn3 : (o p q : Point3 Float) → List (Point3 Float) → Ball → Type 0
 SettlesOn3 o p q = Settles (Reaches (o ∷ p ∷ q ∷ [])) (λ last _ b. Reaches (o ∷ p ∷ q ∷ last ∷ []) b)
 
@@ -177,7 +178,22 @@ SettlesOn1 o = Settles (λ b. b ≡ only_at o) (SettlesOn2 o)
 abbrev pub Encloses : List (Point3 Float) → Ball → Type 0
 Encloses = LastOut SettlesOn1
 
--- The points of `ps` in some order, and the ball that the loops make from them.
+-- Which points the ball holds, by the test of `covers`. The ball holds each point of `held`, and it can miss a point of
+-- `missed`. There are points in `missed` only if the ball goes through four points: then they came before `last`, the
+-- fourth one, and no test looked at them again. Such a miss occurs: with five points of size 1 the ball missed one of them
+-- by 7e-11 of its radius, and `covers` permits 1e-12. A search found no larger miss. This is not a proved limit.
+-- `enclosing_holds` in `proofs/BallScaleNumbers.antt` proves this for each ball of `Ball::enclosing`.
+abbrev pub HoldsRest : List (Point3 Float) → Ball → Type 0
+HoldsRest ps b =
+    (missed : List (Point3 Float)) × (held : List (Point3 Float)) × (ps ≡ missed ++ held) × (covers_all b held ≡ true)
+    × ((missed ≡ []) ⊎ ((o : Point3 Float) × (p : Point3 Float) × (q : Point3 Float) × (last : Point3 Float)
+      × (rest : List (Point3 Float)) × (held ≡ last ∷ rest) × Reaches (o ∷ p ∷ q ∷ last ∷ []) b))
+
+-- No coordinate of the point is a NaN. An infinity is permitted.
+abbrev pub AtNumbers : Point3 Float → Type 0
+AtNumbers p = IsNumber p.x × IsNumber p.y × IsNumber p.z
+
+-- The points of `ps` in some order, and the ball that the loops make from them. There is no ball only for no points.
 abbrev pub IsEnclosing : List (Point3 Float) → Option Ball → Type 0
-IsEnclosing ps None = Unit {0}
+IsEnclosing ps None = ps ≡ []
 IsEnclosing ps (Some b) = (order : List (Point3 Float)) × Perm order ps × Encloses order b

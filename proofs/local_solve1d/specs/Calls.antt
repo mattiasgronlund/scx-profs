@@ -1,12 +1,14 @@
 -- What the solvers do with the caller's function. `post before t answer after` is the promise of that function: a call
 -- with the parameter `t` in the state `before` gives `answer` and the state `after`.
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.F64 use abs
 from Rattle.errors.specs use Name, called
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure
-from Rattle.local_solve1d.specs.Formulas use better, cut, flipped, nearer, tight
-from Rattle.local_solve1d.types use Goal, Sample
+from Rattle.local_solve1d.specs.Formulas use better, cut, flipped, least_step, nearer, signed, tight, two
+from Rattle.local_solve1d.types use Bracket3, Goal, Sample
 from Rattle.ranges.specs.Formulas use zero as nought
-from RattleFloats.Ieee use Float, eq, lt
+from RattleFloats.Ieee use Float, eq, le, lt
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.List use length
 from std.Bool use Bool, cond, false, true, ◌||◌
@@ -53,24 +55,44 @@ NotBetter _ _ _ (_, Err _) = ⊥
 abbrev pub Known : {E : Type 0} → (t v : Float) → List (Float × Result (Float × Float) E) → Type 0
 Known t v log = Among (λ call. (d : Float) × (call ≡ (t, Ok (v, d)))) log
 
--- A sample is a call and its value, and no call gave a better value. An error is that of the last call, or it says that the
--- iterations came to their limit. There are at most `most + 1` calls.
-abbrev pub SearchEnds : {E : Type 0} → (passes : E → Bool) → Goal → (most : ℕ)
+-- An end of the bracket of a search after the calls of `log`: an end of the bracket at the start, or the parameter of one of the calls.
+abbrev pub EndOf : {E : Type 0} → Bracket3 → List (Float × Result (Float × Float) E) → Float → Type 0
+EndOf bracket log e = (e ≡ bracket.a) ⊎ (e ≡ bracket.c) ⊎ ((v : Float) × Known e v log)
+
+-- The last parameter of a search that ends at `t`. It is one smallest step from `t`. When this step comes to an end `e` of the
+-- bracket or goes over it, the parameter is the middle of `t` and `e`. `ends` says which parameters are an end: see `EndOf`.
+pub data Beside (ends : Float → Type 0) (tol t : Float) : Float → Type 0 where
+  by_step : (d : Float) → Beside ends tol t (Ops.◌+◌ t (signed (least_step tol t) d))
+  low_end : (u e : Float) → Beside ends tol t u → le u e ≡ true → ends e → Beside ends tol t (Ops.◌/◌ (Ops.◌+◌ t e) two)
+  high_end : (u e : Float) → Beside ends tol t u → le e u ≡ true → ends e → Beside ends tol t (Ops.◌/◌ (Ops.◌+◌ t e) two)
+
+-- Why a search ends at `t`, where the value is `best`. The last call was at `u`, beside `t`, and its value is not better, or `u` is
+-- equal to `t`. An end of the bracket that `Beside` uses is from the calls before the last one. Or the search tried a step `d` that is
+-- not less than the smallest step, and `t + d` is equal to `t`.
+abbrev pub Settled : {E : Type 0} → Goal → Bracket3 → (tol t best : Float) → List (Float × Result (Float × Float) E) → Type 0
+Settled {E} goal bracket tol t best log =
+    ((u : Float) × (v : Float) × (d : Float) × (before : List (Float × Result (Float × Float) E)) × (log ≡ (u, Ok (v, d)) ∷ before)
+        × Beside (EndOf bracket before) tol t u × ((le (flipped goal best) (flipped goal v) ≡ true) ⊎ (eq u t ≡ true)))
+    ⊎ ((d : Float) × (le (least_step tol t) (abs d) ≡ true) × (eq (Ops.◌+◌ t d) t ≡ true))
+
+-- A sample is a call and its value, and no call gave a better value: see also `Settled`. An error is that of the last call, or it
+-- says that the iterations came to their limit. There are at most `most + 1` calls.
+abbrev pub SearchEnds : {E : Type 0} → (passes : E → Bool) → Goal → (bracket : Bracket3) (tol : Float) (most : ℕ)
     → List (Float × Result (Float × Float) E) → Result Sample (solve-SolveError E) → Type 0
-SearchEnds _ goal _ log (Ok s) =
-    (v : Float) × (s.f ≡ flipped goal (flipped goal v)) × Known s.t v log × Each (NotBetter goal s.t v) log
-SearchEnds {E} passes goal most log (Err e) =
+SearchEnds _ goal bracket tol _ log (Ok s) =
+    (v : Float) × (s.f ≡ flipped goal (flipped goal v)) × Known s.t v log × Each (NotBetter goal s.t v) log × Settled goal bracket tol s.t v log
+SearchEnds {E} passes goal _ _ most log (Err e) =
     (operation : Name)
     × (((t : Float) × (cause : E) × (before : List (Float × Result (Float × Float) E)) × (log ≡ (t, Err cause) ∷ before) × (e ≡ called passes operation cause))
         ⊎ ((at : Float) × (lo : Float) × (hi : Float) × (v : Float) × Known at v log × (length log ≡ suc most)
             × (e ≡ solve-SolveError.Failed operation (solve-SolveFailure.BrentDidNotConverge most at (lo ∷ hi ∷ [])))))
 
 abbrev pub Searched {ℓ} : {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ)
-    → (passes : E → Bool) → Goal → (most : ℕ) (before : State)
+    → (passes : E → Bool) → Goal → (bracket : Bracket3) (tol : Float) (most : ℕ) (before : State)
     → Result Sample (solve-SolveError E) → (after : State) → Type ℓ
-Searched {E = E} post passes goal most before result after =
+Searched {E = E} post passes goal bracket tol most before result after =
     (log : List (Float × Result (Float × Float) E)) × Calls post before log after
-    × Lift {0, ℓ} ((length log ≤ suc most) × SearchEnds passes goal most log result)
+    × Lift {0, ℓ} ((length log ≤ suc most) × SearchEnds passes goal bracket tol most log result)
 
 -- ---- Bisection
 

@@ -1,19 +1,20 @@
 -- What the solver gives: a list of all calls of the caller's function, and where the parameter of the result is from.
-from Prim.Native.Nat use ℕ, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
 from Rattle.core.specs.Numbers.F64 use abs
 use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
 from Rattle.errors.specs use Name, called
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure
-from Rattle.local_solve1d.specs.Calls use Among, Bisects, Calls, Known
+from Rattle.local_solve1d.specs.Calls use Among, Bisects, Calls, Each, Known, NotBetter, Settled
+from Rattle.local_solve1d.specs.Closing use Closes
 from Rattle.local_solve1d.specs.Formulas use goal_of, state_at
-from Rattle.local_solve1d.types use Goal, IterationValue, Outcome, Sample, Solve1dState, SolverAlgorithm, TerminationReason
+from Rattle.local_solve1d.types use Bracket3, Goal, IterationValue, Outcome, Sample, Solve1dState, SolverAlgorithm, TerminationReason
 from Rattle.ranges.specs.Contracts use IfSome
 from Rattle.ranges.specs.Formulas use zero as nought
 from RattleFloats.Ieee use Float, le, lt
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from native.List use length
 from std.Bool use Bool, false, true, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use Lift, ◌⊎◌
 from std.Path use ◌≡◌
 
@@ -38,54 +39,132 @@ Opposite start log lo hi =
 abbrev pub SameSide : (a b : Float) → Type 0
 SameSide a b = ((lt a nought && lt nought b) ≡ false) × ((lt nought a && lt b nought) ≡ false)
 
+-- The size of the value `v` is not below the desired accuracy.
+abbrev pub Far : (desired v : Float) → Type 0
+Far desired v = lt (abs v) desired ≡ false
+
 -- What an oscillation knows of the two ends of its bisection. `seen t v` says that the function has the value `v` at `t`.
 -- The value at `lo` is not above 0 and the value at `hi` is above 0; or one end is a step of the iteration on the side of
 -- its last step `curr`, and the product of the values at `curr` and at a parameter between the steps was not above 0.
--- In the second case the two values can have the same sign: when the product is 0.
-abbrev pub Crossed : (seen : Float → Float → Type 0) → (lo hi : Sample) → Type 0
-Crossed seen lo hi =
+-- In the second case the two values can have the same sign: when the product is 0. The size of the value at that step was not below
+-- the desired accuracy: see `Far`.
+abbrev pub Crossed : (desired : Float) → (seen : Float → Float → Type 0) → (lo hi : Sample) → Type 0
+Crossed desired seen lo hi =
     seen lo.t lo.f × seen hi.t hi.f
     × (((le lo.f nought ≡ true) × (lt nought hi.f ≡ true))
         ⊎ ((mid : Sample) × (curr : Sample) × seen mid.t mid.f × seen curr.t curr.f × (le (Ops.◌*◌ mid.f curr.f) nought ≡ true)
-            × (((lt nought mid.f ≡ true) × (lt nought hi.f ≡ true) × SameSide lo.f curr.f)
-                ⊎ ((lt nought mid.f ≡ false) × (le lo.f nought ≡ true) × SameSide hi.f curr.f))))
+            × (((lt nought mid.f ≡ true) × (lt nought hi.f ≡ true) × SameSide lo.f curr.f × Far desired lo.f)
+                ⊎ ((lt nought mid.f ≡ false) × (le lo.f nought ≡ true) × SameSide hi.f curr.f × Far desired hi.f))))
 
--- The last work was a bisection with `steps` steps, and it gave `s`.
+-- The last work was a bisection with at most `steps` steps from `lo` and `hi`, and it gave `s`. `Closes` says what is near `s`: the value
+-- at `s` is 0 or the test of the caller accepts it; or `s` is one of two samples on the two sides of 0 (or their middle), whose distance
+-- is at most `part_left steps` of the distance of `lo` and `hi`, plus the roundings.
 abbrev pub Halved {ℓ} : {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ)
-    → (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) → (steps : ℕ) (before after : State)
+    → (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) → (seen : Float → Float → Type 0) → (steps : ℕ) (before after : State)
     → (holds : (earlier : List (Float × Result (Float × Float) E)) (lo hi s : Sample) → Type 0) → Type ℓ
-Halved {State} {E} post passes says steps before after holds =
+Halved {State} {E} post passes says seen steps before after holds =
     (lo : Sample) × (hi : Sample) × (s : Sample) × (middle : State) × (earlier : List (Float × Result (Float × Float) E))
     × Calls post before earlier middle × Bisects (Firsts post) passes says steps lo hi middle (Ok s) after
-    × Lift {0, ℓ} (holds earlier lo hi s)
+    × Lift {0, ℓ} (holds earlier lo hi s) × Closes says seen steps lo hi s
 
--- `t` is a root with the value `v`: a sample that converged or is small enough; or, for a search, a sample; or the end of the
--- bisection of an oscillation between two samples of `Crossed`; or the end of a bisection between two values of different
--- signs, that is small enough. Only the search and the bisection of an oscillation can give a root with a large value.
+-- A search with Brent's method looks for a minimum or a maximum, and not for a root. The part `searched` of the calls, which are one
+-- after the other, is such a search, and `t` is its end: the value there is `best`, no call of the search gave a better value, and
+-- `Settled` says how near to `t` the last call was. The function has a value at the two ends of the bracket of the search: by a call
+-- before the search, or by one of the samples `start`.
+abbrev pub Found : {E : Type 0} → (start : List (Float × Float)) → Goal → (tol t best : Float) → List (Float × Result (Float × Float) E) → Type 0
+Found {E} start goal tol t best log =
+    (bracket : Bracket3) × (searched : List (Float × Result (Float × Float) E)) × (earlier : List (Float × Result (Float × Float) E)) × (log ≡ searched ++ earlier)
+    × Known t best searched × Each (NotBetter goal t best) searched × Settled goal bracket tol t best searched
+    × ((v : Float) × Seen start earlier bracket.a v) × ((v : Float) × Seen start earlier bracket.c v)
+
+-- The search is the last work, and `v` is its value. Or there is one more call at its end, and `v` is the value of this call.
+abbrev pub FoundBy : {E : Type 0} → (start : List (Float × Float)) → Goal → (tol : Float) → List (Float × Result (Float × Float) E) → (t v : Float) → Type 0
+FoundBy {E} start goal tol log t v =
+    Found start goal tol t v log
+    ⊎ ((d : Float) × (best : Float) × (before : List (Float × Result (Float × Float) E)) × (log ≡ (t, Ok (v, d)) ∷ before) × Found start goal tol t best before)
+
+-- `t` is a root with the value `v`: a sample that converged or is small enough; or the end of a search with the tolerance `desired`:
+-- see `Found`; or the end of the bisection of an oscillation between two samples of `Crossed`; or the end of a bisection between two
+-- values of different signs, that is small enough. Only the search and the bisection of an oscillation can give a root with a large value.
 abbrev pub RootBy {ℓ} : {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ)
     → (passes : E → Bool) (says : Float → Float → Bool → Type ℓ) → SolverAlgorithm → (desired acceptable : Float)
     → (start : List (Float × Float)) (before : State) (log : List (Float × Result (Float × Float) E)) (after : State) (t v : Float) → Type ℓ
 RootBy post passes says algorithm desired acceptable start before log after t v =
     (Lift {0, ℓ} (Seen start log t v) × says t v true)
     ⊎ Lift {0, ℓ} (Seen start log t v
-        × ((lt (abs v) desired ≡ true) ⊎ (lt (abs v) acceptable ≡ true) ⊎ (le (abs v) acceptable ≡ true) ⊎ ((goal : Goal) × (goal_of algorithm ≡ Some goal))))
-    ⊎ Halved post passes says 40 before after (λ earlier lo hi s. Crossed (Seen start earlier) lo hi × (s.t ≡ t) × (s.f ≡ v))
-    ⊎ Halved post passes says 20 before after (λ earlier lo hi s. Opposite start earlier lo hi × (s.t ≡ t) × (s.f ≡ v) × (lt (abs s.f) acceptable ≡ true))
+        × ((lt (abs v) desired ≡ true) ⊎ (lt (abs v) acceptable ≡ true) ⊎ (le (abs v) acceptable ≡ true)
+            ⊎ ((goal : Goal) × (goal_of algorithm ≡ Some goal) × FoundBy start goal desired log t v)))
+    ⊎ Halved post passes says (Seen start log) 40 before after (λ earlier lo hi s. Crossed desired (Seen start earlier) lo hi × (s.t ≡ t) × (s.f ≡ v))
+    ⊎ Halved post passes says (Seen start log) 20 before after (λ earlier lo hi s. Opposite start earlier lo hi × (s.t ≡ t) × (s.f ≡ v) × (lt (abs s.f) acceptable ≡ true))
 
--- A parameter that is not a root is a sample, or the end of a bisection between two values of different signs.
+-- The value is not small enough for a root. (A value that is not a number is not small.)
+abbrev pub NotSmall : (acceptable v : Float) → Type 0
+NotSmall acceptable v = (lt (abs v) acceptable ≡ false) ⊎ (le (abs v) acceptable ≡ false)
+
+-- The count of the calls. The samples `start` are from one call or more before `log`, and they count as one.
+abbrev pub made : {E : Type 0} → (start : List (Float × Float)) → (log : List (Float × Result (Float × Float) E)) → ℕ
+made [] log = length log
+made (_ ∷ _) log = suc (length log)
+
+-- Why the iteration stops without a root. The calls `log`, with the last one first, are those of the iteration.
+-- 1. It made all the steps that it has: the first call and `most` more, or more than these.
+-- 2. The last call did not come nearer to 0: its value has the sign of a value before it, and its size is not smaller.
+-- 3. It came to a bound of the domain three times in sequence, or four calls in sequence gave no smaller size, or the steps oscillate.
+--    Each of these needs three calls or more. The clause does not say which one it is.
+-- 4. An oscillation started with two samples or more, and it made one call or more. This is not possible for a full solve, because its
+--    `start` is empty.
+abbrev pub GivesUp : {E : Type 0} → (most : ℕ) → (start : List (Float × Float)) → (log : List (Float × Result (Float × Float) E)) → Type 0
+GivesUp {E} most start log =
+    (most < made start log)
+    ⊎ ((t : Float) × (v : Float) × (d : Float) × (t' : Float) × (v' : Float) × (earlier : List (Float × Result (Float × Float) E))
+        × (log ≡ (t, Ok (v, d)) ∷ earlier) × Seen start earlier t' v' × (le (abs v') (abs v) ≡ true) × (lt nought (Ops.◌*◌ v v') ≡ true))
+    ⊎ (3 ≤ made start log)
+    ⊎ ((1 ≤ length log) × (2 ≤ length start))
+
+-- The latest sample: the last call gave it, or there is no call and it is the first of the samples `start`.
+abbrev pub Newest : {E : Type 0} → (start : List (Float × Float)) → (log : List (Float × Result (Float × Float) E)) → (t v : Float) → Type 0
+Newest {E} start log t v =
+    ((d : Float) × (earlier : List (Float × Result (Float × Float) E)) × (log ≡ (t, Ok (v, d)) ∷ earlier))
+    ⊎ ((log ≡ []) × (older : List (Float × Float)) × (start ≡ (t, v) ∷ older))
+
+-- The iteration made the calls `steps` and stopped at its last sample, which is the value `v` at `t`. If there are calls after `steps`, the
+-- last one gave an error: they are the calls of a bisection without a result.
+abbrev pub Halts : {E : Type 0} → (most : ℕ) → (start : List (Float × Float)) → (log : List (Float × Result (Float × Float) E)) → (t v : Float) → Type 0
+Halts {E} most start log t v =
+    (later : List (Float × Result (Float × Float) E)) × (steps : List (Float × Result (Float × Float) E)) × (log ≡ later ++ steps)
+    × ((later ≡ []) ⊎ ((at : Float) × (cause : E) × (before : List (Float × Result (Float × Float) E)) × (later ≡ (at, Err cause) ∷ before)))
+    × Newest start steps t v × GivesUp most start steps
+
+-- The cause of a parameter that is not a root: the value there is not small enough. The parameter is the last sample of the iteration, or
+-- the end of a bisection between two values of different signs. The iteration made the calls `earlier` before this bisection.
+--
+-- `Closes` can say that the test of the caller accepted the end of this bisection: the solver does not call the result a root also then.
+-- An example in Rust: the test accepts only the parameters in [0.3, 0.4], and the function has the values and derivatives (-1, 1), (2, 1),
+-- (-3, -3), (-4, 1) at 0, 1, -1, -2, and (5, 1) at all others. From 0 without bounds, the last call is at 0.3333333333333333, the test
+-- accepts it, and the result is `Best(0.3333333333333333)`.
+--
+-- `GivesUp` says why the iteration stopped, and thus `Best` after one call is possible only if `most` is 0. The value at `t` is not always
+-- the nearest to 0 of all calls: in the example, the value at 0 is -1, and the value at the result is 5.
 abbrev pub BestBy {ℓ} : {State E : Type 0} (post : State → Float → Result (Float × Float) E → State → Type ℓ)
     → (passes : E → Bool) (says : Float → Float → Bool → Type ℓ)
+    → (acceptable : Float) (most : ℕ)
     → (start : List (Float × Float)) (before : State) (log : List (Float × Result (Float × Float) E)) (after : State) (t v : Float) → Type ℓ
-BestBy post passes says start before log after t v =
-    Lift {0, ℓ} (Seen start log t v)
-    ⊎ Halved post passes says 20 before after (λ earlier lo hi s. Opposite start earlier lo hi × (s.t ≡ t) × (s.f ≡ v))
+BestBy {E = E} post passes says acceptable most start before log after t v =
+    Lift {0, ℓ} (NotSmall acceptable v)
+    × (Lift {0, ℓ} (Halts most start log t v)
+        ⊎ Halved post passes says (Seen start log) 20 before after (λ earlier lo hi s. Opposite start earlier lo hi × (s.t ≡ t) × (s.f ≡ v)
+            × GivesUp most start earlier × (later : List (Float × Result (Float × Float) E)) × (log ≡ later ++ earlier)))
 
--- An error is that of the last call, or it says that a search came to the limit of its iterations.
-abbrev pub ErrorBy : {E : Type 0} → (passes : E → Bool) → (most : ℕ) → List (Float × Result (Float × Float) E) → solve-SolveError E → Type 0
-ErrorBy {E} passes most log e =
+-- An error is that of the last call, or it says that a search came to the limit of its iterations. The second is possible only for an
+-- algorithm that looks for a minimum or a maximum, and only after `most + 1` calls of the search, which are the last calls: `at` is one
+-- of them.
+abbrev pub ErrorBy : {E : Type 0} → (passes : E → Bool) → SolverAlgorithm → (most : ℕ) → List (Float × Result (Float × Float) E) → solve-SolveError E → Type 0
+ErrorBy {E} passes algorithm most log e =
     ((t : Float) × (cause : E) × (before : List (Float × Result (Float × Float) E)) × (log ≡ (t, Err cause) ∷ before)
         × ((e ≡ solve-SolveError.Eval cause) ⊎ ((operation : Name) × (e ≡ called passes operation cause))))
-    ⊎ ((operation : Name) × (at : Float) × (lo : Float) × (hi : Float) × (v : Float) × Known at v log
+    ⊎ ((operation : Name) × (at : Float) × (lo : Float) × (hi : Float) × (v : Float)
+        × (searched : List (Float × Result (Float × Float) E)) × (earlier : List (Float × Result (Float × Float) E)) × (log ≡ searched ++ earlier)
+        × (length searched ≡ suc most) × Known at v searched × ((goal : Goal) × (goal_of algorithm ≡ Some goal))
         × (e ≡ solve-SolveError.Failed operation (solve-SolveFailure.BrentDidNotConverge most at (lo ∷ hi ∷ []))))
 
 -- One more promise on the parameter of the result and its value.
@@ -100,8 +179,8 @@ Solves {E = E} post passes says algorithm desired acceptable also most limit sta
     × elim result [
         | Ok (Outcome.Root t) ↦ (v : Float) × RootBy post passes says algorithm desired acceptable start before log after t v
               × also (Seen start log) (Outcome.Root t) v
-        | Ok (Outcome.Best t) ↦ (v : Float) × BestBy post passes says start before log after t v × also (Seen start log) (Outcome.Best t) v
-        | Err e ↦ Lift {0, ℓ} (ErrorBy passes most log e)
+        | Ok (Outcome.Best t) ↦ (v : Float) × BestBy post passes says acceptable most start before log after t v × also (Seen start log) (Outcome.Best t) v
+        | Err e ↦ Lift {0, ℓ} (ErrorBy passes algorithm most log e)
     ]
 
 abbrev pub nothing {ℓ} : Also {ℓ}
@@ -119,10 +198,10 @@ samples st prev = (st.curr.t, st.curr.f) ∷ (prev.t, prev.f) ∷ listed st.lowe
 
 -- A bracket is a sample: the value at `lower` is below 0 and the value at `upper` is above 0. An oscillation that found a
 -- change of the sign leaves its two ends: see `Crossed`.
-abbrev pub Brackets : (seen : Float → Float → Type 0) → (lower upper : Option Sample) → Type 0
-Brackets seen lower upper =
+abbrev pub Brackets : (desired : Float) → (seen : Float → Float → Type 0) → (lower upper : Option Sample) → Type 0
+Brackets desired seen lower upper =
     (IfSome (λ s. (lt s.f nought ≡ true) × seen s.t s.f) lower × IfSome (λ s. (lt nought s.f ≡ true) × seen s.t s.f) upper)
-    ⊎ ((lo : Sample) × (hi : Sample) × (lower ≡ Some lo) × (upper ≡ Some hi) × Crossed seen lo hi)
+    ⊎ ((lo : Sample) × (hi : Sample) × (lower ≡ Some lo) × (upper ≡ Some hi) × Crossed desired seen lo hi)
 
 -- The state holds the result and its value.
 abbrev pub Holds : Solve1dState → (t v : Float) → Type 0
@@ -138,14 +217,14 @@ Silent first last = (last.found_accuracy ≡ first.found_accuracy) × (last.term
 abbrev pub Leaves {ℓ} : (says : Float → Float → Bool → Type ℓ) → SolverAlgorithm → (desired acceptable : Float)
     → (first last : Solve1dState) → Also {ℓ}
 Leaves says algorithm desired acceptable first last seen (Outcome.Root t) v =
-    Lift {0, ℓ} (Brackets seen last.lower last.upper)
+    Lift {0, ℓ} (Brackets desired seen last.lower last.upper)
     × ( (Lift {0, ℓ} (Holds last t v × (last.found_accuracy ≡ Some v)) × (
             (Lift {0, ℓ} (last.termination_reason ≡ TerminationReason.FoundAnswerConverged) × (Lift {0, ℓ} (lt (abs v) desired ≡ true) ⊎ says t v true))
             ⊎ Lift {0, ℓ} ((last.termination_reason ≡ TerminationReason.FoundAnswerClose) × (lt (abs v) desired ≡ false))))
         ⊎ Lift {0, ℓ} (Silent first last × (Holds last t v
             ⊎ ((goal : Goal) × (goal_of algorithm ≡ Some goal) × seen last.curr.t last.curr.f))) )
 Leaves says algorithm desired acceptable first last seen (Outcome.Best t) v =
-    Lift {0, ℓ} (Brackets seen last.lower last.upper × Holds last t v
+    Lift {0, ℓ} (Brackets desired seen last.lower last.upper × Holds last t v
         × ( ((last.found_accuracy ≡ Some v) × (lt (abs v) acceptable ≡ false)
                 × ((last.termination_reason ≡ first.termination_reason) ⊎ (last.termination_reason ≡ TerminationReason.OutOfBounds)
                     ⊎ (last.termination_reason ≡ TerminationReason.UnableToConverge)))

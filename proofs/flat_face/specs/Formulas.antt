@@ -8,11 +8,11 @@ from Rattle.datum.types use DatumError
 from Rattle.extents.specs.Formulas use apart2, empty2, finished2, grown2, middle2, point2
 from Rattle.extents.types use Extent2d, Hull2d
 from Rattle.flat_face.types use FlatOutline, FlushTarget, Rim
-from Rattle.vectors.specs.Formulas use dot, gap, moved, one, reversed, zero
+from Rattle.vectors.specs.Formulas use dot, gap, has_unit, moved, one, reversed, scaled, unit, zero
 from Rattle.vectors.types use Point2, Point3, UnitVec3, Vec3
-from RattleFloats.Ieee use Float, finite, le, lt
+from RattleFloats.Ieee use Float, finite, is_nan, le, lt
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
-from std.Bool use Bool, cond, ◌&&◌
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌
 
 abbrev pub bind : {A B : Type 0} → Option A → (A → Option B) → Option B
@@ -72,8 +72,17 @@ abbrev pub hull_from : Hull2d → List (Point2 Float) → Hull2d
 hull_from h [] = h
 hull_from h (p ∷ ps) = hull_from (grown2 h p) ps
 
+-- One of the points has a NaN.
+abbrev pub any_nan : List (Point2 Float) → Bool
+any_nan [] = false
+any_nan (p ∷ ps) = (is_nan p.x || is_nan p.y) || any_nan ps
+
+-- The box of the points. There is none if one of them has a NaN.
+abbrev pub boxed : List (Point2 Float) → Option Extent2d
+boxed ps = cond (any_nan ps) None (finished2 (hull_from empty2 ps))
+
 abbrev pub shadow : FlatOutline → Frame → Option Extent2d
-shadow o f = finished2 (hull_from empty2 (cover o f))
+shadow o f = boxed (cover o f)
 
 abbrev pub moved_rim : Vec3 Float → Rim → Rim
 moved_rim by r = record { centre = moved r.centre by; radius = r.radius }
@@ -99,12 +108,24 @@ centre o = bind (flush_target o) λ t. if_finite (at_middle t)
 
 -- ---- The gap
 
+-- 6 * f64::EPSILON.
+abbrev pub cos_rounding : Float
+cos_rounding = lit 4384254237245177856
+
+-- The two vectors have a direction, and the rounded cosine of their unit vectors is at most the rounded `facing - 1`, plus
+-- the part for the rounding. For a `facing` that is a NaN this is false.
+abbrev pub opposite : Vec3 Float → Vec3 Float → Float → Bool
+opposite n z facing = has_unit n && has_unit z && le (dot (unit n) (unit z)) ((facing - one) + cos_rounding)
+
+-- The gap of a moved outline `m` that looks at the target.
+abbrev pub gap_of : FlatOutline → FlushTarget → Option Float
+gap_of m t =
+    bind (shadow m t.plane) λ e.
+      cond (apart2 e t.shadow zero) None
+        (bind (anchor m) λ p. cond (finite (local t.plane p).z) (Some (local t.plane p).z) None)
+
 abbrev pub flush_gap : FlatOutline → Vec3 Float → FlushTarget → Float → Option Float
-flush_gap o by t facing =
-    cond (lt (facing - one) (dot o.normal.field-0 t.plane.z.field-0)) None
-      (bind (shadow (moved_by by o) t.plane) λ e.
-        cond (apart2 e t.shadow zero) None
-          (bind (anchor (moved_by by o)) λ p. cond (finite (local t.plane p).z) (Some (local t.plane p).z) None))
+flush_gap o by t facing = cond (opposite o.normal.field-0 t.plane.z.field-0 facing) (gap_of (moved_by by o) t) None
 
 abbrev pub looks_the_same_way : Frame → Point3 Float → UnitVec3 → Float → Float → Bool
 looks_the_same_way f p n least_cos height =
@@ -123,3 +144,10 @@ is_level n z = le (one - parallel) (abs (dot n z))
 -- The side of the target that the face already looks to.
 abbrev pub facing_side : Vec3 Float → Vec3 Float → Vec3 Float
 facing_side n z = cond (lt (dot n z) zero) (reversed z) z
+
+-- The offset of a parallel target, and the move after a turn.
+abbrev pub offset_to : Point3 Float → UnitVec3 → Frame → Float
+offset_to at n t = dot (gap t.origin at) n.field-0
+
+abbrev pub move_to : Point3 Float → UnitVec3 → Frame → Vec3 Float
+move_to at n t = scaled (facing_side n.field-0 t.z.field-0) (dot (gap t.origin at) (facing_side n.field-0 t.z.field-0))

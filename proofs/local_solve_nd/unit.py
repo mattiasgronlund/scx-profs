@@ -18,6 +18,9 @@ UNIT = Unit(
     functions={
             ("lib", "<Residual as ConvergedNd<N>>::solved"): "nd",
             ("lib", "<Residual as ConvergedNd<N>>::guess_converged"): "nd",
+            ("lib", "<F as ConvergedNd<N>>::solved"): "nd",
+            ("lib", "<F as ConvergedNd<N>>::guess_converged"): "nd",
+            ("lib", "LocalSolveNd::solve"): "nd",
             ("lib", "is_bad_jacobian"): "nd",
             ("lib", "Outcome::into_value"): "nd",
             ("lib", "Outcome::value"): "nd",
@@ -63,17 +66,7 @@ UNIT = Unit(
     traits={("lib", "ConvergedNd"): ("nd", ("solved", "guess_converged"), ())},
     impls={
         ("lib", "<Residual as ConvergedNd<N>>"): ("nd", ()),
+        ("lib", "<F as ConvergedNd<N>>"): ("nd", ()),
         ("lib", "<LocalSolveNd<N> as Default>"): ("nd", ()),
-    },
-    different={
-        ("lib", "LocalSolveNd::solve"): ("nd", "`for i in 0..N` with `counts[i]`, `domain[i]` and `step[i]` stands for the `zip` of the three arrays"),
-    },
-    unlike={
-        ("lib", "impl for <F as ConvergedNd<N>>"): ("nd", "Rattle has `F: for<'a, 'b> Fn<(&'a [f64; N], &'b [f64; N]), Output = bool>` for `F: Fn(&[f64; N], &[f64; N]) -> bool`"),
-    },
-    helpers={
-        ("lib", "fn <F as ConvergedNd<N>>::solved"): "the `impl` is in `unlike`",
-        ("lib", "fn <F as ConvergedNd<N>>::guess_converged"): "the `impl` is in `unlike`",
-        ("lib", "const THOUSANDTH"): "a name for `0.001`: only a function of `different` uses it",
     },
 )
