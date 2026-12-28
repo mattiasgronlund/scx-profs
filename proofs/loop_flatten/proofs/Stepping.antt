@@ -1,0 +1,288 @@
+-- One round for one corner: the planes that hold it, and the float mean of its projections near the exact one.
+mod Stepping where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp
+from Rattle.loop_flatten.crate.proofs.Area use nat_suc
+from Rattle.loop_flatten.crate.proofs.Exactly use measured
+from Rattle.loop_flatten.crate.proofs.Potential use back, nx, ny, nz
+from Rattle.loop_flatten.specs.Contracts use height, index_in
+from Rattle.loop_flatten.specs.Counts use corners
+from Rattle.loop_flatten.specs.Exact use Every, Within, exact_height, total
+from Rattle.loop_flatten.specs.Moves use Share, as_float, averaged, nothing, one_more, projected, ring_share, share
+from Rattle.loop_flatten.types use Flat, LoopPlane
+from Rattle.vectors.specs.Contracts use FiniteP, FiniteV, IsNearUnit
+from Rattle.vectors.specs.Formulas use zero as nought
+from Rattle.vectors.specs.Lemmas.Finite use zero_is
+from Rattle.vectors.specs.Lemmas.Near use product, sides, small
+from Rattle.vectors.specs.Lemmas.Steps use At, held, minus_at, own, plus_at, times_at, widen
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use div_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Whole use of_int_exact
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, val
+from RattleIntegers.Integer use pos
+from native.List use length
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use //_nonneg, mul-inv, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The planes that hold the corner `i`, one for each time that a ring has it
+
+abbrev pub ring_hits : LoopPlane → (i : ℕ) → List ℕ → List LoopPlane → List LoopPlane
+ring_hits _ _ [] rest = rest
+ring_hits plane i (j ∷ ring) rest = cond (is_eq (nat_cmp j i)) (plane ∷ ring_hits plane i ring rest) (ring_hits plane i ring rest)
+
+abbrev pub hits : (i : ℕ) → List Flat → List LoopPlane
+hits _ [] = []
+hits i (l ∷ loops) = ring_hits l.plane i l.ring (hits i loops)
+
+abbrev pub add_plane : Point3 Float → Share → LoopPlane → Share
+add_plane p s plane = one_more plane p s
+
+ring_share_is : (plane : LoopPlane) (i : ℕ) (p : Point3 Float) (ring : List ℕ) (rest : List LoopPlane) (s : Share)
+    → foldl (add_plane p) s (ring_hits plane i ring rest) ≡ foldl (add_plane p) (ring_share plane i p s ring) rest
+ring_share_is _ _ _ [] _ _ = refl
+ring_share_is plane i p (j ∷ ring) rest s = one (is_eq (nat_cmp j i)) (ring_share_is plane i p ring rest) where
+  one : (b : Bool) → ((s : Share) → foldl (add_plane p) s (ring_hits plane i ring rest) ≡ foldl (add_plane p) (ring_share plane i p s ring) rest)
+      → foldl (add_plane p) s (cond b (plane ∷ ring_hits plane i ring rest) (ring_hits plane i ring rest))
+        ≡ foldl (add_plane p) (ring_share plane i p (cond b (one_more plane p s) s) ring) rest
+  one true next = next (one_more plane p s)
+  one false next = next s
+
+pub share_is : (i : ℕ) (p : Point3 Float) (s : Share) (loops : List Flat) → share i p s loops ≡ foldl (add_plane p) s (hits i loops)
+share_is _ _ _ [] = refl
+share_is i p s (l ∷ loops) = share_is i p (ring_share l.plane i p s l.ring) loops ∙ sym (ring_share_is l.plane i p l.ring (hits i loops) s)
+
+ring_hits_few : (plane : LoopPlane) (i : ℕ) (ring : List ℕ) (rest : List LoopPlane) → length (ring_hits plane i ring rest) ≤ℕ length ring +ℕ length rest
+ring_hits_few _ _ [] _ = omega
+ring_hits_few plane i (j ∷ ring) rest = one (is_eq (nat_cmp j i)) (ring_hits_few plane i ring rest) where
+  one : (b : Bool) → length (ring_hits plane i ring rest) ≤ℕ length ring +ℕ length rest
+      → length (cond b (plane ∷ ring_hits plane i ring rest) (ring_hits plane i ring rest)) ≤ℕ suc (length ring) +ℕ length rest
+  one true few = omega only few
+  one false few = omega only few
+
+pub hits_few : (i : ℕ) (loops : List Flat) → length (hits i loops) ≤ℕ corners loops
+hits_few _ [] = omega
+hits_few i (l ∷ loops) = let a = ring_hits_few l.plane i l.ring (hits i loops) in let b = hits_few i loops in omega only (a, b)
+
+-- A fact on the plane of each loop that has the corner
+abbrev pub Holds : (i : ℕ) → (LoopPlane → Type 0) → Flat → Type 0
+Holds i P l = index_in i l.ring ≡ true → P l.plane
+
+ring_hits_all : (i : ℕ) (P : LoopPlane → Type 0) (plane : LoopPlane) (ring : List ℕ) (rest : List LoopPlane)
+    → (index_in i ring ≡ true → P plane) → Every P rest → Every P (ring_hits plane i ring rest)
+ring_hits_all _ _ _ [] _ _ all = all
+ring_hits_all i P plane (j ∷ ring) rest has all = one (is_eq (nat_cmp j i)) has (λ has. ring_hits_all i P plane ring rest has all) where
+  one : (b : Bool) → (cond b true (index_in i ring) ≡ true → P plane)
+      → ((index_in i ring ≡ true → P plane) → Every P (ring_hits plane i ring rest))
+      → Every P (cond b (plane ∷ ring_hits plane i ring rest) (ring_hits plane i ring rest))
+  one true has next = (has refl, next (λ _. has refl))
+  one false has next = next has
+
+pub hits_all : (i : ℕ) (P : LoopPlane → Type 0) (loops : List Flat) → Every (Holds i P) loops → Every P (hits i loops)
+hits_all _ _ [] _ = tt
+hits_all i P (l ∷ loops) (first, rest) = ring_hits_all i P l.plane l.ring (hits i loops) first (hits_all i P loops rest)
+
+-- ---- The floats of one round
+
+-- What a plane must have: a near-unit normal, and a centre of at most twice the size `m`
+abbrev pub Usual : ℚ → LoopPlane → Type 0
+Usual m l = FiniteV l.normal × IsNearUnit l.normal × Within (nat 2 * m) l.at
+
+mod _ (m : ℚ) (low : 1 // (2 ^ 200) ≤ m) (high : m ≤ nat (2 ^ 400)) (K : ℚ) (K1 : 𝟙 ≤ K) (K2 : K ≤ nat (2 ^ 20)) where
+  m0 : 𝟘 ≤ m
+  m0 = lin (low & //_nonneg 1 (2 ^ 200)) (reify atom) unfold follows in tt
+
+  -- The size of a projection, its error, and the error of a term of the sum
+  abbrev B : ℚ
+  B = nat 16 * m
+  abbrev E0 : ℚ
+  E0 = 1 // (2 ^ 44) * m
+  abbrev E1 : ℚ
+  E1 = 1 // (2 ^ 48) * ((nat 16 + K) * m)
+
+  Km : 𝟘 ≤ K * m
+  Km = lin (K1 ✕ m0 & m0) (reify atom) unfold follows in tt
+
+  height_at : (l : LoopPlane) (p : Point3 Float) → Usual m l → Within (nat 2 * m) p → At (height l p) (exact_height l p) (nat 13 * m) (1 // (2 ^ 46) * m)
+  height_at l p (N, fine, at) here =
+      let (H, near) = measured l p (nat 2 * m) (lin (high & m0) (reify atom) unfold follows in tt) N fine at here in
+      let (n1, n2, n3) = sides l.normal fine in
+      let part : (n x o : ℚ) → abs n ≤ 𝟙 + 1 // (2 ^ 40) → abs x ≤ nat 2 * m → abs o ≤ nat 2 * m → abs (n * (x - o)) ≤ (𝟙 + 1 // (2 ^ 40)) * (nat 4 * m) =
+        λ n x o n_few x_few o_few.
+          let (a, b) = small _ _ x_few in
+          let (c, d) = small _ _ o_few in
+          product n (x - o) (𝟙 + 1 // (2 ^ 40)) (nat 4 * m) n_few
+            (Order.abs-≤ ℚ_algebra _ _ (lin (a & d) (reify atom) unfold follows in tt) (lin (b & c) (reify atom) unfold follows in tt))
+            (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) in
+      let (a1, b1) = small _ _ (part (val l.normal.x) (val p.x) (val l.at.x) n1 here.1 at.1) in
+      let (a2, b2) = small _ _ (part (val l.normal.y) (val p.y) (val l.at.y) n2 here.2 at.2) in
+      let (a3, b3) = small _ _ (part (val l.normal.z) (val p.z) (val l.at.z) n3 here.3 at.3) in
+      ( H
+      , Order.abs-≤ ℚ_algebra _ _ (lin (a1 & a2 & a3 & m0) (reify atom) unfold follows in tt) (lin (b1 & b2 & b3 & m0) (reify atom) unfold follows in tt)
+      , lin (near & low & m0) (reify atom) unfold follows in tt )
+
+  -- One coordinate of the projection
+  moved_at : (x n h : Float) (H : ℚ) → IsFinite x → abs (val x) ≤ nat 2 * m → IsFinite n → abs (val n) ≤ 𝟙 + 1 // (2 ^ 40)
+      → At h H (nat 13 * m) (1 // (2 ^ 46) * m) → At (Ops.◌-◌ x (Ops.◌*◌ n h)) (val x - H * val n) B E0
+  moved_at x n h H X x_few N n_few at =
+      let one = times_at n h (val n) H (𝟙 + 1 // (2 ^ 40)) (nat 13 * m) 𝟘 (1 // (2 ^ 46) * m) (1 // (2 ^ 45) * m) (own n _ N n_few) at
+        (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin m0 (reify atom) unfold follows in tt)
+        (lin (high & m0) (reify atom) unfold follows in tt) (lin (low & m0) (reify atom) unfold follows in tt) in
+      let two = minus_at x (Ops.◌*◌ n h) (val x) (val n * H) (nat 2 * m) ((𝟙 + 1 // (2 ^ 40)) * (nat 13 * m)) 𝟘 (1 // (2 ^ 45) * m) E0 (own x _ X x_few) one
+        (lin (high & m0) (reify atom) unfold follows in tt) (lin (low & m0) (reify atom) unfold follows in tt) in
+      let same : val x - val n * H ≡ val x - H * val n = ring (reify atom) unfold alike in tt in
+      subst (λ r. At (Ops.◌-◌ x (Ops.◌*◌ n h)) r B E0) same
+        (widen _ _ _ _ _ _ two (lin m0 (reify atom) unfold follows in tt) (lin m0 (reify atom) unfold follows in tt))
+
+  sum_at : (s x : Float) (r y c : ℚ) → 𝟘 ≤ c → c + 𝟙 ≤ K → At x y B E0 → At s r (c * B) (c * E1) → At (Ops.◌+◌ s x) (r + y) ((c + 𝟙) * B) ((c + 𝟙) * E1)
+  sum_at s x r y c c0 few X at =
+      let cm : 𝟘 ≤ c * m = lin (c0 ✕ m0) (reify atom) unfold follows in tt in
+      let cK : c * (K * m) ≤ nat (2 ^ 20) * (K * m) = lin (few ✕ Km & K2 ✕ Km & Km) (reify atom) unfold follows in tt in
+      let cK0 : 𝟘 ≤ c * (K * m) = lin (c0 ✕ Km) (reify atom) unfold follows in tt in
+      let facts = (few ✕ m0) & (K2 ✕ m0) & (K1 ✕ m0) & cK & cK0 & Km & cm & low & m0 & high in
+      widen _ _ _ _ _ _
+        (plus_at s x r y (c * B) B (c * E1) E0 ((c + 𝟙) * E1) at X
+          (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))
+        (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+
+  -- The mean, from the sum
+  mean_at : (s n : Float) (r : ℚ) → IsFinite n → val n ≡ K → At s r (K * B) (K * E1)
+      → IsFinite (Ops.◌/◌ s n) × (abs (val (Ops.◌/◌ s n) * K - r) ≤ K * (1 // (2 ^ 48) * ((nat 17 + K) * m)))
+  mean_at s n r N n_is at =
+      let R = inv K in
+      let nonzero : ¬ (K ≡ 𝟘) = λ is. lin (K1 & is) (reify atom) unfold follows in tt in
+      let unit = mul-inv K nonzero in
+      let K0 : 𝟘 ≤ K = lin K1 (reify atom) unfold follows in tt in
+      let R0 : 𝟘 ≤ R = elim (≤_dec 𝟘 R) [
+        | inl h ↦ h
+        | inr h ↦ absurd (lin (unit & h & h ✕ K0) (reify atom) unfold follows in tt)
+      ] in
+      let S = B + E1 in
+      let gm = K2 ✕ m0 in
+      let a = val s in
+      let X = a * R in
+      let a_few : abs a ≤ K * S = lin (held s r (K * B) (K * E1) at) (reify atom) unfold follows in tt in
+      let X_is : abs X ≡ abs a * R = Order.abs-mul ℚ_algebra a R ∙ ap (λ n. abs a * n) (Order.abs_of_nonneg ℚ_algebra R R0) in
+      let X_few : abs X ≤ S = lin (X_is & a_few ✕ R0 & ap (λ n. S * n) unit) (reify atom) unfold follows in tt in
+      let X_small : abs X ≤ nat 17 * m = lin (X_few & gm & m0) (reify atom) unfold follows in tt in
+      let (D, is) = div_val binary64 s n at.0 N (λ h. nonzero (sym n_is ∙ h)) (in_range _
+        (subst (λ k. abs (a * inv k) ≤ nat (2 ^ 1020)) (sym n_is) (lin (X_small & high & m0) (reify atom) unfold follows in tt))) in
+      let value = is ∙ ap (λ k. fl binary64 (a * inv k)) n_is in
+      let (p, q) = fl_error binary64 X in
+      let (d1, d2) = small _ _ at.2 in
+      let back : X * K ≡ a = lin (ap (λ n. a * n) unit) (reify atom) unfold follows in tt in
+      let facts = X_small ✕ K0 & low ✕ K0 & Km & back in
+      ( D
+      , Order.abs-≤ ℚ_algebra _ _ (lin (ap (λ n. n * K) value & p ✕ K0 & d1 & facts) (reify atom) unfold follows in tt)
+          (lin (ap (λ n. n * K) value & q ✕ K0 & d2 & facts) (reify atom) unfold follows in tt) )
+
+  -- The sum over the planes, along one axis
+  mod _ (p : Point3 Float) (here : Within (nat 2 * m) p) (part : Vec3 Float → Float) (x : ℚ) (n : LoopPlane → ℚ)
+      (one : (l : LoopPlane) (s : Share) (r c : ℚ) → 𝟘 ≤ c → c + 𝟙 ≤ K → Usual m l → At (part s.0) r (c * B) (c * E1)
+        → At (part (one_more l p s).0) (r + (x - exact_height l p * n l)) ((c + 𝟙) * B) ((c + 𝟙) * E1)) where
+    walk : (planes : List LoopPlane) (s : Share) (r c : ℚ) → 𝟘 ≤ c → c + nat (length planes) ≤ K → Every (Usual m) planes → At (part s.0) r (c * B) (c * E1)
+        → At (part (foldl (add_plane p) s planes).0) (r + (nat (length planes) * x - back n p planes)) ((c + nat (length planes)) * B) ((c + nat (length planes)) * E1)
+    walk [] s r c _ _ _ at =
+        let same_r : r ≡ r + (nat 0 * x - 𝟘) = ring (reify atom) unfold alike in tt in
+        let same_c : c ≡ c + nat 0 = ring (reify atom) unfold alike in tt in
+        subst₂ (λ r c. At (part s.0) r (c * B) (c * E1)) same_r same_c at
+    walk (l ∷ planes) s r c c0 few (usual, rest) at =
+        let more = nat_suc (length planes) in
+        let k0 = //_nonneg (length planes) 1 in
+        let h = exact_height l p * n l in
+        let g = back n p planes in
+        let next = one l s r c c0 (lin (few & more & k0) (reify atom) unfold follows in tt) usual at in
+        let last = walk planes (one_more l p s) (r + (x - h)) (c + 𝟙) (lin c0 (reify atom) unfold follows in tt) (lin (few & more) (reify atom) unfold follows in tt) rest next in
+        let same_r : r + (x - h) + (nat (length planes) * x - g) ≡ r + (nat (suc (length planes)) * x - (h + g)) = lin (ap (λ k. k * x) more) (reify atom) unfold follows in tt in
+        let same_c : c + 𝟙 + nat (length planes) ≡ c + nat (suc (length planes)) = lin more (reify atom) unfold follows in tt in
+        subst₂ (λ r c. At (part (foldl (add_plane p) (one_more l p s) planes).0) r (c * B) (c * E1)) same_r same_c last
+
+count_is : (p : Point3 Float) (planes : List LoopPlane) (s : Share) → (foldl (add_plane p) s planes).1 ≡ s.1 +ℕ length planes
+count_is _ [] _ = omega
+count_is p (l ∷ planes) s = let next = count_is p planes (one_more l p s) in omega only next
+
+-- The new place of the corner is finite, and it is near the exact mean of the projections. `error` is for each axis.
+abbrev pub IsMean : ℚ → Point3 Float → Point3 Float → List LoopPlane → Type 0
+IsMean m p q planes =
+    let n = nat (length planes) in
+    let e = 1 // (2 ^ 48) * ((nat 17 + n) * m) in
+    FiniteP q
+    × (abs (val q.x * n - (val p.x * n - back nx p planes)) ≤ n * e)
+    × (abs (val q.y * n - (val p.y * n - back ny p planes)) ≤ n * e)
+    × (abs (val q.z * n - (val p.z * n - back nz p planes)) ≤ n * e)
+
+pub mean_is : (m : ℚ) → 1 // (2 ^ 200) ≤ m → m ≤ nat (2 ^ 400) → (p : Point3 Float) → Within (nat 2 * m) p
+    → (planes : List LoopPlane) → 1 ≤ℕ length planes → length planes ≤ℕ 2 ^ 20 → Every (Usual m) planes
+    → IsMean m p (averaged (foldl (add_plane p) nothing planes) p) planes
+mean_is m low high p here planes some few usual = by_count (foldl (add_plane p) nothing planes) refl
+  where
+    K : ℚ
+    K = nat (length planes)
+
+    K1 : 𝟙 ≤ K
+    K1 = QL.nat_mono 1 (length planes) some
+
+    K2 : K ≤ nat (2 ^ 20)
+    K2 = QL.nat_mono (length planes) (2 ^ 20) few
+
+    Ends : (Vec3 Float → Float) → ℚ → (LoopPlane → ℚ) → Vec3 Float → Type 0
+    Ends part x n s = At (part s) (x * K - back n p planes) (K * (nat 16 * m)) (K * (1 // (2 ^ 48) * ((nat 16 + K) * m)))
+
+    axis : (part : Vec3 Float → Float) (x : ℚ) (n : LoopPlane → ℚ) → part (let (v, _) = nothing in v) ≡ nought
+        → ((l : LoopPlane) (s : Share) (r c : ℚ) → 𝟘 ≤ c → c + 𝟙 ≤ K → Usual m l
+          → At (part s.0) r (c * (nat 16 * m)) (c * (1 // (2 ^ 48) * ((nat 16 + K) * m)))
+          → At (part (one_more l p s).0) (r + (x - exact_height l p * n l)) ((c + 𝟙) * (nat 16 * m)) ((c + 𝟙) * (1 // (2 ^ 48) * ((nat 16 + K) * m))))
+        → Ends part x n (foldl (add_plane p) nothing planes).0
+    axis part x n begins one =
+        let z = zero_is.1 in
+        let first : At nought 𝟘 (𝟘 * (nat 16 * m)) (𝟘 * (1 // (2 ^ 48) * ((nat 16 + K) * m))) =
+          (zero_is.0, Order.abs-≤ ℚ_algebra _ _ (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+          , Order.abs-≤ ℚ_algebra _ _ (lin z (reify atom) unfold follows in tt) (lin z (reify atom) unfold follows in tt)) in
+        let last = walk m low high K K1 K2 p here part x n one planes nothing 𝟘 𝟘 (//_nonneg 0 1) (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) usual
+          (subst (λ f. At f 𝟘 (𝟘 * (nat 16 * m)) (𝟘 * (1 // (2 ^ 48) * ((nat 16 + K) * m)))) (sym begins) first) in
+        let g = back n p planes in
+        subst₂ (λ r c. At (part (foldl (add_plane p) nothing planes).0) r (c * (nat 16 * m)) (c * (1 // (2 ^ 48) * ((nat 16 + K) * m))))
+          (let same : 𝟘 + (K * x - g) ≡ x * K - g = ring (reify atom) unfold alike in tt in same)
+          (let same : 𝟘 + K ≡ K = ring (reify atom) unfold alike in tt in same) last
+
+    ends_x : Ends (λ v. v.x) (val p.x) nx (foldl (add_plane p) nothing planes).0
+    ends_x = axis (λ v. v.x) (val p.x) nx refl (λ l s r c c0 c1 (N, fine, at) now.
+      sum_at m low high K K1 K2 s.0.x _ r _ c c0 c1
+        (moved_at m low high K K1 K2 p.x l.normal.x (height l p) (exact_height l p) here.0.0 here.1 N.0 (sides l.normal fine).0
+          (height_at m low high K K1 K2 l p (N, fine, at) here)) now)
+
+    ends_y : Ends (λ v. v.y) (val p.y) ny (foldl (add_plane p) nothing planes).0
+    ends_y = axis (λ v. v.y) (val p.y) ny refl (λ l s r c c0 c1 (N, fine, at) now.
+      sum_at m low high K K1 K2 s.0.y _ r _ c c0 c1
+        (moved_at m low high K K1 K2 p.y l.normal.y (height l p) (exact_height l p) here.0.1 here.2 N.1 (sides l.normal fine).1
+          (height_at m low high K K1 K2 l p (N, fine, at) here)) now)
+
+    ends_z : Ends (λ v. v.z) (val p.z) nz (foldl (add_plane p) nothing planes).0
+    ends_z = axis (λ v. v.z) (val p.z) nz refl (λ l s r c c0 c1 (N, fine, at) now.
+      sum_at m low high K K1 K2 s.0.z _ r _ c c0 c1
+        (moved_at m low high K K1 K2 p.z l.normal.z (height l p) (exact_height l p) here.0.2 here.3 N.2 (sides l.normal fine).2
+          (height_at m low high K K1 K2 l p (N, fine, at) here)) now)
+
+    by_count : (s : Share) → foldl (add_plane p) nothing planes ≡ s → IsMean m p (averaged s p) planes
+    by_count (_, zero) is = let count = count_is p planes nothing in let none = ap (λ (s : Share). s.1) is in absurd (omega only (count, none, some))
+    by_count (sum, suc k) is =
+        let count = count_is p planes nothing in
+        let own_count : suc k ≡ length planes = let own = ap (λ (s : Share). s.1) is in omega only (count, own) in
+        let ((N, _), n_is) = of_int_exact (pos (suc k)) (omega only (own_count, few)) in
+        let value : val (as_float (suc k)) ≡ K = n_is ∙ ap nat own_count in
+        let there = ap (λ (s : Share). s.0) is in
+        let (X, x_near) = mean_at m low high K K1 K2 sum.x (as_float (suc k)) _ N value (subst (Ends (λ v. v.x) (val p.x) nx) there ends_x) in
+        let (Y, y_near) = mean_at m low high K K1 K2 sum.y (as_float (suc k)) _ N value (subst (Ends (λ v. v.y) (val p.y) ny) there ends_y) in
+        let (Z, z_near) = mean_at m low high K K1 K2 sum.z (as_float (suc k)) _ N value (subst (Ends (λ v. v.z) (val p.z) nz) there ends_z) in
+        ((X, Y, Z), x_near, y_near, z_near)
