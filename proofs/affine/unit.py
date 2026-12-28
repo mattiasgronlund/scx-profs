@@ -130,5 +130,8 @@ UNIT = Unit(
         "`Affine::mul`: each entry has a rounding bound (`mul_near`, `specs/Bounded.antt`); there is no bound for `apply` of a product against two calls of `apply`",
         "`Frame::to_local` before `Frame::to_world`: only on exact numbers; the other order has a rounding bound (`there_and_back`)",
         "the bounds of `specs/Bounded.antt` are for entries of at most `1 + 2^-40` and for a limited size of the coordinates",
+        "`Affine::inverse`: the error limit of the nine entries (`inverse_error`, `specs/InverseError.antt`) has the premise that the exact determinant is more than `6 * 2^-53` of the sum of the sizes of its terms; that the verdict `Yes` of `is_regular` gives this premise is not proved, and there is no error limit for the translation",
+        "`Affine::inverse`: the comment says that the inverse keeps the bits of plain doubles where every number on the way is 0 or normal in them; this is false where a product goes down to 0 in plain doubles, and `same_rows` (`specs/WideSame.antt`) proves it where the exact result of each operation is 0 or normal",
+        "`Affine::inverse`: the range `2^-748` to `2^851` of an entry in the comment; the ranges of the cofactors and of the determinant are proved (`cross_grid` and `inner_grid`, `specs/WidePlain.antt`)",
     ),
 )
