@@ -8,9 +8,13 @@
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
+use core::ops::RangeInclusive;
+use errors::limits::{MAX_ALLOC_BYTES, try_filled};
 use errors::{Invalid, Limit, NumError, Result};
 use extents::Extent3d;
+use hash::FixedState;
 use ranges::FloatTests;
+use std::collections::HashSet;
 use vectors::Point3;
 
 type Real = MaybeNan<f64>;
@@ -18,6 +22,66 @@ type Real = MaybeNan<f64>;
 pub const GAP_HISTOGRAM_BUCKETS: usize = 11;
 
 const MAX_ITEMS_PER_ADD: usize = 7;
+
+const CORNER_VOXELS: usize = 8;
+
+/// `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+trait Steps: Copy {
+    ghost Up: { Self → Self → Type 0 };
+    ghost Down: { Self → Self → Type 0 };
+
+    fn next_up(self) -> Self
+        ensures { Up self result };
+
+    fn next_down(self) -> Self
+        ensures { Down self result };
+}
+
+impl Steps for Real {
+    ghost Up = { specs.StepUp };
+    ghost Down = { specs.StepDown };
+
+    #[inline]
+    #[total]
+    fn next_up(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+
+    #[inline]
+    #[total]
+    fn next_down(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
+    }
+}
+
+/// The size to ask for: twice the capacity, but not below `total` and not above `most`.
+#[total]
+fn wide_growth(total: usize, capacity: usize, most: usize) -> Option<usize>
+    ensures { specs.Widens total capacity most result }
+{
+    (total <= most).then(|| capacity.saturating_mul(2).clamp(total, most))
+}
+
+/// The values stay the same in each case. On `true` with a bound, the number of all values is not above the bound. The code compares their bytes.
+#[total]
+fn make_room<V>(v: &mut Vec<V>, growth: usize, bound: Option<usize>) -> bool
+    ensures { v.new ≡ v.old }
+    ensures small { result ≡ true → specs.InBound (length v.old) growth bound }
+    ensures none { growth ≡ 0 → result ≡ true }
+{
+    if growth == 0 {
+        return true;
+    }
+    let Some(bound) = bound else {
+        return v.try_reserve(growth).is_ok();
+    };
+    let most = bound / size_of::<V>().max(1);
+    let total = v.len().saturating_add(growth);
+    let Some(size) = wide_growth(total, v.capacity(), most) else {
+        return false;
+    };
+    total <= v.capacity() || v.try_reserve_exact(size - v.len()).is_ok()
+}
 
 #[total]
 pub fn gap_histogram_index(gap: Real) -> usize
@@ -46,15 +110,6 @@ fn voxel_along(offset: Real, step: Real, n: usize) -> usize
         0
     } else {
         <Real as FloatCast<usize>>::cast(offset / step.abs()).min(n - 1)
-    }
-}
-
-#[total]
-fn add_unique(list: &mut Vec<usize>, v: usize)
-    ensures { specs.AddsUnique list.old v list.new }
-{
-    if !list.contains(&v) {
-        list.push(v);
     }
 }
 
@@ -382,10 +437,12 @@ pub struct ObjsInVoxels<T> {
     bbox: Option<Extent3d>,
     removed_point_item_count: usize,
     point_items: Vec<PointItem<T>>,
+    first_of_add: Vec<usize>,
     point_capacity: usize,
     ghost tidy: { specs.Tidy hash },
     ghost sized: { specs.Sized (x_cnt * y_cnt * z_cnt) hash },
     ghost paired: { specs.Paired hash (length point_items) },
+    ghost matched: { length first_of_add ≡ length point_items },
 }
 
 impl<T> Default for ObjsInVoxels<T> {
@@ -401,6 +458,7 @@ impl<T> Default for ObjsInVoxels<T> {
             bbox: None,
             removed_point_item_count: 0,
             point_items: Vec::new(),
+            first_of_add: Vec::new(),
             point_capacity: 0,
         }
     }
@@ -416,6 +474,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         item_estimate: usize,
     ) -> Result<Self>
         ensures { specs.Models x_cnt y_cnt z_cnt (specs.taken bbox) item_estimate result }
+        ensures whole { specs.MadeWhole result }
     {
         let mut v = Self {
             hash: HashTable::default(),
@@ -425,6 +484,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
             bbox: None,
             removed_point_item_count: 0,
             point_items: Vec::new(),
+            first_of_add: Vec::new(),
             point_capacity: 0,
         };
         v.set_size(x_cnt, y_cnt, z_cnt, bbox, item_estimate)?;
@@ -448,6 +508,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         item_estimate: usize,
     ) -> Result<()>
         ensures { specs.Sizes self.old x_cnt y_cnt z_cnt (specs.taken bbox) item_estimate self.new result }
+        ensures whole { specs.WholeAfter self.new result }
     {
         let voxel_count = if x_cnt == 0 || y_cnt == 0 || z_cnt == 0 {
             0
@@ -466,6 +527,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         self.bbox = bbox.copied();
         self.hash.init_size(item_estimate, voxel_count)?;
         self.point_items.clear();
+        self.first_of_add.clear();
         self.point_capacity = 0;
         if item_estimate > 0 {
             self.point_capacity = self.hash.capacity();
@@ -632,25 +694,6 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
     }
 
     #[total]
-    fn place(
-        &mut self,
-        pi: PointItem<T>,
-        voxel: usize,
-        updated: &mut Option<&mut Vec<usize>>,
-    ) -> Result<()>
-        ensures { specs.Puts self.old pi voxel self.new result }
-        ensures noted { result ≡ Ok tt → specs.Notes updated.old (voxel ∷ []) updated.new }
-    {
-        self.point_items.push(pi);
-        let idx = self.point_items.len() - 1;
-        self.hash.add(idx, voxel, idx)?;
-        if let Some(u) = updated.as_deref_mut() {
-            add_unique(u, voxel);
-        }
-        Ok(())
-    }
-
-    #[total]
     pub fn find_point_items(&self, item: T) -> Vec<usize>
         ensures { result ≡ specs.places_of (λ pi. T-PartialEq.eq pi.item item) 0 self.now.point_items }
     {
@@ -668,58 +711,184 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         item: T,
         point: Point3,
         zone_tol: Real,
-        mut updated: Option<&mut Vec<usize>>,
+        updated: Option<&mut Vec<usize>>,
     ) -> Result<Option<usize>>
-        ensures { specs.Puts7 self.old item point zone_tol self.new result }
+        ensures { specs.PutsAll self.old item point zone_tol updated (2 ^ 30) self.new result }
+        ensures whole { specs.Whole self.old → specs.Whole self.new }
     {
-        if self.bbox.is_none() {
+        self.add_within(item, point, zone_tol, updated, MAX_ALLOC_BYTES)
+    }
+
+    #[total]
+    fn add_within(
+        &mut self,
+        item: T,
+        point: Point3,
+        zone_tol: Real,
+        mut updated: Option<&mut Vec<usize>>,
+        most: usize,
+    ) -> Result<Option<usize>>
+        ensures { specs.PutsAll self.old item point zone_tol updated most self.new result }
+    {
+        const OPERATION: &str = "geom::hash_table::ObjsInVoxels::add";
+        let Some(bbox) = self.bbox else {
             return Ok(None);
-        }
+        };
         let Some(hit) = self.map_point_to_voxel(point) else {
             return Err(NumError::InvalidInput {
-                operation: "geom::hash_table::ObjsInVoxels::add",
+                operation: OPERATION,
                 reason: Invalid::NoVoxels,
             });
         };
-        while self.point_items.len() + MAX_ITEMS_PER_ADD > self.point_capacity {
+        let [xs, ys, zs] = self.reached(&bbox, point, zone_tol);
+        // The block's last voxel has its highest index; a resize that failed leaves a model
+        // with voxels and no buckets.
+        let last = self.map_indices_to_voxel_index(*xs.end(), *ys.end(), *zs.end());
+        if last >= self.hash.bucket_count() {
+            return Err(NumError::InvalidInput {
+                operation: OPERATION,
+                reason: Invalid::IndexOutside,
+            });
+        }
+        // no overflow: at most the number of buckets
+        let count = (xs.end() - xs.start() + 1) * (ys.end() - ys.start() + 1) * (zs.end() - zs.start() + 1);
+        let exhausted = || NumError::Exhausted {
+            operation: OPERATION,
+            limit: Limit::Allocation { count },
+        };
+        let bound = (count > CORNER_VOXELS).then_some(most);
+        if !self.reserve(count, bound) {
+            return Err(exhausted());
+        }
+        // a voxel's place in the block, by rising index
+        let (nx, ny) = (xs.end() - xs.start() + 1, ys.end() - ys.start() + 1);
+        let place_of = |x: usize, y: usize, z: usize| {
+            ((z - zs.start()) * ny + y - ys.start()) * nx + x - xs.start()
+        };
+        let (mut few, mut many);
+        let mut held: &mut [bool] = &mut [];
+        if let Some(u) = updated.as_deref_mut() {
+            if count <= CORNER_VOXELS {
+                few = [false; CORNER_VOXELS];
+                held = &mut few;
+                let mut n = 0;
+                for z in zs.clone() {
+                    for y in ys.clone() {
+                        for x in xs.clone() {
+                            if let Some(h) = held.get_mut(n) {
+                                *h = u.contains(&self.map_indices_to_voxel_index(x, y, z));
+                            }
+                            n += 1;
+                        }
+                    }
+                }
+            } else {
+                many = try_filled(count, false).ok_or_else(exhausted)?;
+                held = &mut many;
+                for &i in u.iter() {
+                    if let Ok((x, y, z)) = self.map_voxel_index_to_indices(i)
+                        && xs.contains(&x)
+                        && ys.contains(&y)
+                        && zs.contains(&z)
+                        && let Some(h) = held.get_mut(place_of(x, y, z))
+                    {
+                        *h = true;
+                    }
+                }
+            }
+            let new = count - held.iter().filter(|h| **h).count();
+            if !make_room(u, new, bound) {
+                return Err(exhausted());
+            }
+        }
+        while self.point_items.len() + count.max(MAX_ITEMS_PER_ADD) > self.point_capacity {
             self.inc_max_item_count();
         }
         let v = hit.index;
+        let own = place_of(hit.ix, hit.iy, hit.iz);
         let pi = PointItem {
             item,
             placed: Some(Placed { point, zone_tol }),
         };
-        self.place(pi, v, &mut updated)?;
-        let (on_boundary, inward) = hit.extent.is_point_on_boundary(point, zone_tol);
-        if on_boundary {
-            let xy = self.x_cnt.wrapping_mul(self.y_cnt);
-            if inward.x == -1.0 && hit.ix < self.x_cnt.wrapping_sub(1) {
-                self.place(pi, v.wrapping_add(1), &mut updated)?;
-            }
-            if inward.x == 1.0 && hit.ix > 0 {
-                self.place(pi, v.wrapping_sub(1), &mut updated)?;
-            }
-            if inward.y == -1.0 && hit.iy < self.y_cnt.wrapping_sub(1) {
-                self.place(pi, v.wrapping_add(self.x_cnt), &mut updated)?;
-            }
-            if inward.y == 1.0 && hit.iy > 0 {
-                self.place(pi, v.wrapping_sub(self.x_cnt), &mut updated)?;
-            }
-            if inward.z == -1.0 && hit.iz < self.z_cnt.wrapping_sub(1) {
-                self.place(pi, v.wrapping_add(xy), &mut updated)?;
-            }
-            if inward.z == 1.0 && hit.iz > 0 {
-                self.place(pi, v.wrapping_sub(xy), &mut updated)?;
+        let first = self.point_items.len();
+        self.place(pi, first, v)?;
+        if held.get(own) == Some(&false)
+            && let Some(u) = updated.as_deref_mut()
+        {
+            u.push(v);
+        }
+        let mut held = held.iter();
+        for iz in zs.clone() {
+            for iy in ys.clone() {
+                for ix in xs.clone() {
+                    let voxel = self.map_indices_to_voxel_index(ix, iy, iz);
+                    let new = held.next() == Some(&false);
+                    if voxel != v {
+                        self.place(pi, first, voxel)?;
+                        if new && let Some(u) = updated.as_deref_mut() {
+                            u.push(voxel);
+                        }
+                    }
+                }
             }
         }
         Ok(Some(v))
     }
 
     #[total]
+    fn reached(&self, bbox: &Extent3d, point: Point3, zone_tol: Real) -> [RangeInclusive<usize>; 3]
+        requires { 0 < self.now.x_cnt × 0 < self.now.y_cnt × 0 < self.now.z_cnt }
+        ensures { specs.Reached self.now bbox.now point zone_tol result }
+    {
+        // a pair is compared with the size of its tolerances' sum; a NaN gives no pair
+        let tol: Real = if zone_tol.is_nan() {
+            0.0
+        } else {
+            zone_tol.abs()
+        };
+        let along = |c: Real, near: Real, length: Real, n: usize| {
+            let step = length / <usize as FloatCast<Real>>::cast(n);
+            let lo = voxel_along((c - tol).next_down() - near, step, n);
+            let hi = voxel_along((c + tol).next_up() - near, step, n);
+            lo..=hi
+        };
+        let near = bbox.min();
+        [
+            along(point.x, near.x, bbox.x_length(), self.x_cnt),
+            along(point.y, near.y, bbox.y_length(), self.y_cnt),
+            along(point.z, near.z, bbox.z_length(), self.z_cnt),
+        ]
+    }
+
+    #[total]
+    fn reserve(&mut self, count: usize, bound: Option<usize>) -> bool
+        ensures { self.new ≡ self.old }
+        ensures small { result ≡ true → specs.InBound (length self.old.point_items) count bound }
+    {
+        make_room(&mut self.point_items, count, bound)
+            && make_room(&mut self.first_of_add, count, bound)
+            && make_room(&mut self.hash.bucket_items, count, bound)
+    }
+
+    #[total]
+    fn place(&mut self, pi: PointItem<T>, first: usize, voxel: usize) -> Result<()>
+        ensures { specs.Puts self.old pi first voxel self.new result }
+    {
+        // the bucket first: a refusal leaves no point item without a voxel
+        let idx = self.point_items.len();
+        self.hash.add(idx, voxel, idx)?;
+        self.point_items.push(pi);
+        self.first_of_add.push(first);
+        Ok(())
+    }
+
+    #[total]
     pub fn remove(&mut self, item: T) -> usize
         ensures { specs.Clears (λ pi. T-PartialEq.eq pi.item item) self.old self.new result }
+        ensures whole { specs.Whole self.old → specs.Whole self.new }
     {
-        let found = self.find_point_items(item);
+        let mut found = self.find_point_items(item);
+        found.reverse();
         let n = self.hash.remove(&found);
         self.removed_point_item_count = self.removed_point_item_count.wrapping_add(n);
         for i in found {
@@ -738,6 +907,10 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         }
         ensures same { self.new ≡ self.old }
         ensures each { specs.Covers T-PartialEq.eq self.old opts.limit_index (elim opts.buckets [ None ↦ None | Some l ↦ Some l.now ]) result }
+        ensures none_lost {
+            opts.buckets ≡ None → specs.Whole self.old → 0 < length self.old.hash.buckets
+                → specs.NoneLost T-PartialEq.eq self.old opts.limit_index result
+        }
     {
         let FindPairsOptions {
             limit_index,
@@ -745,6 +918,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
             mut histogram,
         } = opts;
         let mut out = CoincidentPairs::default();
+        let mut given: HashSet<(usize, usize), FixedState> = HashSet::with_hasher(FixedState);
         let mut heads: Vec<Option<usize>> = Vec::new();
         if let Some(list) = buckets {
             for &b in list {
@@ -811,6 +985,15 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
                         *c = c.wrapping_add(1);
                     }
                     if gap_sq < xs_sq {
+                        let (Some(&i), Some(&j)) =
+                            (self.first_of_add.get(beg_pi), self.first_of_add.get(end_pi))
+                        else {
+                            continue;
+                        };
+                        let adds = (i.min(j), i.max(j));
+                        if given.contains(&adds) {
+                            continue;
+                        }
                         let mut known = false;
                         for (&c1, &c2) in out.first.iter().zip(&out.second) {
                             let (Some(i1), Some(i2)) = (
@@ -830,6 +1013,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
                             }
                         }
                         if !known {
+                            given.insert(adds);
                             out.first.push(beg_pi);
                             out.second.push(end_pi);
                         }
@@ -837,6 +1021,7 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
                 }
             }
         }
+        debug_assert_eq!(given.len(), out.first.len());
         Ok(out)
     }
 }

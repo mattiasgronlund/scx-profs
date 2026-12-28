@@ -1,0 +1,488 @@
+-- The order of doubles along the steps of `reached`: a rounded sum keeps the order, and so do the next doubles, the quotient by a width
+-- and the whole part.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use native.Nat as Nat
+from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp, rank
+from RattleGenerated.Prelude use ThisTarget, usize_bits
+from Rattle.hash_table.specs.Blocks use Reaches, reach
+from Rattle.hash_table.specs.Grid use along
+from Rattle.ranges.specs.Domains use StepDown, StepUp
+from Rattle.ranges.specs.Neighbours use below_top, down_less, down_not_top, finite_step, from_zero, one_up, place, read, spot, start_good, up_more, up_not_bottom
+from Rattle.ranges.specs.Order use Good, le_same, le_trans, made_above, made_under, origin
+from RattleFloats.Ieee use Float, add, binary64, canonicalize, div, down, eq, fin, fits, inf, is_nan, le, lt, nan, neg, round, sub, to_bits, up, with_sign
+from RattleSep.Proofs.Ieee.Numbers use eqb-suc-zero
+from RattleFloats.Proofs.FloatOps use Made, add_made, div_made, le_iff, mul_made, sub_made, val-zero
+from RattleFloats.Proofs.Fractions use zero-//
+from RattleFloats.Proofs.RoundRat use round_rat-//, round_rat-neg-//, round_rat_mono
+from RattleFloats.Proofs.Shapes use neg-round
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, signed, val
+from RattleIeee.Convert use to_signed
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, positive_part, ℤ, ◌+ℤ◌
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Fits use down_pos, round-fits, up_pos
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use 𝟘, ◌//◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+use reals.Solver.Order as Ord
+from reals.Rational.RatLaws use ℚ_algebra
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- A rounded number keeps the order (`made_mono` of `proofs/box_tree/specs/Sums.antt`, which this crate cannot name)
+
+abbrev Alike : Float → Float → Type 0
+Alike x y = T (le x y) × T (le y x)
+
+pub rounded_number : (s : Bool) (a c : ℕ) → NotNan (round binary64 s a c)
+rounded_number s a c = grind_qf only (is_nan-round binary64 s a c)
+
+nothing : (s : Bool) (c : ℕ) → signed s (0 // c) ≡ 𝟘
+nothing false c = zero-// c
+nothing true c = lin (zero-// c) (reify atom) unfold follows in tt
+
+origin_good : Good origin
+unfolding fits
+origin_good = (tt, tt)
+
+zeros : (s : Bool) (c : ℕ) → 0 < c → Alike (round binary64 s 0 c) (round binary64 false 0 c)
+zeros s c positive =
+    let value : val origin ≡ 𝟘 = val-zero false (pos 0) in
+    let made : (t : Bool) → Made binary64 (round binary64 t 0 c) (signed t (0 // c)) = λ t. (t, 0, c, positive, refl, refl) in
+    let up : (t : Bool) → T (le origin (round binary64 t 0 c)) =
+      λ t. made_above origin _ _ origin_good (made t) (lin (nothing t c & value) (reify atom) unfold follows in tt) in
+    let low : (t : Bool) → T (le (round binary64 t 0 c) origin) =
+      λ t. made_under origin _ _ origin_good (made t) (lin (nothing t c & value) (reify atom) unfold follows in tt) in
+    (le_trans (round binary64 s 0 c) origin (round binary64 false 0 c) (low s) (up false), le_trans (round binary64 false 0 c) origin (round binary64 s 0 c) (low false) (up s))
+
+made_alike : (r : Float) (v : Q.ℚ) → Made binary64 r v → Alike r (round_rat binary64 v)
+made_alike r v (false, a, c, positive, is, value) =
+    let same : r ≡ round_rat binary64 v = is ∙ sym (ap (round_rat binary64) value ∙ round_rat-// binary64 a c positive) in
+    let self = le_same r (subst NotNan (sym is) (rounded_number false a c)) in
+    (subst (λ z. T (le r z)) same self, subst (λ z. T (le z r)) same self)
+made_alike r v (true, zero, c, positive, is, value) =
+    let to : round_rat binary64 v ≡ round binary64 false 0 c =
+      ap (round_rat binary64) (value ∙ nothing true c ∙ sym (nothing false c)) ∙ round_rat-// binary64 0 c positive in
+    rw (is, to) (zeros true c positive)
+made_alike r v (true, suc a, c, positive, is, value) =
+    let same : r ≡ round_rat binary64 v =
+      is ∙ sym (ap (round_rat binary64) value ∙ round_rat-neg-// binary64 (suc a) c omega positive) in
+    let self = le_same r (subst NotNan (sym is) (rounded_number true (suc a) c)) in
+    (subst (λ z. T (le r z)) same self, subst (λ z. T (le z r)) same self)
+
+pub made_mono : (r r' : Float) (v v' : Q.ℚ) → Made binary64 r v → Made binary64 r' v' → Q.◌≤◌ v v' → T (le r r')
+made_mono r r' v v' made made' order =
+    le_trans r _ r' (made_alike r v made).0 (le_trans _ _ r' (round_rat_mono binary64 v v' order) (made_alike r' v' made').1)
+
+pub made_number : (r : Float) (v : Q.ℚ) → Made binary64 r v → NotNan r
+made_number r v (s, a, c, _, is, _) = subst NotNan (sym is) (rounded_number s a c)
+
+pub made_fits : (r : Float) (v : Q.ℚ) → Made binary64 r v → T (fits binary64 r)
+made_fits r v (s, a, c, _, is, _) = subst (λ r. T (fits binary64 r)) (sym is) (round-fits binary64 s a c)
+
+pub made_neg : (r : Float) (v : Q.ℚ) → Made binary64 r v → Made binary64 (neg r) (Q.neg v)
+made_neg r v (s, a, c, positive, is, value) = (not s, a, c, positive, ap neg is ∙ neg-round binary64 s a c, ap Q.neg value ∙ turned s (a // c))
+  where
+    turned : (s : Bool) (q : Q.ℚ) → Q.neg (signed s q) ≡ signed (not s) q
+    turned false q = refl
+    turned true q = double q
+      where
+        double : (q : Q.ℚ) → Q.neg (Q.neg q) ≡ q
+        double q = lin (Ord.≤_refl ℚ_algebra q) (reify atom) unfold follows in tt
+
+-- ---- One offset is not after the other
+
+-- x is a NaN, or -infinity, or not above y.
+abbrev pub Below : Float → Float → Type 0
+Below x y = T (is_nan x) ⊎ (x ≡ inf true) ⊎ T (le x y)
+
+top_over : (x : Float) → NotNan x → T (le x (inf false))
+top_over (fin _ _ _) _ = tt
+top_over (inf true) _ = tt
+top_over (inf false) _ = tt
+top_over (nan _ _ _) never = absurd never
+
+pub below_trans : (x y z : Float) → Below x y → Below y z → Below x z
+below_trans x y z (inl none) _ = inl none
+below_trans x y z (inr (inl low)) _ = inr (inl low)
+below_trans x y z (inr (inr one)) (inl none) = absurd (grind_qf only (one, none))
+below_trans x y z (inr (inr one)) (inr (inl low)) = bottom x (subst (λ y. T (le x y)) low one)
+  where
+    bottom : (x : Float) → T (le x (inf true)) → Below x z
+    bottom (inf true) _ = inr (inl refl)
+    bottom (inf false) never = absurd never
+    bottom (fin _ _ _) never = absurd never
+    bottom (nan _ _ _) _ = inl tt
+below_trans x y z (inr (inr one)) (inr (inr two)) = inr (inr (le_trans x y z one two))
+
+pub sub_below : (x y near : Float) → Below x y → Below (sub binary64 x near) (sub binary64 y near)
+sub_below (nan _ _ _) y (nan _ _ _) _ = inl tt
+sub_below (inf _) y (nan _ _ _) _ = inl tt
+sub_below (fin _ _ _) y (nan _ _ _) _ = inl tt
+sub_below (nan _ _ _) y (inf _) _ = inl tt
+sub_below (inf true) y (inf false) _ = inr (inl refl)
+sub_below (inf false) y (inf false) _ = inl tt
+sub_below (fin _ _ _) y (inf false) _ = inr (inl refl)
+sub_below (inf true) y (inf true) _ = inl tt
+sub_below (inf false) (inf false) (inf true) _ = inr (inr tt)
+sub_below (fin _ _ _) (inf false) (inf true) _ = inr (inr tt)
+sub_below (fin _ _ _) (fin _ _ _) (inf true) _ = inr (inr tt)
+sub_below (inf false) (inf true) (inf true) (inr (inr never)) = absurd never
+sub_below (inf false) (inf true) (inf true) (inl never) = absurd never
+sub_below (inf false) (inf true) (inf true) (inr (inl never)) = absurd (grind only never)
+sub_below (inf false) (fin _ _ _) (inf true) (inr (inr never)) = absurd never
+sub_below (inf false) (fin _ _ _) (inf true) (inl never) = absurd never
+sub_below (inf false) (fin _ _ _) (inf true) (inr (inl never)) = absurd (grind only never)
+sub_below (inf false) (nan _ _ _) (inf true) (inr (inr never)) = absurd never
+sub_below (inf false) (nan _ _ _) (inf true) (inl never) = absurd never
+sub_below (inf false) (nan _ _ _) (inf true) (inr (inl never)) = absurd (grind only never)
+sub_below (fin _ _ _) (inf true) (inf true) (inr (inr never)) = absurd never
+sub_below (fin _ _ _) (inf true) (inf true) (inl never) = absurd never
+sub_below (fin _ _ _) (inf true) (inf true) (inr (inl never)) = absurd (grind only never)
+sub_below (fin _ _ _) (nan _ _ _) (inf true) (inr (inr never)) = absurd never
+sub_below (fin _ _ _) (nan _ _ _) (inf true) (inl never) = absurd never
+sub_below (fin _ _ _) (nan _ _ _) (inf true) (inr (inl never)) = absurd (grind only never)
+sub_below (nan _ _ _) y (fin _ _ _) _ = inl tt
+sub_below (inf true) y (fin _ _ _) _ = inr (inl refl)
+sub_below (inf false) y (fin _ _ _) (inl never) = absurd never
+sub_below (inf false) y (fin _ _ _) (inr (inl never)) = absurd (grind only never)
+sub_below (inf false) (inf false) (fin _ _ _) (inr (inr _)) = inr (inr tt)
+sub_below (inf false) (inf true) (fin _ _ _) (inr (inr never)) = absurd never
+sub_below (inf false) (fin _ _ _) (fin _ _ _) (inr (inr never)) = absurd never
+sub_below (inf false) (nan _ _ _) (fin _ _ _) (inr (inr never)) = absurd never
+sub_below (fin _ _ _) y (fin _ _ _) (inl never) = absurd never
+sub_below (fin _ _ _) y (fin _ _ _) (inr (inl never)) = absurd (grind only never)
+sub_below (fin _ _ _) (inf true) (fin _ _ _) (inr (inr never)) = absurd never
+sub_below (fin _ _ _) (nan _ _ _) (fin _ _ _) (inr (inr never)) = absurd never
+sub_below (fin s m e) (inf false) (fin u k c) (inr (inr _)) =
+    inr (inr (top_over _ (made_number _ _ (sub_made binary64 (fin s m e) (fin u k c) tt tt))))
+sub_below (fin s m e) (fin t n d) (fin u k c) (inr (inr order)) =
+    let near = fin u k c in
+    inr (inr (made_mono _ _ _ _ (sub_made binary64 (fin s m e) near tt tt) (sub_made binary64 (fin t n d) near tt tt)
+      (lin ((le_iff (fin s m e) (fin t n d) tt tt).0 order) (reify atom) unfold follows in tt)))
+
+-- ---- The whole part
+
+no_neg : (k : ℕ) → positive_part (neg_ℤ (pos k)) ≡ 0
+no_neg zero = refl
+no_neg (suc _) = refl
+
+abbrev whole : ℕ → Float → ℕ
+whole h x = positive_part (to_signed h x)
+
+whole_most : (h : ℕ) (x : Float) → whole h x ≤ 2 ^ h - 1
+whole_most h (nan _ _ _) = omega
+whole_most h (inf true) = subst (λ k. k ≤ 2 ^ h - 1) (sym (no_neg (2 ^ h))) omega
+whole_most h (inf false) = omega
+whole_most h (fin true m e) = subst (λ k. k ≤ 2 ^ h - 1) (sym (no_neg (min (m * up e / down e) (2 ^ h)))) omega
+whole_most h (fin false m e) = omega
+
+quotients : (a b c d : ℕ) → 0 < b → 0 < d → a * d ≤ c * b → a / b ≤ c / d
+quotients a b c d b_pos d_pos order =
+    (Nat.le-div_iff_mul-le d_pos).1
+      (Nat.le_of_mul-le-mul_right {k = b} (omega only (Nat.mul-le-mul_right d (Nat.div-mul-le_self a b), order)) b_pos)
+
+pub whole_mono : (h : ℕ) (x y : Float) → T (le x y) → whole h x ≤ whole h y
+whole_mono h (nan _ _ _) y _ = omega
+whole_mono h (inf true) y _ = subst (λ k. k ≤ whole h y) (sym (no_neg (2 ^ h))) omega
+whole_mono h (inf false) (inf false) _ = omega
+whole_mono h (inf false) (inf true) never = absurd never
+whole_mono h (inf false) (fin _ _ _) never = absurd never
+whole_mono h (inf false) (nan _ _ _) never = absurd never
+whole_mono h (fin true m e) y _ = subst (λ k. k ≤ whole h y) (sym (no_neg (min (m * up e / down e) (2 ^ h)))) omega
+whole_mono h (fin false m e) (inf false) _ = whole_most h (fin false m e)
+whole_mono h (fin false _ _) (inf true) never = absurd never
+whole_mono h (fin false _ _) (nan _ _ _) never = absurd never
+whole_mono h (fin false m e) (fin false n d) order =
+    let sizes : m * up e * down d ≤ n * up d * down e = grind_qf only order in
+    let it = quotients (m * up e) (down e) (n * up d) (down d) (down_pos e) (down_pos d) sizes in
+    omega only it
+whole_mono h (fin false m e) (fin true n d) order =
+    let sizes : m * up e * down d ≤ 0 = grind_qf only order in
+    let it = quotients (m * up e) (down e) 0 (down d) (down_pos e) (down_pos d) (omega only sizes) in
+    let none : 0 / down d ≡ 0 = Nat.zero-div (down d) in
+    omega only (it, none)
+
+-- ---- The quotient by the size of the width
+
+above_zero : (z : Float) → IsFinite z → T (lt origin z) → Q.◌<◌ 𝟘 (val z)
+above_zero z f h =
+    let over = (RattleFloats.Proofs.Compare.lt_iff origin z tt f).0 h in
+    lin (over & val-zero false (pos 0)) (reify atom) unfold follows in tt
+
+some_width : (n : ℕ) (d : ℤ) → T (lt origin (fin false (suc n) d))
+some_width n d = let some : 0 < suc n * up d = Nat.mul-pos {m = suc n} omega (up_pos d) in grind_qf only some
+
+part_mono : (h : ℕ) (x y w : Float) → lt x origin ≡ false → T (le x y) → whole h (div binary64 x (with_sign false w)) ≤ whole h (div binary64 y (with_sign false w))
+part_mono h (nan _ _ _) y w _ _ = omega
+part_mono h (inf true) y w never _ = absurd (grind only never)
+part_mono h (inf false) (inf false) w _ _ = omega
+part_mono h (inf false) (inf true) w _ never = absurd never
+part_mono h (inf false) (fin _ _ _) w _ never = absurd never
+part_mono h (inf false) (nan _ _ _) w _ never = absurd never
+part_mono h (fin s m e) (nan _ _ _) w _ never = absurd never
+part_mono h (fin s m e) (inf true) w _ never = absurd never
+part_mono h (fin s m e) y (nan _ _ _) _ _ = omega
+part_mono h (fin false m e) y (inf _) _ _ = omega
+part_mono h (fin true m e) y (inf _) _ _ = subst (λ k. k ≤ whole h (div binary64 y (inf false))) (sym (no_neg (min (0 / 1) (2 ^ h)))) omega
+part_mono h (fin s m e) (inf false) (fin t n d) _ _ = whole_most h _
+part_mono h (fin s zero e) (fin r k c) (fin t zero d) up order = omega
+part_mono h (fin true (suc m) e) (fin r k c) (fin t zero d) high order = absurd (under m e high)
+  where
+    under : (m : ℕ) (e : ℤ) → lt (fin true (suc m) e) origin ≡ false → ⊥
+    under m e high = let some : 0 < suc m * up e = Nat.mul-pos {m = suc m} omega (up_pos e) in grind_qf only (high, some)
+part_mono h (fin false (suc m) e) (fin true k c) (fin t zero d) high order = absurd (over m e k c order)
+  where
+    over : (m : ℕ) (e : ℤ) (k : ℕ) (c : ℤ) → T (le (fin false (suc m) e) (fin true k c)) → ⊥
+    over m e k c order =
+        let some : 0 < suc m * up e * down c = Nat.mul-pos {m = suc m * up e} (Nat.mul-pos {m = suc m} omega (up_pos e)) (down_pos c) in grind_qf only (order, some)
+part_mono h (fin false (suc m) e) (fin false zero c) (fin t zero d) high order = absurd (over m e c order)
+  where
+    over : (m : ℕ) (e c : ℤ) → T (le (fin false (suc m) e) (fin false 0 c)) → ⊥
+    over m e c order =
+        let some : 0 < suc m * up e * down c = Nat.mul-pos {m = suc m * up e} (Nat.mul-pos {m = suc m} omega (up_pos e)) (down_pos c) in grind_qf only (order, some)
+part_mono h (fin false (suc m) e) (fin false (suc k) c) (fin t zero d) up order = rw (eqb-suc-zero m, eqb-suc-zero k) omega
+part_mono h (fin s m e) (fin r k c) (fin t (suc n) d) up order =
+    let x = fin s m e in
+    let y = fin r k c in
+    let z = fin false (suc n) d in
+    let positive : Q.◌<◌ 𝟘 (val z) = above_zero z tt (some_width n d) in
+    let some : val z ≡ 𝟘 → ⊥ = λ is. lin (positive & is) (reify atom) unfold follows in tt in
+    let part = inv-pos (val z) positive in
+    whole_mono h (div binary64 x z) (div binary64 y z)
+      (made_mono _ _ _ _ (div_made binary64 x z tt tt some) (div_made binary64 y z tt tt some)
+        (lin ((le_iff x y tt tt).0 order ✕ part) (reify atom) unfold follows in tt))
+
+absurd_low : (x : Float) → x ≡ inf true → is_nan x || lt x origin ≡ false → ⊥
+absurd_low x low up = absurd (grind only (subst (λ x. is_nan x || lt x origin ≡ false) low up))
+
+not_under : (x y : Float) → is_nan x || lt x origin ≡ false → T (le x y) → is_nan y || lt y origin ≡ false
+not_under (nan _ _ _) y never _ = absurd (grind only never)
+not_under (inf true) y never _ = absurd (grind only never)
+not_under (inf false) (inf false) _ _ = refl
+not_under (inf false) (inf true) _ never = absurd never
+not_under (inf false) (fin _ _ _) _ never = absurd never
+not_under (inf false) (nan _ _ _) _ never = absurd never
+not_under (fin _ _ _) (inf false) _ _ = refl
+not_under (fin _ _ _) (inf true) _ never = absurd never
+not_under (fin _ _ _) (nan _ _ _) _ never = absurd never
+not_under (fin s m e) (fin t n d) high order =
+    let over : T (le origin (fin s m e)) = le_of_not-lt (fin s m e) origin tt tt (grind_qf only high) in
+    go (lt (fin t n d) origin) refl (le_trans origin (fin s m e) (fin t n d) over order)
+  where
+    go : (b : Bool) → lt (fin t n d) origin ≡ b → T (le origin (fin t n d)) → b ≡ false
+    go false _ _ = refl
+    go true is low = grind_qf only (is, low)
+
+-- The voxel of a larger offset is not before the voxel of a smaller one.
+pub along_mono : ⦃this_target : ThisTarget⦄ → (x y w : Float) (n : ℕ) → Below x y → along x w n ≤ along y w n
+along_mono x y w n order = by (is_nan x || lt x origin) refl
+  where
+    by : (t : Bool) → is_nan x || lt x origin ≡ t → cond t 0 (min (whole usize_bits (div binary64 x (with_sign false w))) (n - 1)) ≤ along y w n
+    by true _ = omega
+    by false up = elim order [
+        | inl none ↦ absurd (grind_qf only (up, none))
+        | inr (inl low) ↦ absurd (absurd_low x low up)
+        | inr (inr it) ↦
+            let y_up : is_nan y || lt y origin ≡ false = not_under x y up it in
+            subst (λ t. min (whole usize_bits (div binary64 x (with_sign false w))) (n - 1) ≤ cond t 0 (min (whole usize_bits (div binary64 y (with_sign false w))) (n - 1)))
+              (sym y_up) (omega only (part_mono usize_bits x y w (second (is_nan x) up) it))
+      ]
+      where
+        second : {b : Bool} (a : Bool) → a || b ≡ false → b ≡ false
+        second false is = is
+        second true never = absurd (grind only never)
+
+pub along_low : ⦃this_target : ThisTarget⦄ → (x w : Float) (n : ℕ) → 0 < n → along x w n < n
+along_low x w n some = by (is_nan x || lt x origin)
+  where
+    by : (t : Bool) → cond t 0 (min (whole usize_bits (div binary64 x (with_sign false w))) (n - 1)) < n
+    by true = some
+    by false = omega only some
+
+-- ---- The next doubles
+
+-- A NaN is after infinity in the order of the steps.
+nan_far : (s q : Bool) (p : ℕ) → T (fits binary64 (nan s q p)) → 2047 * 2 ^ 52 < to_bits binary64 (nan s q p) % 2 ^ 63
+unfolding fits
+nan_far false false p held = let (some, low) : 0 < p × p < 2 ^ 51 = grind_qf only held in omega only (some, low)
+nan_far false true p held = let low : p < 2 ^ 51 = grind_qf only held in omega only low
+nan_far true false p held = let (some, low) : 0 < p × p < 2 ^ 51 = grind_qf only held in omega only (some, low)
+nan_far true true p held = let low : p < 2 ^ 51 = grind_qf only held in omega only low
+
+pub up_number : (x n : Float) → Good x → T (fits binary64 n) → IsNextUp binary64 x n → NotNan n
+up_number x (fin _ _ _) _ _ _ = tt
+up_number x (inf _) _ _ _ = tt
+up_number x (nan s q p) X held next =
+    let (Y, _) = start_good false x X in
+    let y = read (from_zero false x) Y.1 in
+    let under : place y.exponent y.digits < 2047 * 2 ^ 52 = let low = below_top _ y Y.0 in let short = y.short in omega only (low, short) in
+    let step : spot s (to_bits binary64 (nan s q p) % 2 ^ 63) ≡ spot y.negative (place y.exponent y.digits) +ℤ pos 1 =
+        (finite_step x (nan s q p) X.0).1 next ∙ ap (λ i. i +ℤ pos 1) y.ranked in
+    let far = nan_far s q p held in
+    absurd (no y.negative s (place y.exponent y.digits) (to_bits binary64 (nan s q p) % 2 ^ 63) (one_up y.negative s _ _ step) under far)
+  where
+    no : (s r : Bool) (p m : ℕ) → Rattle.ranges.specs.Neighbours.Steps s r p m → p < 2047 * 2 ^ 52 → 2047 * 2 ^ 52 < m → ⊥
+    no false false p m is low high = omega only (is, low, high)
+    no true true p m is low high = omega only (is, low, high)
+    no true false p m is low high = omega only (is.1, high)
+    no false true p m never _ _ = never
+
+abbrev pub Held : Float → Type 0
+Held x = IsFinite x → T (fits binary64 x)
+
+-- The next double below is not above, or it is a NaN.
+pub drop : (x d : Float) → Held x → StepDown x d → Below d x
+drop x d held (nan _ _ _, _, _, is) = inl (subst (λ d. T (is_nan d)) (sym is) tt)
+drop x d held (inf true, _, _, is) = inr (inl is)
+drop (nan _ _ _) d held (inf false, _, next, _) = absurd (grind only next)
+drop (nan _ _ _) d held (fin _ _ _, _, next, _) = absurd (grind only next)
+drop (inf true) d held (inf false, _, next, _) = absurd (grind only next)
+drop (inf true) d held (fin _ _ _, _, next, _) = absurd (grind only next)
+drop (inf false) d held (inf false, _, _, is) = inr (inr (subst (λ d. T (le d (inf false))) (sym is) tt))
+drop (inf false) d held (fin _ _ _, _, _, is) = inr (inr (subst (λ d. T (le d (inf false))) (sym is) tt))
+drop (fin s m e) d held (inf false, _, next, _) = absurd (down_not_top (fin s m e) (inf false) (tt, held tt) next refl)
+drop (fin s m e) d held (fin t n k, fits_n, next, is) =
+    let less = down_less (fin s m e) (fin t n k) (tt, held tt) (tt, fits_n) next in
+    inr (inr (subst (λ d. T (le d (fin s m e))) (sym is) ((le_iff (fin t n k) (fin s m e) tt tt).1 (lin less (reify atom) unfold follows in tt))))
+
+-- The next double above is not below.
+pub lift : (x u : Float) → Held x → StepUp x u → Below x u
+lift (nan _ _ _) u held _ = inl tt
+lift (inf true) u held _ = inr (inl refl)
+lift (inf false) u held (n, _, next, is) = inr (inr (subst (λ u. T (le (inf false) u)) (sym (is ∙ ap canonicalize next)) tt))
+lift (fin s m e) u held (nan t q p, fits_n, next, is) = absurd (up_number (fin s m e) (nan t q p) (tt, held tt) fits_n next)
+lift (fin s m e) u held (inf true, _, next, _) = absurd (up_not_bottom (fin s m e) (inf true) (tt, held tt) next refl)
+lift (fin s m e) u held (inf false, _, _, is) = inr (inr (subst (λ u. T (le (fin s m e) u)) (sym is) tt))
+lift (fin s m e) u held (fin t n k, fits_n, next, is) =
+    let more = up_more (fin s m e) (fin t n k) (tt, held tt) (tt, fits_n) next in
+    inr (inr (subst (λ u. T (le (fin s m e) u)) (sym is) ((le_iff (fin s m e) (fin t n k) tt tt).1 (lin more (reify atom) unfold follows in tt))))
+
+-- ---- The ends of a block on one axis
+
+sum_held : (x y : Float) → Held (add binary64 x y)
+sum_held (fin s m e) (fin t n d) _ = made_fits _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt)
+sum_held (fin _ _ _) (inf _) never = absurd never
+sum_held (fin _ _ _) (nan _ _ _) never = absurd never
+sum_held (inf _) (fin _ _ _) never = absurd never
+sum_held (inf true) (inf true) never = absurd never
+sum_held (inf true) (inf false) never = absurd never
+sum_held (inf false) (inf true) never = absurd never
+sum_held (inf false) (inf false) never = absurd never
+sum_held (inf _) (nan _ _ _) never = absurd never
+sum_held (nan _ _ _) _ never = absurd never
+
+-- What a coordinate with the reach r gives below and above.
+abbrev Low : (c r : Float) → Float
+Low c r = sub binary64 c r
+
+abbrev High : (c r : Float) → Float
+High c r = add binary64 c r
+
+-- If the rounded low end of one is not after the rounded high end of the other, so are the voxels.
+pub ends_meet : ⦃this_target : ThisTarget⦄ → (near w : Float) (n : ℕ) (a s b t : Float) (lo hi lo' hi' : ℕ) → Below (Low a (reach s)) (High b (reach t))
+    → Reaches near w n a s lo hi → Reaches near w n b t lo' hi' → lo ≤ hi'
+ends_meet near w n a s b t lo hi lo' hi' order (d, _, down_d, _, lo_is, _) (_, u, _, up_u, _, hi_is) =
+    let first = drop (Low a (reach s)) d (sum_held a (neg (reach s))) down_d in
+    let last = lift (High b (reach t)) u (sum_held b (reach t)) up_u in
+    let whole_order = below_trans d (Low a (reach s)) u first (below_trans (Low a (reach s)) (High b (reach t)) u order last) in
+    let it = along_mono (sub binary64 d near) (sub binary64 u near) w n (sub_below d u near whole_order) in
+    omega only (it, lo_is, hi_is)
+
+-- The size of a tolerance is a number that is not below 0.
+pub data Size : Float → Type 0 where
+  sized : (m : ℕ) (e : ℤ) → Size (fin false m e)
+  endless : Size (inf false)
+
+pub reach_size : (t : Float) → Size (reach t)
+reach_size (nan _ _ _) = sized 0 (pos 0)
+reach_size (inf _) = endless
+reach_size (fin _ m e) = sized m e
+
+pub value_up : (m : ℕ) (e : ℤ) → Q.◌≤◌ 𝟘 (val (fin false m e))
+value_up m e = Rattle.ranges.specs.Order.value_nonneg (fin false m e) tt (le_origin m e)
+  where
+    le_origin : (m : ℕ) (e : ℤ) → T (le origin (fin false m e))
+    le_origin m e = le_of_not-lt (fin false m e) origin tt tt (grind_qf)
+
+-- The low end of a coordinate is not after its high end.
+pub own_order : (c r : Float) → Size r → Below (Low c r) (High c r)
+own_order (nan _ _ _) r _ = inl tt
+own_order (inf true) _ (sized m e) = inr (inl refl)
+own_order (inf true) _ endless = inr (inl refl)
+own_order (inf false) _ (sized m e) = inr (inr tt)
+own_order (inf false) _ endless = inl tt
+own_order (fin s k d) _ endless = inr (inl refl)
+own_order (fin s k d) _ (sized m e) =
+    let c = fin s k d in
+    let r = fin false m e in
+    inr (inr (made_mono _ _ _ _ (sub_made binary64 c r tt tt) (add_made binary64 c r tt tt) (lin (value_up m e) (reify atom) unfold follows in tt)))
+
+pub order_of_ends : ⦃this_target : ThisTarget⦄ → (near w : Float) (n : ℕ) (c tol : Float) (lo hi : ℕ) → Reaches near w n c tol lo hi → lo ≤ hi
+order_of_ends near w n c tol lo hi it = ends_meet near w n c tol c tol lo hi lo hi (own_order c (reach tol) (reach_size tol)) it it
+
+-- The voxel of the coordinate is between the two ends.
+pub own_voxel : ⦃this_target : ThisTarget⦄ → (near w : Float) (n : ℕ) (c tol : Float) (lo hi : ℕ) → Held c → Reaches near w n c tol lo hi
+    → lo ≤ along (sub binary64 c near) w n × along (sub binary64 c near) w n ≤ hi
+own_voxel near w n c tol lo hi held (d, u, down_d, up_u, lo_is, hi_is) =
+    let first = drop (Low c (reach tol)) d (sum_held c (neg (reach tol))) down_d in
+    let last = lift (High c (reach tol)) u (sum_held c (reach tol)) up_u in
+    let low = along_mono (sub binary64 d near) (sub binary64 c near) w n (sub_below d c near (below_trans d (Low c (reach tol)) c first (low_own c _ held (reach_size tol)))) in
+    let high = along_mono (sub binary64 c near) (sub binary64 u near) w n (sub_below c u near (below_trans c (High c (reach tol)) u (high_own c _ held (reach_size tol)) last)) in
+    (omega only (low, lo_is), omega only (high, hi_is))
+  where
+    low_own : (c r : Float) → Held c → Size r → Below (Low c r) c
+    low_own (nan _ _ _) r _ _ = inl tt
+    low_own (inf true) _ _ (sized m e) = inr (inl refl)
+    low_own (inf true) _ _ endless = inr (inl refl)
+    low_own (inf false) _ _ (sized m e) = inr (inr tt)
+    low_own (inf false) _ _ endless = inl tt
+    low_own (fin s k d) _ _ endless = inr (inl refl)
+    low_own (fin s k d) _ held (sized m e) =
+        let c = fin s k d in
+        inr (inr (made_under c _ _ (tt, held tt) (sub_made binary64 c (fin false m e) tt tt) (lin (value_up m e) (reify atom) unfold follows in tt)))
+    high_own : (c r : Float) → Held c → Size r → Below c (High c r)
+    high_own (nan _ _ _) r _ _ = inl tt
+    high_own (inf true) _ _ _ = inr (inl refl)
+    high_own (inf false) _ _ (sized m e) = inr (inr tt)
+    high_own (inf false) _ _ endless = inr (inr tt)
+    high_own (fin s k d) _ _ endless = inr (inr tt)
+    high_own (fin s k d) _ held (sized m e) =
+        let c = fin s k d in
+        inr (inr (made_above c _ _ (tt, held tt) (add_made binary64 c (fin false m e) tt tt) (lin (value_up m e) (reify atom) unfold follows in tt)))
+
+-- ---- Two coordinates that are near
+
+-- The two coordinates are numbers. A tolerance is infinite, or the distance is at most the sum of the sizes of the tolerances.
+abbrev pub Reachable : (a b s t : Float) → Type 0
+Reachable a b s t =
+    IsFinite a × IsFinite b
+    × ((reach s ≡ inf false) ⊎ (reach t ≡ inf false)
+      ⊎ (IsFinite (reach s) × IsFinite (reach t) × Q.◌≤◌ (Q.◌-◌ (val a) (val b)) (Q.◌+◌ (val (reach s)) (val (reach t)))
+        × Q.◌≤◌ (Q.◌-◌ (val b) (val a)) (Q.◌+◌ (val (reach s)) (val (reach t)))))
+
+pub near_order : (a b s t : Float) → Reachable a b s t → Below (Low a (reach s)) (High b (reach t))
+near_order (fin x k d) b s t (_, _, inl far) = inr (inl (ap (λ r. sub binary64 (fin x k d) r) far))
+near_order (fin x k d) (fin y l c) s t (_, _, inr (inl far)) =
+    subst (λ r. Below (Low (fin x k d) (reach s)) (High (fin y l c) r)) (sym far) (end (reach s) (reach_size s))
+  where
+    end : (r : Float) → Size r → Below (Low (fin x k d) r) (inf false)
+    end _ endless = inr (inl refl)
+    end _ (sized m e) = inr (inr (top_over _ (made_number _ _ (sub_made binary64 (fin x k d) (fin false m e) tt tt))))
+near_order a b s t (A, B, inr (inr (S, T', one, _))) =
+    inr (inr (made_mono _ _ _ _ (sub_made binary64 a (reach s) A S) (add_made binary64 b (reach t) B T') (lin one (reify atom) unfold follows in tt)))
+near_order (inf _) _ _ _ (never, _, _) = absurd never
+near_order (nan _ _ _) _ _ _ (never, _, _) = absurd never
+near_order (fin _ _ _) (inf _) _ _ (_, never, _) = absurd never
+near_order (fin _ _ _) (nan _ _ _) _ _ (_, never, _) = absurd never
+
+pub turned : (a b s t : Float) → Reachable a b s t → Reachable b a t s
+turned a b s t (A, B, inl far) = (B, A, inr (inl far))
+turned a b s t (A, B, inr (inl far)) = (B, A, inl far)
+turned a b s t (A, B, inr (inr (S, T', one, two))) =
+    (B, A, inr (inr (T', S, lin two (reify atom) unfold follows in tt, lin one (reify atom) unfold follows in tt)))

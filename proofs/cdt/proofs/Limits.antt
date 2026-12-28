@@ -1,0 +1,109 @@
+-- The counter of a budget and its limit
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, answer, left, spent
+from Rattle.budget.types use Budget, Exhausted
+from Rattle.cdt.specs.Exact use Over, Paid, Tips, tipped
+from Rattle.cdt.specs.Steps use RunsOut
+from Rattle.cdt.types use CdtError
+use Rattle.cdt.types as T
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use leb
+from Rattle.core.specs.Sequences.Slice use HasAt
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub paid_from : (b : Budget) → answer b ≡ Ok tt → Paid b
+paid_from b is = grind (is)
+
+-- A block whose work is not more than what is left keeps the budget in its limit.
+pub paid_block : (work : ℕ) (b : Budget) → Paid b → work ≤ left b → Paid (spent work b)
+paid_block work b paid small = omega only (paid, small)
+
+pub over_from : (b : Budget) (x : Exhausted) → answer (spent 1 b) ≡ Err x → Over (spent 1 b)
+over_from b x is =
+    let over : b.limit < (spent 1 b).used = grind (is) in
+    omega only (over)
+
+-- The error `Lost` is not the one of a budget.
+pub not_out : (b : Budget) (e : CdtError) → e ≡ T.Lost → RunsOut b e → ⊥
+not_out b e is (x, _, out) = absurd (grind only (is, out))
+
+pub over_on : (c : Budget) → Over c → Over (spent 1 c)
+over_on c over = omega only (over)
+
+-- ---- A budget after a charge
+-- The work of a block is not zero, so the budget had enough left.
+pub paid_work : (work : ℕ) (b c : Budget) → c ≡ spent work b → work ≤ left b → b.used < c.used → Paid c
+paid_work work b c is small more =
+    let more : b.used < (spent work b).used = subst (λ (c : Budget). b.used < c.used) is more in
+    subst Paid (sym is) (omega only (small, more))
+
+-- A loop over a list, where each step charges the budget
+pub closed : {A : Type 0} (it start seq : List A) (b : Budget) → (it ≡ start) ⊎ Paid b → it ≡ [] → start ≡ seq → (seq ≡ []) ⊎ Paid b
+closed it start seq b (inl same) end is = inl (sym is ∙ sym same ∙ end)
+closed it start seq b (inr paid) end is = inr paid
+
+pub some_paid : {A : Type 0} (l : List A) (b : Budget) → 0 < length l → (l ≡ []) ⊎ Paid b → Paid b
+some_paid l b some_left (inl none') = absurd (let same = ap length none' in omega only (some_left, same))
+some_paid l b some_left (inr paid) = paid
+
+pub at_inside : {A : Type 0} (l : List A) (i : ℕ) (x : A) → HasAt l i x → 0 < length l
+at_inside [] i x has = absurd (grind only has)
+at_inside (y ∷ l) i x has = omega
+
+-- ---- The budget after a walk
+pub toll_over : (n : ℕ) (b c : Budget) (e : CdtError) → c ≡ spent n b → RunsOut c e → Over c
+toll_over n b c e is (x, out, _) =
+    let out' : answer (spent n b) ≡ Err x = subst (λ c. answer c ≡ Err x) is out in
+    let over : b.limit < (spent n b).used = grind (out') in
+    subst Over (sym is) (omega only (over))
+
+pub toll_on : (n : ℕ) (b c : Budget) → c ≡ spent n b → Over b → Over c
+toll_on n b c is over = subst Over (sym is) (omega only (over))
+
+pub toll_limit : (n : ℕ) (b c : Budget) → c ≡ spent n b → c.limit ≡ b.limit
+toll_limit n b c is = ap (λ (b : Budget). b.limit) is
+
+pub toll_more : (n : ℕ) (b c : Budget) → c ≡ spent n b → b.used ≤ WORD_MAX → (b.used ≤ c.used) × (c.used ≤ WORD_MAX)
+toll_more n b c is word = let is' = ap (λ (b : Budget). b.used) is in (omega only (is', word), omega only (is'))
+
+-- ---- The budget after a refused charge
+-- The budget c of a run from b: the run did nothing, or its last charge was in the limit.
+abbrev pub Climbs : (b c : Budget) → Type 0
+Climbs b c = (c ≡ b) ⊎ (Paid c × (min b.used WORD_MAX ≤ c.used) × (c.used ≤ WORD_MAX))
+
+same_budget : (b c : Budget) → b.limit ≡ c.limit → b.used ≡ c.used → b ≡ c
+same_budget b c limit used = λ i. record { limit = limit i; used = used i }
+
+-- A charge of the run is refused.
+pub charge_tips : (b c after : Budget) (x : Exhausted) → Climbs b c → c.limit ≡ b.limit → after ≡ spent 1 c → answer after ≡ Err x → after ≡ tipped b
+charge_tips b c after x climbs limit is out =
+    let out' = subst (λ b. answer b ≡ Err x) is out in
+    let over : c.limit < (spent 1 c).used = grind (out') in
+    is ∙ same_budget (spent 1 c) (tipped b) limit (elim climbs [
+      | inl same ↦ (let same' = ap (λ (b : Budget). b.used) same in omega only (over, limit, same'))
+      | inr (paid, more, word) ↦ omega only (over, limit, more, paid, word)
+    ])
+
+-- A step after the paid charge d stops at a refused charge of one unit.
+pub step_tips : (b c d after : Budget) → Climbs b c → c.limit ≡ b.limit → d ≡ spent 1 c → answer d ≡ Ok tt → Tips d after → after.limit ≡ d.limit → after ≡ tipped b
+step_tips b c d after climbs limit is out tips stays =
+    let paid = paid_from d out in
+    let (top, word) = tips paid in
+    let used = ap (λ (b : Budget). b.used) is in
+    let same = ap (λ (b : Budget). b.limit) is in
+    same_budget after (tipped b) (stays ∙ same ∙ limit) (elim climbs [
+      | inl none' ↦ (let none'' = ap (λ (b : Budget). b.used) none' in omega only (paid, top, used, same, limit, stays, word, none''))
+      | inr (_, more, _) ↦ omega only (paid, top, used, same, limit, more, stays, word)
+    ])
+
+-- The rows leave c₀, and the segments up to the one that stops leave c.
+pub run_tips : (b c₀ c after : Budget) → Climbs b c₀ → Paid c₀ → c₀.limit ≡ b.limit → Paid c → c.limit ≡ b.limit → Tips c after → after.limit ≡ c.limit → after ≡ tipped b
+run_tips b c₀ c after climbs paid₀ limit₀ paid limit tips stays =
+    let (top, word) = tips paid in
+    same_budget after (tipped b) (stays ∙ limit) (elim climbs [
+      | inl none' ↦ (let none'' = ap (λ (b : Budget). b.used) none' in omega only (paid₀, limit₀, top, limit, stays, word, none''))
+      | inr (_, more, _) ↦ omega only (paid₀, limit₀, top, limit, more, stays, word)
+    ])
