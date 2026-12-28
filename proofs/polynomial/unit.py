@@ -148,16 +148,16 @@ UNIT = Unit(
         " at the samples show that the slope changes its sign in a core for each critical point of the code. p can be near 0 there, and a sample can have the sign 0."
         " Part 4, `AreSteady`: at each critical point r of the code, p is at least 2^-28 S(r) in size, and r is as in part 2, or the clause `loose` of `newton` proves that the slope"
         " of p changes its sign beside r. The second case has no condition on this slope. It has these conditions: the exact slope of p' is at least 2^-18 S'(r) / |r| in size and has"
-        " the direction of the search, where S' is the size of p'; each sample of the derivative is further than 2^-18 |r| from r; the search did not end at its place `far`, and it did"
-        " not use its 8192 steps. No sample of the derivative has the sign 0. The parts 2, 3 and 4 also have two conditions on the coefficients of the derivative, `IsHeavy` and `HasClearSizes`: x^4 - 1 does not"
+        " the direction of the search, where S' is the size of p'; each sample of the derivative is further than 2^-18 |r| from r; a search below or above all samples did not end at the point of `outer_start`,"
+        " and no search used its 8192 steps. No sample of the derivative has the sign 0. The parts 2, 3 and 4 also have two conditions on the coefficients of the derivative, `IsHeavy` and `HasClearSizes`: x^4 - 1 does not"
         " meet them, and part 1 is for it."
         " Open: that the samples of each quartic are as `AreSeen` and `AreCores` say. Open also: a critical point that is at the place of a sample of the derivative,"
         " or a double critical point. Only part 1 is for these."
         " `lost_fourth`, `found_refused`, `firm_refused`, `marked_refused`, `double_refused` and `steady_refused` in `specs/` show that a list without one of the roots is refused",
         "that each result of `newton` with no `finish` is near a change of the sign of the exact p. The clause `loose` says this for four coefficients and a result that is `IsRoomy`,"
         " with exceptions (`IsLoose`). The change is not further than 2^-18 |r| from the result r, between the limits of the search; or r meets the module contract; or the exact slope"
-        " is opposite to the direction of the search at a place not further than 2^-28 |r| from r; or r is the place `far` of the search; or the search used its 8192 steps."
-        " Open: the last two exceptions. For `far`, the next step is the sign of the exact p at the place that `outer_start` gives",
+        " is opposite to the direction of the search at a place not further than 2^-28 |r| from r; or r is the point `far` of the search, that `outer_start` gives; or the search used its 8192 steps."
+        " A search between two samples has no point `far`. Open: the last two exceptions. For `far`, the next step is the sign of the exact p at the place that `outer_start` gives",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
         " The exact p keeps this sign between them when the pair is as `IsJoined` says: the slopes and the bend at the samples are not too large for the sizes of p."
         " `QuarticFound` does not need `IsJoined`: `AreFourth` contains the same promise, with the conditions above",
