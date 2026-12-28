@@ -136,12 +136,23 @@ UNIT = Unit(
         " `allowance` is 2^-79 S and 2^-700 of the weight at the root; the second part is the larger one only very near to 0."
         " A critical point with the sign 0 is a returned root. `AllNear` is for this case: the radius is that for `allowance` and 2^8 E more. The number E is"
         " not below `leeway`, the limit of `IsNear` for |p| at each such point, and the tolerance of `classify` is finite there (`HaveLimit`)",
-        "that no root of a quartic is lost, as the module comment defines it. The proofs have no example against it."
-        " `QuarticKept` and the entries below say what is proved and what is open",
+        "that no root of a quartic is lost, with no condition. The proofs have no example against it. `QuarticFound` gives it with conditions, and `QuarticWhole`,"
+        " in `AreBack`, carries it to `solve_quartic`. It says two things. Each part of the line, also outside the samples, has no change of the sign of the exact p when"
+        " no search runs there, and one change when a search runs there (`AreFourth`). And each change of the sign of p is near a returned root: a place that rounds"
+        " to this root is not further from the change than the pseudo-zero radius of the module comment, with `allowance` in place of 2^-90 S (`AllReached`)."
+        " The second statement needs that no operation overflows at the returned roots (`HaveRoom`)."
+        " There are three parts, each with an other condition. Part 1, `AreSeen` and `AreCores`: each exact critical point of p is in the core of a sample."
+        " A core is a part of the line beside a sample where p changes by at most half of its size, or stays below 2^-90 S when the sample has the sign 0. These are"
+        " conditions on the computed samples. Part 2, `AreFirm`: at each critical point r of the code, p is at least 2^-28 S(r) in size, and the exact slope changes its sign"
+        " not further than 2^-18 |r| from r. The samples are then clear, and part 2 gives this too. Part 3, `AreMarked`: a finite number of values of p and of its derivatives"
+        " at the samples show that the slope changes its sign in a core for each critical point of the code. p can be near 0 there, and a sample can have the sign 0."
+        " The parts 2 and 3 also have two conditions on the coefficients of the derivative, `IsHeavy` and `HasClearSizes`: x^4 - 1 does not meet them, and part 1 is for it."
+        " Open: that the samples of each quartic are as `AreSeen` and `AreCores` say. This needs a statement about `newton` with no `finish`: the slope changes its sign"
+        " near its result. Open also: a critical point that is at the place of a sample of the derivative, or a double critical point. Only part 1 is for these."
+        " `lost_fourth`, `found_refused`, `firm_refused`, `marked_refused` and `double_refused` in `specs/` show that a list without one of the roots is refused",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
         " The exact p keeps this sign between them when the pair is as `IsJoined` says: the slopes and the bend at the samples are not too large for the sizes of p."
-        " Open: that each pair of samples of `quartic_roots` is so, the parts of the line outside the samples, a sample that is not `IsClear`,"
-        " and that the interval of a search has only one exact root",
+        " `QuarticFound` does not need `IsJoined`: `AreFourth` contains the same promise, with the conditions above",
         "that a sample of `classify` is near its critical point. `IsCalmed` says only that the computed slope at the sample is smaller than at the start,"
         " but for a last step of at most 2^-51 of the place. The code does not look at the slope after this last step."
         " A slope that is not a number also ends the steps, and the place with this slope is kept",
