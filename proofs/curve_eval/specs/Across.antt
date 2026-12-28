@@ -1,0 +1,194 @@
+-- The jet over a range that has knots inside: the pieces, one for each span, and their hull.
+from RattleGenerated.Prelude use ThisTarget
+mod Across ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Sequences.Search use SplitsAt
+from Rattle.curve_eval.specs.Curves use Axis, CurveWell, curve_at, side
+from Rattle.curve_eval.specs.Firm use Firm, Fits, hull_new, hull_old
+from Rattle.curve_eval.specs.Grid use Place
+from Rattle.curve_eval.specs.Jets use JetOf
+from Rattle.curve_eval.specs.Levels use factors
+from Rattle.curve_eval.specs.Lists use at_every, chain, climbs_at, from_less, item, itself, le_no, le_yes, lt_no, lt_yes, under_all, weak
+from Rattle.curve_eval.specs.Power use Inside
+from Rattle.curve_eval.specs.Whole use HoldsOrder, Overlaps, RawOver
+from Rattle.curve_eval.types use Box2, NurbsCurve
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use AtLeast, AtMost, Holds
+from Rattle.interval.types use Ivl
+from Rattle.mass_joins.specs.Joins use KnotsWell
+from Rattle.mass_joins.types use knots-KnotVector as KnotVector
+from Rattle.mass_slivers.specs.Slivers use at_
+from Rattle.mass_slivers.specs.Spans use IsSpan
+from RattleFloats.Ieee use Float, fin, inf, le, lt, nan
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?, length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use In, ◌*◌, ◌≤◌ as ◌≤ʳ◌
+from reals.Field.FieldLaws use ≤_refl
+from reals.Rational.Rat use ℚ, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub InKnots : KnotVector → Float → Type 0
+InKnots kv u = IsFinite u × (val kv.domain.min ≤ val u) × (val u ≤ val kv.domain.max)
+
+-- The span l has the place, and no span that is not empty and that goes over the place to one side is on the other side of it.
+abbrev pub SpanFor : (kv : KnotVector) (u : Float) (l : ℕ) → Type 0
+SpanFor kv u l =
+    ((a : Float) × (b : Float) × IsSpan kv l a b × (val a ≤ val u) × (val u ≤ val b))
+    × ((i : ℕ) (a b : Float) → IsSpan kv i a b → (val a < val u → i ≤ℕ l) × (val u < val b → l ≤ℕ i))
+
+pub span_for : (kv : KnotVector) → KnotsWell kv → (u : Float) (n l : ℕ) → suc l ≡ n → kv.degree <ℕ n → n +ℕ suc kv.degree ≤ℕ length kv.knots
+    → ((k : ℕ) (x : Float) → k <ℕ n → get_elem? kv.knots k ≡ some x → val x ≤ val u) → ((k : ℕ) (x : Float) → n ≤ℕ k → get_elem? kv.knots k ≡ some x → val u ≤ val x)
+    → ((j k : ℕ) (x y : Float) → j <ℕ n → n ≤ℕ k → get_elem? kv.knots j ≡ some x → get_elem? kv.knots k ≡ some y → val x < val y) → SpanFor kv u l
+span_for kv well u n l is deep room under over strict =
+    let (a, at_a) = item kv.knots l (omega only (is, room)) in
+    let (b, at_b) = item kv.knots (suc l) (omega only (is, room)) in
+    ( (a, b, (omega only (is, deep), omega only (is, room), at_a, at_b, strict l (suc l) a b (omega only is) (omega only is) at_a at_b), under l a (omega only is) at_a, over (suc l) b (omega only is) at_b)
+    , λ i x y (_, _, at_x, at_y, _).
+        ( (λ h. let cases : (i ≤ℕ l) ⊎ (n ≤ℕ i) = omega only is in elim cases [ | inl low ↦ low | inr far ↦ absurd (h (over i x far at_x)) ])
+        , (λ h. let cases : (l ≤ℕ i) ⊎ (suc i <ℕ n) = omega only is in elim cases [ | inl low ↦ low | inr far ↦ absurd (h (under (suc i) y far at_y)) ]) ) )
+
+abbrev pub clipped : (u : Ivl) (lo hi : Float) → Ivl
+clipped u lo hi = record { lo = greatest u.lo lo; hi = least u.hi hi }
+
+pub clip_holds : (u : Ivl) (lo hi : Float) (x : ℝ) → Holds u x → AtLeast lo x → AtMost hi x → Holds (clipped u lo hi) x
+clip_holds u lo hi x (ul, uh) l h =
+    (one_of (λ f. AtLeast f x) _ u.lo lo ul l, one_of (λ f. AtMost f x) _ u.hi hi uh h)
+  where
+    one_of : (P : Float → Type 0) (s : Bool) (a b : Float) → P a → P b → P (cond s a b)
+    one_of P true a b p q = p
+    one_of P false a b p q = q
+
+abbrev pub JoinsFit : (a b r : Box2) → Type 0
+JoinsFit a b r = (g : Axis) → Joins (side g a) (side g b) (side g r) × Fits (side g a).lo × Fits (side g a).hi
+
+abbrev pub JoinsJets : (a b r : List Box2) → Type 0
+JoinsJets a b r = (length r ≡ length a) × ((k : ℕ) (z : Box2) → get_elem? r k ≡ some z → (x : Box2) × (y : Box2) × (get_elem? a k ≡ some x) × (get_elem? b k ≡ some y) × JoinsFit x y z)
+
+-- ---- The state of the loop
+
+last_ : (i n : ℕ) → i <ℕ suc n → (i <ℕ n) ⊎ (i ≡ n)
+last_ i n h = omega
+
+abbrev pub HoldsAt : (c : NurbsCurve) (j : List Box2) (i : ℕ) (x : ℝ) → Type 0
+HoldsAt c j i x = (g : Axis) (k : ℕ) (b : Box2) → get_elem? j k ≡ some b → Holds (side g b) (factors 0 k * curve_at g c i x k)
+
+-- The spans from `first` to n - 1 are in the boxes, and the boxes hold the curve at some place.
+abbrev pub Upto_ : (c : NurbsCurve) (u : Ivl) (first n : ℕ) (all : Option (List Box2)) → Type 1
+Upto_ c u first n (some j) = ((i : ℕ) × (x : ℝ) × HoldsAt c j i x) × ((i : ℕ) (x : ℝ) → first ≤ℕ i → i <ℕ n → Overlaps c u i x → HoldsAt c j i x)
+Upto_ c u first n none = (i : ℕ) (x : ℝ) → first ≤ℕ i → i <ℕ n → Overlaps c u i x → ⊥
+
+pub at_least : (f : Float) (x : ℝ) → IsFinite f → at_ f ≤ʳ x → AtLeast f x
+unfolding AtLeast
+at_least (fin s m e) x _ h = h
+at_least (inf _) x never _ = absurd never
+at_least (nan _ _ _) x never _ = absurd never
+
+pub at_most : (f : Float) (x : ℝ) → IsFinite f → x ≤ʳ at_ f → AtMost f x
+unfolding AtMost
+at_most (fin s m e) x _ h = h
+at_most (inf _) x never _ = absurd never
+at_most (nan _ _ _) x never _ = absurd never
+
+pub upto_skip : (c : NurbsCurve) (u : Ivl) (first n : ℕ) (all : Option (List Box2)) → ((a b : Float) → IsSpan c.knots n a b → ⊥) → Upto_ c u first n all → Upto_ c u first (suc n) all
+upto_skip c u first n (some j) no_ (some_, all_) = (some_, λ i x low below at. elim (last_ i n below) [
+    | inl less ↦ all_ i x low less at
+    | inr is ↦ let (a, b, span, _, _, _, _) = at in absurd (no_ a b (subst (λ i. IsSpan c.knots i a b) is span)) ])
+upto_skip c u first n none no_ all_ = λ i x low below at. elim (last_ i n below) [
+    | inl less ↦ all_ i x low less at
+    | inr is ↦ let (a, b, span, _, _, _, _) = at in no_ a b (subst (λ i. IsSpan c.knots i a b) is span) ]
+
+-- The jet `r` of the span n
+abbrev pub OnPiece : (c : NurbsCurve) (u : Ivl) (n : ℕ) (r : List Box2) → Type 1
+OnPiece c u n r =
+    ((x : ℝ) × ((g : Axis) (k : ℕ) (b : Box2) → get_elem? r k ≡ some b → Firm (side g b) (factors 0 k * curve_at g c n x k)))
+    × ((x : ℝ) → Overlaps c u n x → (g : Axis) (k : ℕ) (b : Box2) → get_elem? r k ≡ some b → Firm (side g b) (factors 0 k * curve_at g c n x k))
+
+pub upto_first : (c : NurbsCurve) (u : Ivl) (first n : ℕ) (r : List Box2) → OnPiece c u n r → Upto_ c u first n none → Upto_ c u first (suc n) (some r)
+upto_first c u first n r ((y, some_), piece) all_ =
+    ( (n, y, λ g k b at. (some_ g k b at).0)
+    , λ i x low below at. elim (last_ i n below) [
+        | inl less ↦ absurd (all_ i x low less at)
+        | inr is ↦ subst (λ i. HoldsAt c r i x) (sym is) (λ g k b at_k. (piece x (subst (λ i. Overlaps c u i x) is at) g k b at_k).0) ] )
+
+pub upto_join : (c : NurbsCurve) (u : Ivl) (first n : ℕ) (j r z : List Box2) → JoinsJets j r z → OnPiece c u n r → Upto_ c u first n (some j) → Upto_ c u first (suc n) (some z)
+upto_join c u first n j r z (_, joins) ((y, some_), piece) ((i0, x0, held), all_) =
+    ( (i0, x0, old i0 x0 held)
+    , λ i x low below at. elim (last_ i n below) [
+        | inl less ↦ old i x (all_ i x low less at)
+        | inr is ↦ subst (λ i. HoldsAt c z i x) (sym is) (λ g k b at_k.
+            let (p, q, at_p, at_q, fit) = joins k b at_k in
+            let (made, fl, fh) = fit g in
+            hull_new (side g p) (side g q) (side g b) _ _ made fl fh (held g k p at_p) (piece x (subst (λ i. Overlaps c u i x) is at) g k q at_q)) ] )
+  where
+    old : (i : ℕ) (x : ℝ) → HoldsAt c j i x → HoldsAt c z i x
+    old i x h g k b at_k =
+        let (p, q, at_p, at_q, fit) = joins k b at_k in
+        hull_old (side g p) (side g q) (side g b) _ (fit g).0 (h g k p at_p)
+
+-- A place of the range on each span from the first to the last one
+pub touches : (kv : KnotVector) → KnotsWell kv → (lo hi : Float) (first l n : ℕ) → val lo < val hi → SpanFor kv lo first → SpanFor kv hi l → first ≤ℕ n → n ≤ℕ l → (a b : Float) → IsSpan kv n a b
+    → (x : ℝ) × In (at_ a) (at_ b) x × In (at_ lo) (at_ hi) x
+touches kv well lo hi first l n less ((a0, b0, span0, al, lb), _) ((a1, b1, span1, ah, _), _) low high a b span = elim cases [
+      | inl is ↦
+          let a_is : a0 ≡ a = some_inj.0 (sym span0.2 ∙ ap (get_elem? kv.knots) is ∙ span.2) in
+          let b_is : b0 ≡ b = some_inj.0 (sym span0.3 ∙ ap (λ i. get_elem? kv.knots (suc i)) is ∙ span.3) in
+          (at_ lo, (rat_mono _ _ (subst (λ a. val a ≤ val lo) a_is al), rat_mono _ _ (subst (λ b. val lo ≤ val b) b_is lb)), (≤_refl _, rat_mono _ _ (weak _ _ less)))
+      | inr after ↦
+          (at_ a, (≤_refl _, rat_mono _ _ (weak _ _ span.4))
+            , (rat_mono _ _ (chain _ _ _ lb (climbs_at kv.knots well.0.1 (suc first) n b0 a after span0.3 span.2)), rat_mono _ _ (chain _ _ _ (climbs_at kv.knots well.0.1 n l a a1 high span.2 span1.2) ah))) ]
+  where
+    cases : (first ≡ n) ⊎ (suc first ≤ℕ n)
+    cases = omega only low
+
+pub all_spans : (c : NurbsCurve) (u : Ivl) (first l order : ℕ) (j : List Box2) → SpanFor c.knots u.lo first → SpanFor c.knots u.hi l → Upto_ c u first (suc l) (some j) → (k : ℕ) (b : Box2) → get_elem? j k ≡ some b → HoldsOrder c u k b
+all_spans c u first l order j (_, from_) (_, to) (_, all_) k b at g i x over =
+    let (a, z, span, ub, av, _, _) = over in
+    all_ i x ((from_ i a z span).1 av) (omega only ((to i a z span).0 ub)) over g k b at
+
+-- The two counts of `span_above`
+pub count_far : (kv : KnotVector) → KnotsWell kv → (u : Float) (n l : ℕ) → suc l ≡ n → IsFinite kv.domain.max → val kv.domain.max ≤ val u → val u ≤ val kv.domain.max → SplitsAt (λ k. lt k kv.domain.max) kv.knots n → SpanFor kv u l
+count_far kv well u n l is MAX far to (before, after) = span_for kv well u n l is
+    (let cases : (kv.degree <ℕ n) ⊎ (n ≤ℕ kv.degree) = omega in
+      elim cases [ | inl h ↦ h | inr h ↦ absurd (well.4.2 (lt_no _ _ (fine _ _ well.1) MAX (after kv.degree kv.domain.min h well.1))) ])
+    (let few = well.2 in let cases : (n +ℕ suc kv.degree ≤ℕ length kv.knots) ⊎ (length kv.knots -ℕ suc kv.degree <ℕ n) = omega in
+      elim cases [ | inl h ↦ h | inr h ↦ absurd (lt_yes _ _ MAX MAX (before (length kv.knots -ℕ suc kv.degree) kv.domain.max h well.3) (itself _)) ])
+    (λ k x h at. chain _ _ _ (weak _ _ (lt_yes _ _ (fine _ _ at) MAX (before k x h at))) far)
+    (λ k x h at. chain _ _ _ to (lt_no _ _ (fine _ _ at) MAX (after k x h at)))
+    (λ j k x y h h' at at'. from_less _ _ _ (lt_yes _ _ (fine _ _ at) MAX (before j x h at)) (lt_no _ _ (fine _ _ at') MAX (after k y h' at')))
+  where
+    fine : (k : ℕ) (x : Float) → get_elem? kv.knots k ≡ some x → IsFinite x
+    fine k x at = at_every kv.knots well.0.0 k x at
+
+pub count_near : (kv : KnotVector) → KnotsWell kv → (u : Float) (n l : ℕ) → suc l ≡ n → IsFinite u → val u < val kv.domain.max → val kv.domain.min ≤ val u → SplitsAt (λ k. le k u) kv.knots n → SpanFor kv u l
+count_near kv well u n l is U near from_ (before, after) = span_for kv well u n l is
+    (let cases : (kv.degree <ℕ n) ⊎ (n ≤ℕ kv.degree) = omega in
+      elim cases [ | inl h ↦ h | inr h ↦ absurd (le_no _ _ (fine _ _ well.1) U (after kv.degree kv.domain.min h well.1) from_) ])
+    (let few = well.2 in let cases : (n +ℕ suc kv.degree ≤ℕ length kv.knots) ⊎ (length kv.knots -ℕ suc kv.degree <ℕ n) = omega in
+      elim cases [ | inl h ↦ h | inr h ↦ absurd (near (le_yes _ _ (fine _ _ well.3) U (before (length kv.knots -ℕ suc kv.degree) kv.domain.max h well.3))) ])
+    (λ k x h at. le_yes _ _ (fine _ _ at) U (before k x h at))
+    (λ k x h at. weak _ _ (le_no _ _ (fine _ _ at) U (after k x h at)))
+    (λ j k x y h h' at at'. under_all _ _ _ (le_yes _ _ (fine _ _ at) U (before j x h at)) (le_no _ _ (fine _ _ at') U (after k y h' at')))
+  where
+    fine : (k : ℕ) (x : Float) → get_elem? kv.knots k ≡ some x → IsFinite x
+    fine k x at = at_every kv.knots well.0.0 k x at
+
+pub open_low : (x : ℝ) → AtLeast (inf true) x
+unfolding AtLeast
+open_low x = tt
+
+pub open_high : (x : ℝ) → AtMost (inf false) x
+unfolding AtMost
+open_high x = tt
+
+-- A range of one place
+abbrev pub AtPlace : (c : NurbsCurve) (u : Ivl) (order : ℕ) (j : List Box2) → Type 1
+AtPlace c u order j = (l : ℕ) × SpanFor c.knots u.lo l × JetOf c l u order j

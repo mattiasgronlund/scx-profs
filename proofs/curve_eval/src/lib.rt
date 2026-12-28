@@ -1,0 +1,1190 @@
+//! The ranges of a trim over a parameter range: `coeffs2` of `crates/scx-mass/src/patch.rs` and what it calls, for a curve without weights.
+//!
+//! `hodograph_boxes` has the text of the repair: it compares the two knots, and not the low end of their difference. `specs/Witness.antt` has the fault of the text before it.
+//!
+//! Not here: weights, `Curve2::OnChart`, the other kinds of `Curve2`, and a range past an end of the domain.
+//!
+//! Differences from the Rust text:
+//! - The dimension is 2, thus `[Ivl; 2]` is `Box2`, `[f64; 2]` is `Point2`, and a loop over the two coordinates is written for `x` and then for `y`.
+//! - Arrays with a constant length are vectors. The box 0 of a jet is the point.
+//! - Blocks and closures are functions: `grown`, `steps_over` and `run_hull` are blocks of `spans`, and `table`, `turn_row` and `times_all` are blocks of `derivs_over`.
+//! - `spans` does not ask the tree of boxes (`RunTree`), and `pieces` has no pending runs, because `run_hull` gives nothing for more than one derivative.
+//! - `point_span` is `jet_span` with the order 0. `left` and `right` of `derivs_over` are made where they are read. The factors p! / (p - k)! are `usize`, because k is at most 9.
+//! - `jet_over` does not have the part of `centred` that makes the derivatives smaller: only `jet_over_with` with `derivs` asks for it.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use interval::{Ivl, Ring};
+use mass_joins::centre_in;
+use mass_joins::knots::{Approach, KnotVector};
+use mass_patch::{basis, horner};
+use mass_series::{Capacity, Ser};
+use vectors::FloatTests;
+
+ghost { from RattleFloats.Value use IsFinite };
+
+type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+const MAX_DEGREE: usize = 31;
+/// How much narrower than its span a range is before its derivative comes from the direction's blossoms.
+const NARROW: Real = 1024.0;
+const HALF: Real = 0.5;
+const NAN: Real = MaybeNan::new(f64::NAN);
+/// The orders that the ordinary jet has.
+const JET: usize = 4;
+const SMALL_TOP: usize = 4;
+const SMALL: usize = 21;
+const LEN: usize = 55;
+
+/// `[f64; 2]`
+#[derive(Clone, Copy)]
+#[total]
+pub struct Point2 {
+    pub x: Real,
+    pub y: Real,
+}
+
+/// `[Ivl; 2]`
+#[derive(Clone, Copy)]
+#[total]
+pub struct Box2 {
+    pub x: Ivl,
+    pub y: Ivl,
+}
+
+/// A homogeneous point: the weighted coordinates and the weight.
+#[derive(Clone, Copy)]
+#[total]
+pub struct Homog {
+    p: Box2,
+    w: Ivl,
+}
+
+/// The hull boxes of a range: the points and, apart, their derivatives.
+#[derive(Clone, Copy)]
+#[total]
+pub struct Hull {
+    /// The box of the points.
+    pub point: Box2,
+    /// The box of the first derivatives.
+    pub d: Box2,
+}
+
+/// `NurbsCurve<2>` without weights. `specs.CurveWell` has what `NurbsCurve::new` makes sure of.
+pub struct NurbsCurve {
+    knots: KnotVector,
+    points: Vec<Point2>,
+}
+
+impl NurbsCurve {
+    #[total]
+    pub fn knot_vector(&self) -> &KnotVector
+        ensures { result.now ≡ self.now.knots }
+    {
+        &self.knots
+    }
+
+    #[total]
+    pub fn points(&self) -> &[Point2]
+        ensures { result.now ≡ self.now.points }
+    {
+        &self.points
+    }
+}
+
+/// `row[k] += b[k] v`: a block of `centred_in`.
+#[total]
+fn add_scaled(row: &mut Vec<Ivl>, b: &[Ivl], val: Ivl)
+    requires { length row.old ≡ length b.now }
+    ensures { specs.AddsScaled row.old b.now val row.new }
+{
+    for (slot, &x) in row.iter_mut().zip(b) {
+        *slot = *slot + x * val;
+    }
+}
+
+/// The closure `less` of `centred_in` for a curve without weights: `w` and `oc` are 0.
+#[total]
+fn less(x: Real) -> Ivl
+    ensures { IsFinite x → specs.HoldsQ result (specs.val x) }
+{
+    let w = Ivl::from(ZERO);
+    Ivl::from(x) - w * Ivl::from(ZERO)
+}
+
+/// The loop of `centred_in`: the coefficients of the span's formula in the powers of the distance from the place that `nb` is about.
+#[total]
+fn power_form(points: &[Point2], first: usize, nb: &[Vec<Ivl>]) -> Option<(Vec<Ivl>, Vec<Ivl>)>
+    requires { first + length nb.now < 2 ^ 64 }
+    requires { (r : ℕ) → r < length nb.now → length (specs.get_or nb.now r []) ≡ length nb.now }
+    ensures { elim result [ Some (x, y) ↦ specs.PowerForm points.now first nb.now x y | None ↦ ⊤ ] }
+{
+    let zero = Ivl::from(ZERO);
+    let mut cx = vec![zero; nb.len()];
+    let mut cy = vec![zero; nb.len()];
+    for (a, b) in nb.iter().enumerate() {
+        let pt = *points.get(first + a)?;
+        add_scaled(&mut cx, b, less(pt.x));
+        add_scaled(&mut cy, b, less(pt.y));
+    }
+    Some((cx, cy))
+}
+
+/// [`curve_centred`] in series of capacity `L` (`n` at most its degree).
+#[total]
+fn centred_in<level l, const L: usize>(c: &NurbsCurve, t: Ivl, n: usize) -> Option<Vec<Box2>>
+where
+    l >= 1,
+    (): Capacity<L>,
+    logic l,
+    requires { specs.CurveWell c.now }
+    ensures holds { (out : _) → result ≡ Some out → specs.Inside c.now t → specs.HoldsOver c.now t n out }
+{
+    let (lo, hi) = (t.lo, t.hi);
+    if n > Ser::<L>::TOP() {
+        return None;
+    }
+    let kv = c.knot_vector();
+    // `mass_joins` has the tests on the range, `knot_inside` and `short_of`. Its span is the one that the next line but one finds.
+    let (m, _) = centre_in(kv, lo, hi)?;
+    let knots = kv.knots();
+    let p = kv.degree();
+    let span = kv.span(m, Approach::Above).ok()?;
+    let nb = basis(knots, p, span, m).ok()?;
+    let first = span.checked_sub(p)?;
+    let points = c.points();
+    let (cx, cy) = power_form(points, first, &nb)?;
+    let d = Ser::<L>::var_t(t - Ivl::from(m), n);
+    let (sx, sy) = (horner(&cx, &d), horner(&cy, &d));
+    let mut out = Vec::new();
+    for k in 0..=n {
+        out.push(Box2 { x: sx.at(k, 0), y: sy.at(k, 0) });
+    }
+    Some(out)
+}
+
+/// The closure `boxed` of `hodograph_boxes`: the hull of the points that are there.
+#[total]
+fn boxed(q: &[Option<Box2>]) -> Option<Box2>
+    ensures { result ≡ specs.hull_from None q.now }
+{
+    let mut boxed: Option<Box2> = None;
+    for &c in q {
+        if let Some(c) = c {
+            boxed = Some(match boxed {
+                None => c,
+                Some(acc) => Box2 { x: acc.x.hull(c.x), y: acc.y.hull(c.y) },
+            });
+        }
+    }
+    boxed
+}
+
+/// One turn of the outer loop of `hodograph_boxes`: the points of the order `k` from those of the order `k - 1`, in place. This is the repaired text: only a point
+/// whose two knots are equal is left out.
+#[total]
+fn level_up(curve: &NurbsCurve, start: usize, k: usize, q: &mut Vec<Option<Box2>>) -> Option<()>
+    requires { specs.CurveWell curve.now }
+    requires { 1 ≤ k × k ≤ curve.now.knots.degree }
+    requires { start + length q.old + curve.now.knots.degree < length curve.now.knots.knots }
+    requires { specs.LevelAt curve.now start (k - 1) q.old }
+    ensures { result ≡ Some tt → specs.LevelAt curve.now start k q.new × (length q.new + 1 ≡ length q.old) }
+{
+    let knots = curve.knot_vector().knots();
+    let p = curve.knot_vector().degree();
+    let scale = Ivl::from(<usize as FloatCast<Real>>::cast(p - k + 1));
+    for j in 0..q.len().checked_sub(1)? {
+        let i = start + j;
+        let (below, above) = (*knots.get(i + k)?, *knots.get(i + p + 1)?);
+        let next = *q.get(j + 1)?;
+        let row = q.get_mut(j)?;
+        *row = match (*row, next) {
+            (Some(c0), Some(c1)) if below < above => {
+                let gap = Ivl::from(above) - Ivl::from(below);
+                Some(Box2 { x: (c1.x - c0.x) * scale / gap, y: (c1.y - c0.y) * scale / gap })
+            }
+            _ => None,
+        };
+    }
+    q.pop();
+    Some(())
+}
+
+/// [`derivatives`]' boxes of orders `0..=p` over `[a, b]` inside the domain, of the control points of `curve`.
+#[total]
+fn hodograph_boxes(curve: &NurbsCurve, a: Real, b: Real) -> Option<Vec<Box2>>
+    requires { specs.CurveWell curve.now }
+    ensures { elim result [ Some boxes ↦ specs.HodographBoxes curve.now a b boxes | None ↦ ⊤ ] }
+{
+    let kv = curve.knot_vector();
+    let p = kv.degree();
+    let first = kv.span(a, Approach::Above).ok()?;
+    let last = kv.span(b, Approach::Below).ok()?.max(first);
+    let start = first.checked_sub(p)?;
+    let points = curve.points();
+    let mut q: Vec<Option<Box2>> = Vec::new();
+    for i in start..=last {
+        let pt = *points.get(i)?;
+        q.push(Some(Box2 { x: Ivl::from(pt.x), y: Ivl::from(pt.y) }));
+    }
+    let mut boxes = Vec::new();
+    boxes.push(boxed(&q)?);
+    for k in 1..=p {
+        level_up(curve, start, k, &mut q)?;
+        boxes.push(boxed(&q)?);
+    }
+    Some(boxes)
+}
+
+impl Homog {
+    /// `(1 - alpha) self + alpha next`, with `beta = 1 - alpha` enclosed apart.
+    #[total]
+    fn lerp(self, next: Self, alpha: Ivl, beta: Ivl) -> Self
+        ensures { specs.Lerps self next alpha beta result }
+    {
+        Self {
+            p: Box2 { x: self.p.x * beta + next.p.x * alpha, y: self.p.y * beta + next.p.y * alpha },
+            w: self.w * beta + next.w * alpha,
+        }
+    }
+}
+
+/// The closure `weights` of `blossoms_of`.
+#[total]
+fn weights(lo: Real, hi: Real, u: Real, direction: bool) -> (Ivl, Ivl)
+    ensures { specs.IsFactors lo hi u direction result }
+{
+    let (lo, hi, u) = (Ivl::from(lo), Ivl::from(hi), Ivl::from(u));
+    let span = hi - lo;
+    if direction {
+        let inv = Ivl::from(ONE) / span;
+        (inv, -inv)
+    } else {
+        ((u - lo) / span, (hi - u) / span)
+    }
+}
+
+/// The closure `level` of `blossoms_of`: the row `r` of the triangle from the row `r - 1`, in place. `for i in (r..=p).rev()` is a `while` here, and the test for the
+/// factors that are used again is `==`, not a test of the bits.
+#[total]
+fn level(curve: &NurbsCurve, s: usize, lead: usize, d: &mut [Homog; 32], r: usize, u: Real, at: (Ivl, Ivl)) -> Option<()>
+    requires { specs.CurveWell curve.now }
+    requires { 1 ≤ r × r ≤ curve.now.knots.degree }
+    requires { specs.NotEmpty curve.now s }
+    requires { IsFinite u }
+    requires { specs.SpanFactors curve.now s u (specs.leb curve.now.knots.degree lead) at }
+    ensures { result ≡ Some tt → specs.NextRow curve.now s u (specs.leb r lead) (r - 1) d.old d.new }
+{
+    let p = curve.knot_vector().degree();
+    let knots = curve.knot_vector().knots();
+    let first = s.checked_sub(p)?;
+    let left = *knots.get(s)?;
+    let right = *knots.get(s + 1)?;
+    let mut i = p + 1;
+    while i > r {
+        i -= 1;
+        let lo = *knots.get(first + i)?;
+        let hi = *knots.get(s + 1 + i - r)?;
+        let (alpha, beta) = if r == p || (r > lead && lo == left && hi == right) {
+            at
+        } else {
+            weights(lo, hi, u, r <= lead)
+        };
+        let new = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
+        *d.get_mut(i)? = new;
+    }
+    Some(())
+}
+
+/// The closure `control` of `blossoms` for a curve without weights, about `o`.
+#[total]
+fn control(curve: &NurbsCurve, k: usize, o: Point2) -> Option<Homog>
+    requires { specs.CurveWell curve.now }
+    requires { specs.FinitePoint o }
+    ensures { elim result [ Some h ↦ specs.IsControl curve.now o k h | None ↦ ⊤ ] }
+{
+    let w = ONE;
+    let x = *curve.points().get(k)?;
+    Some(Homog {
+        p: Box2 { x: (Ivl::from(x.x) - Ivl::from(o.x)) * Ivl::from(w), y: (Ivl::from(x.y) - Ivl::from(o.y)) * Ivl::from(w) },
+        w: Ivl::from(w),
+    })
+}
+
+/// The first loop of `blossoms_of`: the control points of the span.
+#[total]
+fn controls_of(curve: &NurbsCurve, first: usize, o: Point2) -> Option<[Homog; 32]>
+    requires { specs.CurveWell curve.now }
+    requires { first + curve.now.knots.degree < 2 ^ 64 }
+    requires { specs.FinitePoint o }
+    ensures { elim result [ Some d ↦ (length d ≡ 32) × specs.HasControls curve.now o first (curve.now.knots.degree + 1) d | None ↦ ⊤ ] }
+{
+    let p = curve.knot_vector().degree();
+    let none = Ivl::from(ZERO);
+    let mut d = [Homog { p: Box2 { x: none, y: none }, w: none }; 32];
+    for i in 0..=p {
+        let h = control(curve, first + i, o)?;
+        *d.get_mut(i)? = h;
+    }
+    Some(d)
+}
+
+/// The levels `r + 1` to `p` with `b`: the inner loop of `blossoms_of`.
+#[total]
+fn finish<level l>(curve: &NurbsCurve, s: usize, lead: usize, d: &[Homog; 32], r: usize, b: Real, at_b: (Ivl, Ivl)) -> Option<Homog>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { specs.NotEmpty curve.now s }
+    requires { IsFinite b }
+    requires { lead ≤ r × r ≤ curve.now.knots.degree × lead < curve.now.knots.degree }
+    requires { specs.SpanFactors curve.now s b false at_b }
+    ensures done { (h : _) → result ≡ Some h → specs.Finished curve.now s b r d.now h }
+{
+    let p = curve.knot_vector().degree();
+    let mut e = *d;
+    for k in r + 1..=p {
+        level(curve, s, lead, &mut e, k, b, at_b)?;
+    }
+    e.get(p).copied()
+}
+
+/// [`blossoms`] about `o`: the homogeneous Bezier points of the span `s` over `[a, b]`, or with `derivative` those of its derivative divided by the degree.
+#[total]
+fn blossoms<level l>(curve: &NurbsCurve, s: usize, a: Real, b: Real, o: Point2, derivative: bool) -> Option<Vec<Homog>>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { specs.NotEmpty curve.now s }
+    requires { specs.FinitePoint o }
+    requires { IsFinite a × IsFinite b }
+    ensures { elim result [ Some q ↦ specs.Bezier curve.now s o a b derivative 0 q × (length q ≡ specs.points_of derivative curve.now.knots.degree) | None ↦ ⊤ ] }
+{
+    let p = curve.knot_vector().degree();
+    if p > MAX_DEGREE {
+        return None;
+    }
+    let knots = curve.knot_vector().knots();
+    let first = s.checked_sub(p)?;
+    let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
+    let mut d = controls_of(curve, first, o)?;
+    let left = *knots.get(s)?;
+    let right = *knots.get(s + 1)?;
+    let at_a = weights(left, right, a, p <= lead);
+    // perf: a line's points are one step each, with no row to share or factor to reuse.
+    if p == 1 {
+        let (d0, d1) = (*d.get(0)?, *d.get(1)?);
+        let mut q = Vec::new();
+        q.push(d0.lerp(d1, at_a.0, at_a.1));
+        if !derivative {
+            let (alpha, beta) = weights(left, right, b, false);
+            q.push(d0.lerp(d1, alpha, beta));
+        }
+        return Some(q);
+    }
+    let at_b = if count == 1 { at_a } else { weights(left, right, b, false) };
+    let none = Ivl::from(ZERO);
+    let mut q = vec![Homog { p: Box2 { x: none, y: none }, w: none }; count];
+    for r in 0..=p {
+        if r > 0 {
+            level(curve, s, lead, &mut d, r, a, at_a)?;
+        }
+        if r < lead {
+            continue;
+        }
+        let e = finish(curve, s, lead, &d, r, b, at_b)?;
+        *q.get_mut(p - r)? = e;
+    }
+    Some(q)
+}
+
+/// The hull of the weights: a block of `piece`.
+#[total]
+fn weight_hull(q: &[Homog]) -> Option<Ivl> {
+    let mut w: Option<Ivl> = None;
+    for h in q {
+        w = Some(match w {
+            None => h.w,
+            Some(x) => x.hull(h.w),
+        });
+    }
+    w
+}
+
+/// The box of the points divided by their weights: a block of `piece`.
+#[total]
+fn quotients<level l>(q: &[Homog]) -> Box2
+where l >= 1, logic l,
+    ensures points { specs.QuotientHull q.now (length q.now) result }
+{
+    let none = Ivl::new(INFINITY, NEG_INFINITY);
+    let mut point = Box2 { x: none, y: none };
+    for (_, h) in q.iter().enumerate() {
+        point = Box2 { x: grown(point.x, h.p.x / h.w), y: grown(point.y, h.p.y / h.w) };
+    }
+    point
+}
+
+/// The box of the direction's blossoms times `scale`: a block of `piece`.
+#[total]
+fn slopes_direct<level l>(q: &[Homog], scale: Ivl) -> Box2
+where l >= 1, logic l,
+    ensures steps { specs.DirectHull q.now scale (length q.now) result }
+{
+    let none = Ivl::new(ZERO, ZERO);
+    let mut dp = Box2 { x: none, y: none };
+    for (k, h) in q.iter().enumerate() {
+        let step = Box2 { x: h.p.x * scale, y: h.p.y * scale };
+        dp = if k == 0 { step } else { Box2 { x: dp.x.hull(step.x), y: dp.y.hull(step.y) } };
+    }
+    dp
+}
+
+/// The box of the differences of neighbour points times `scale`: a block of `piece` (there with `windows(2)`).
+#[total]
+fn slopes_between<level l>(q: &[Homog], scale: Ivl) -> Option<Box2>
+where l >= 1, logic l,
+    ensures steps { (d : _) → result ≡ Some d → specs.BetweenHull q.now scale (length q.now - 1) d }
+{
+    let none = Ivl::new(ZERO, ZERO);
+    let mut dp = Box2 { x: none, y: none };
+    for k in 0..q.len().checked_sub(1)? {
+        let (h0, h1) = (*q.get(k)?, *q.get(k + 1)?);
+        let step = Box2 { x: (h1.p.x - h0.p.x) * scale, y: (h1.p.y - h0.p.y) * scale };
+        dp = if k == 0 { step } else { Box2 { x: dp.x.hull(step.x), y: dp.y.hull(step.y) } };
+    }
+    Some(dp)
+}
+
+/// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`, for a curve without weights and with the derivative.
+#[total]
+fn piece<level l>(curve: &NurbsCurve, s: usize, a: Real, b: Real) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { specs.NotEmpty curve.now s }
+    requires { IsFinite a × IsFinite b × specs.Less a b }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullOver curve.now s a b h }
+{
+    let p = curve.knot_vector().degree();
+    let o = *curve.points().get(s.checked_sub(p)?)?;
+    let q = blossoms(curve, s, a, b, o, false)?;
+    let w = weight_hull(&q)?;
+    if w.lo <= ZERO {
+        return None;
+    }
+    let point = quotients(&q);
+    let knots = curve.knot_vector().knots();
+    let width = *knots.get(s + 1)? - *knots.get(s)?;
+    let k = Ivl::from(<usize as FloatCast<Real>>::cast(p));
+    let d = if (b - a) * NARROW < width {
+        let steps = blossoms(curve, s, a, b, o, true)?;
+        slopes_direct(&steps, k)
+    } else {
+        slopes_between(&q, k / (Ivl::from(b) - Ivl::from(a)))?
+    };
+    Some(Hull { point: Box2 { x: point.x + Ivl::from(o.x), y: point.y + Ivl::from(o.y) }, d })
+}
+
+/// `*x = Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))`: a block of `spans`.
+#[total]
+fn grown(x: Ivl, v: Ivl) -> Ivl
+    ensures { specs.Grows x v result }
+{
+    Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))
+}
+
+/// `(Ivl::from(c1) - Ivl::from(c0)) * k / gap`: a block of `spans`.
+#[total]
+fn step(c0: Real, c1: Real, k: Ivl, gap: Ivl) -> Ivl
+    ensures { specs.IsStep c0 c1 k gap result }
+{
+    (Ivl::from(c1) - Ivl::from(c0)) * k / gap
+}
+
+/// The loop of `spans`: the hull boxes of a polynomial curve's whole spans `s0..=s1`, of their control points and of the hodograph's. `None` for a step of no length.
+#[total]
+fn run_hull(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
+    requires { specs.CurveWell curve.now }
+    requires { s0 ≤ s1 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    ensures { elim result [ Some h ↦ specs.HullOfRun curve.now s0 s1 h | None ↦ ⊤ ] }
+{
+    let p = curve.knot_vector().degree();
+    let knots = curve.knot_vector().knots();
+    let points = curve.points();
+    let none = Ivl::new(INFINITY, NEG_INFINITY);
+    let (mut point, mut d) = (Box2 { x: none, y: none }, Box2 { x: none, y: none });
+    let k = Ivl::from(<usize as FloatCast<Real>>::cast(p));
+    for i in s0.checked_sub(p)?..=s1 {
+        let pi = *points.get(i)?;
+        point = Box2 { x: grown(point.x, Ivl::from(pi.x)), y: grown(point.y, Ivl::from(pi.y)) };
+        if i < s1 {
+            let gap = Ivl::from(*knots.get(i + p + 1)?) - Ivl::from(*knots.get(i + 1)?);
+            if gap.lo.is_nan() || gap.lo <= ZERO {
+                return None;
+            }
+            let pn = *points.get(i + 1)?;
+            d = Box2 { x: grown(d.x, step(pi.x, pn.x, k, gap)), y: grown(d.y, step(pi.y, pn.y, k, gap)) };
+        }
+    }
+    Some(Hull { point, d })
+}
+
+/// `Hull::join`, and the closure `add` of `hull_with`: the boxes so far with one more.
+#[total]
+fn joined<level l>(all: Option<Hull>, h: Hull) -> Hull
+where l >= 1, logic l,
+    ensures joins { specs.JoinsHull all h result }
+{
+    match all {
+        None => h,
+        Some(a) => Hull {
+            point: Box2 { x: a.point.x.hull(h.point.x), y: a.point.y.hull(h.point.y) },
+            d: Box2 { x: a.d.x.hull(h.d.x), y: a.d.y.hull(h.d.y) },
+        },
+    }
+}
+
+/// The closure `each` of `spans`: span by span.
+#[total]
+fn each<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
+{
+    let knots = curve.knot_vector().knots();
+    let mut all: Option<Hull> = None;
+    let mut s = s0;
+    while s <= s1 {
+        let (a, b) = (*knots.get(s)?, *knots.get(s + 1)?);
+        if a < b {
+            let h = piece(curve, s, a, b)?;
+            all = Some(joined(all, h));
+        }
+        s += 1;
+    }
+    all
+}
+
+/// The hull boxes of a polynomial curve's whole spans `s0..=s1`. The Rust text first asks the curve's cache (`run_hull_boxes`) for a long run; that is not here.
+#[total]
+fn spans<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { s0 ≤ s1 × curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
+{
+    if s0 == s1 {
+        return each(curve, s0, s1);
+    }
+    match run_hull(curve, s0, s1) {
+        Some(h) => Some(h),
+        None => each(curve, s0, s1),
+    }
+}
+
+/// The last non-empty span of a run: a block of `hull_with`.
+#[total]
+fn run_end(knots: &[Real], s: usize, e: usize, end: Real) -> Option<usize>
+    requires { specs.Rising knots.now }
+    requires { s ≤ e × e + 2 < 2 ^ 64 }
+    ensures { elim result [ Some s1 ↦ specs.IsRunEnd knots.now s e end s1 | None ↦ ⊤ ] }
+{
+    Some(s + knots.get(s..=e + 1)?.partition_point(|&k| k < end).max(1) - 1)
+}
+
+/// [`hull`] of a curve without weights, with the derivative, for a range in the domain.
+#[total]
+fn hull_with<level l>(curve: &NurbsCurve, a: Real, b: Real) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { specs.InDomain curve.now a b }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullWith curve.now a b h }
+{
+    if !(a.is_finite() && b.is_finite() && a < b) {
+        return None;
+    }
+    let kv = curve.knot_vector();
+    let knots = kv.knots();
+    let first = kv.span(a, Approach::Above).ok()?;
+    let last = kv.span(b, Approach::Below).ok()?;
+    let mut all: Option<Hull> = None;
+    let mut run: Option<(usize, usize)> = None;
+    let mut s = first;
+    while s <= last.max(first) {
+        let (lo, hi) = (*knots.get(s)?, *knots.get(s + 1)?);
+        if lo >= hi {
+            s += 1;
+            continue;
+        }
+        let (x, y) = (if s == first { a } else { a.max(lo) }, if s == last { b } else { b.min(hi) });
+        if x >= y {
+            s += 1;
+            continue;
+        }
+        if x == lo && y == hi {
+            let e = if *knots.get(last + 1)? == b { last } else { last.saturating_sub(1).max(s) };
+            let end = *knots.get(e + 1)?;
+            let s1 = run_end(knots, s, e, end)?;
+            run = Some(match run {
+                None => (s, s1),
+                Some((s0, _)) => (s0, s1),
+            });
+            s = e + 1;
+            continue;
+        }
+        if let Some((s0, s1)) = run {
+            run = None;
+            all = Some(joined(all, spans(curve, s0, s1)?));
+        }
+        all = Some(joined(all, piece(curve, s, x, y)?));
+        s += 1;
+    }
+    if let Some((s0, s1)) = run {
+        all = Some(joined(all, spans(curve, s0, s1)?));
+    }
+    let h = all?;
+    if h.point.x.is_finite() && h.point.y.is_finite() && h.d.x.is_finite() && h.d.y.is_finite() { Some(h) } else { None }
+}
+
+/// `boxes.iter().flatten().all(|v| v.is_finite())`: a block of `boxes_over`.
+#[total]
+fn all_finite(boxes: &[Box2]) -> bool
+    ensures { result ≡ true → specs.FiniteBoxes boxes.now }
+{
+    for (_, b) in boxes.iter().enumerate() {
+        if !(b.x.is_finite() && b.y.is_finite()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// [`derivatives`] of a curve without weights, for a range in the domain. The part of `boxes_over` for a range past an end of the domain is not here. The box `k` of the
+/// result is that of the order `k`; the box 0 is not used.
+#[total]
+fn derivatives<level l>(curve: &NurbsCurve, a: Real, b: Real, order: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    ensures holds { (d : _) → result ≡ Some d → (t : _) → t.lo ≡ a → t.hi ≡ b → specs.RawOver curve.now t order d }
+{
+    if !(a.is_finite() && b.is_finite() && a < b) {
+        return None;
+    }
+    let (low, high) = curve.knot_vector().ends();
+    if !(low <= a && b <= high) {
+        return None;
+    }
+    let boxes = hodograph_boxes(curve, a, b)?;
+    if !all_finite(&boxes) {
+        return None;
+    }
+    let none = Ivl::from(ZERO);
+    let mut out = Vec::new();
+    for k in 0..=order {
+        out.push(match boxes.get(k) {
+            Some(b) => *b,
+            None => Box2 { x: none, y: none },
+        });
+    }
+    Some(out)
+}
+
+/// The closure `at` of `derivs_over`: the entry `c` of the row `r`.
+#[total]
+fn at(m: &Vec<Vec<Ivl>>, r: usize, c: usize) -> Option<Ivl>
+    ensures { (v : _) → result ≡ Some v → v ≡ specs.grid m.now r c }
+{
+    m.get(r)?.get(c).copied()
+}
+
+/// `*row.get_mut(c)? = v`
+#[total]
+fn store(row: &mut Vec<Ivl>, c: usize, v: Ivl) -> Option<()>
+    ensures { result ≡ Some tt → (c < length row.old) × (row.new ≡ specs.set row.old c v) }
+{
+    *row.get_mut(c)? = v;
+    Some(())
+}
+
+/// `*m.get_mut(r)?.get_mut(c)? = v`
+#[total]
+fn put(m: &mut Vec<Vec<Ivl>>, r: usize, c: usize, v: Ivl) -> Option<()>
+    ensures { result ≡ Some tt → specs.Puts m.old r c v m.new }
+{
+    store(m.get_mut(r)?, c, v)
+}
+
+/// The first part of `derivs_over`: `ndu[r][j]` for r at most j is the B-spline r of the degree j, and `ndu[j][r]` for j above r is the difference of the knots that
+/// divides it. `values_over` has the same operations in the same order, and keeps the last column only. `rr` and `ll` are the entries of `right` and `left`.
+#[total]
+fn table<level l>(kv: &KnotVector, span: usize, u: Ivl) -> Option<Vec<Vec<Ivl>>>
+where l >= 1, logic l,
+    requires { specs.KnotsWell kv.now }
+    requires { kv.now.degree ≤ 31 }
+    ensures made { (m : _) → result ≡ Some m → specs.TableOf kv.now span u m }
+{
+    let p = kv.degree();
+    let knots = kv.knots();
+    let zero = Ivl::from(ZERO);
+    let mut ndu = vec![vec![zero; p + 1]; p + 1];
+    put(&mut ndu, 0, 0, Ivl::from(ONE))?;
+    for j in 1..=p {
+        let mut saved = zero;
+        for r in 0..j {
+            let high = *knots.get(span.checked_add(1 + r)?)?;
+            let low = *knots.get(span.checked_add(1)?.checked_sub(j - r)?)?;
+            let (rr, ll) = (Ivl::from(high) - u, u - Ivl::from(low));
+            let den = Ivl::from(high) - Ivl::from(low);
+            put(&mut ndu, j, r, den)?;
+            let prev = at(&ndu, r, j - 1)?;
+            put(&mut ndu, r, j, saved + prev * (rr / den))?;
+            saved = prev * (ll / den);
+        }
+        put(&mut ndu, j, j, saved)?;
+    }
+    Some(ndu)
+}
+
+/// One turn of the loop over the order `k` in `derivs_over`: `s2` from `s1`, and the derivative before its factor.
+#[total]
+fn turn_row<level l>(ndu: &Vec<Vec<Ivl>>, p: usize, r: usize, k: usize, s1: &Vec<Ivl>, s2: &mut Vec<Ivl>) -> Option<Ivl>
+where l >= 1, logic l,
+    requires bounds { 1 ≤ k × k ≤ p × r ≤ p × p ≤ 31 }
+    ensures made { (d : _) → result ≡ Some d → specs.TurnsRow ndu.now p r k s1.now s2.new d }
+{
+    let mut d = Ivl::from(ZERO);
+    let pk = p - k;
+    if r >= k {
+        let rk = r - k;
+        let v = *s1.get(0)? / at(ndu, pk + 1, rk)?;
+        store(s2, 0, v)?;
+        d = v * at(ndu, rk, pk)?;
+    }
+    let j1 = if r + 1 >= k { 1 } else { k - r };
+    let j2 = if r <= pk + 1 { k - 1 } else { p - r };
+    for j in j1..=j2 {
+        let rkj = r + j - k;
+        let v = (*s1.get(j)? - *s1.get(j - 1)?) / at(ndu, pk + 1, rkj)?;
+        store(s2, j, v)?;
+        d = d + v * at(ndu, rkj, pk)?;
+    }
+    if r <= pk {
+        let v = -*s1.get(k - 1)? / at(ndu, pk + 1, r)?;
+        store(s2, k, v)?;
+        d = d + v * at(ndu, r, pk)?;
+    }
+    Some(d)
+}
+
+/// `for v in row { *v = *v * f }`
+#[total]
+fn times_all(row: &mut Vec<Ivl>, f: Ivl) -> Option<()>
+    ensures { result ≡ Some tt → specs.TimesAll row.old f row.new }
+{
+    for i in 0..row.len() {
+        let v = *row.get(i)?;
+        store(row, i, v * f)?;
+    }
+    Some(())
+}
+
+/// `derivs_over`: the B-splines of the span, and in the row `k - 1` their derivatives of the order `k`.
+#[total]
+fn derivs_over<level l>(kv: &KnotVector, span: usize, u: Ivl, order: usize) -> Option<(Vec<Ivl>, Vec<Vec<Ivl>>)>
+where l >= 1, logic l,
+    requires { specs.KnotsWell kv.now }
+    requires { 1 ≤ kv.now.degree × kv.now.degree ≤ 31 }
+    requires { order ≤ 9 }
+    ensures made { (n : _) → (d : _) → result ≡ Some (n, d) → specs.DerivsOf kv.now span u order n d }
+{
+    let ndu = table(kv, span, u)?;
+    let p = kv.degree();
+    let zero = Ivl::from(ZERO);
+    let mut n0 = Vec::new();
+    for j in 0..=p {
+        n0.push(at(&ndu, j, p)?);
+    }
+    let mut nd = vec![vec![zero; p + 1]; order];
+    let top = p.min(order);
+    for r in 0..=p {
+        let mut s1 = vec![zero; p + 1];
+        let mut s2 = vec![zero; p + 1];
+        store(&mut s1, 0, Ivl::from(ONE))?;
+        for k in 1..=top {
+            let d = turn_row(&ndu, p, r, k, &s1, &mut s2)?;
+            put(&mut nd, k - 1, r, d)?;
+            core::mem::swap(&mut s1, &mut s2);
+        }
+    }
+    let mut factor = p;
+    for k in 0..top {
+        let f = Ivl::from(<usize as FloatCast<Real>>::cast(factor));
+        times_all(nd.get_mut(k)?, f)?;
+        factor = factor.checked_mul(p - (k + 1))?;
+    }
+    Some((n0, nd))
+}
+
+/// `about`, with the weight 1.
+#[total]
+fn about(q: Point2, o: Option<Point2>) -> Box2
+    ensures { specs.FinitePoint q → specs.FineOrigin o → specs.About q o result }
+{
+    let r = Box2 { x: Ivl::from(q.x), y: Ivl::from(q.y) };
+    match o {
+        Some(o) => Box2 { x: r.x - Ivl::from(ONE) * Ivl::from(o.x), y: r.y - Ivl::from(ONE) * Ivl::from(o.y) },
+        None => r,
+    }
+}
+
+/// `moved`
+#[total]
+fn moved<level l>(c: Box2, o: Option<Point2>) -> Box2
+where l >= 1, logic l,
+    ensures back { specs.FineOrigin o → specs.Moves c o result }
+{
+    match o {
+        Some(o) => Box2 { x: c.x + Ivl::from(o.x), y: c.y + Ivl::from(o.y) },
+        None => c,
+    }
+}
+
+/// `derivative_origin`: in each coordinate the first point of the span, or 0.
+#[total]
+fn derivative_origin(curve: &NurbsCurve, first: usize) -> Option<Point2>
+    requires { specs.CurveWell curve.now }
+    requires { first + curve.now.knots.degree < 2 ^ 64 }
+    ensures { specs.FineOrigin result }
+{
+    let f = *curve.points().get(first)?;
+    let mut spread = Point2 { x: ZERO, y: ZERO };
+    let mut reach = Point2 { x: ZERO, y: ZERO };
+    for i in 0..=curve.knot_vector().degree() {
+        let q = *curve.points().get(first + i)?;
+        spread = Point2 { x: spread.x.max((q.x - f.x).abs()), y: spread.y.max((q.y - f.y).abs()) };
+        reach = Point2 { x: reach.x.max(q.x.abs()), y: reach.y.max(q.y.abs()) };
+    }
+    Some(Point2 { x: if spread.x < reach.x { f.x } else { ZERO }, y: if spread.y < reach.y { f.y } else { ZERO } })
+}
+
+/// The sum of `row[i] P[first + i]` about `o`: `blend_by` in the loop over the points of the span, for one order.
+#[total]
+fn blended<level l>(curve: &NurbsCurve, first: usize, row: &Vec<Ivl>, o: Option<Point2>) -> Option<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { first + curve.now.knots.degree < 2 ^ 64 }
+    requires { specs.FineOrigin o }
+    ensures sums { (b : _) → result ≡ Some b → specs.Blended curve.now first row.now o b }
+{
+    let zero = Ivl::from(ZERO);
+    let mut c = Box2 { x: zero, y: zero };
+    for i in 0..=curve.knot_vector().degree() {
+        let q = about(*curve.points().get(first + i)?, o);
+        let v = *row.get(i)?;
+        c = Box2 { x: c.x + v * q.x, y: c.y + v * q.y };
+    }
+    Some(c)
+}
+
+/// `jet_span` for a curve without weights: the point and the derivatives of the orders 1 to `order`. With `order` 0 it is `point_span`.
+#[total]
+fn jet_span<level l>(curve: &NurbsCurve, u: Ivl, span: usize, order: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { order ≤ 9 }
+    ensures jet { (j : _) → result ≡ Some j → specs.JetOf curve.now span u order j }
+{
+    let kv = curve.knot_vector();
+    let (n0, nd) = derivs_over(kv, span, u, order)?;
+    let first = span.checked_sub(kv.degree())?;
+    let o = if u.lo < u.hi { Some(*curve.points().get(first)?) } else { None };
+    let od = match o {
+        Some(o) => Some(o),
+        None => derivative_origin(curve, first),
+    };
+    let mut out = Vec::new();
+    out.push(moved(blended(curve, first, &n0, o)?, o));
+    for k in 0..order {
+        out.push(blended(curve, first, nd.get(k)?, od)?);
+    }
+    Some(out)
+}
+
+/// `KnotVector::span_of` for the side above.
+#[total]
+fn span_above(kv: &KnotVector, u: Real) -> Option<usize>
+    requires { specs.KnotsWell kv.now }
+    ensures { (l : _) → result ≡ Some l → specs.InKnots kv.now u → specs.SpanFor kv.now u l }
+{
+    let (low, high) = kv.ends();
+    let knots = kv.knots();
+    let count = if u < low {
+        knots.partition_point(|&k| k <= low)
+    } else if u >= high {
+        knots.partition_point(|&k| k < high)
+    } else {
+        knots.partition_point(|&k| k <= u)
+    };
+    count.checked_sub(1)
+}
+
+/// `Ivl::clip`
+#[total]
+fn clip(u: Ivl, lo: Real, hi: Real) -> Ivl
+    ensures { result ≡ specs.clipped u lo hi }
+{
+    Ivl::new(u.lo.max(lo), u.hi.min(hi))
+}
+
+/// `join` of two boxes
+#[total]
+fn join_box(a: Box2, b: Box2) -> Box2
+    ensures { specs.JoinsFit a b result }
+{
+    Box2 { x: a.x.hull(b.x), y: a.y.hull(b.y) }
+}
+
+/// The closure `both` of `jet_over_with`
+#[total]
+fn join_jets(a: &Vec<Box2>, b: &Vec<Box2>) -> Option<Vec<Box2>>
+    ensures { (r : _) → result ≡ Some r → specs.JoinsJets a.now b.now r }
+{
+    let mut out = Vec::new();
+    for k in 0..a.len() {
+        out.push(join_box(*a.get(k)?, *b.get(k)?));
+    }
+    Some(out)
+}
+
+/// `pieces` for `jet_over` with more than one derivative: `run_hull` gives nothing there (`K > 1`), and then each piece of a pending run is read by itself, in the same order.
+/// So the bookkeeping of the runs is not here. `undefined` is `None`.
+#[total]
+fn pieces<level l>(curve: &NurbsCurve, u: Ivl, order: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { order ≤ 9 }
+    ensures over { (j : _) → result ≡ Some j → specs.RawOver curve.now u order j }
+    ensures place { (j : _) → result ≡ Some j → u.lo ≡ u.hi → specs.InKnots curve.now.knots u.lo → specs.AtPlace curve.now u order j }
+{
+    let (lo, hi) = (u.lo, u.hi);
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        return None;
+    }
+    let kv = curve.knot_vector();
+    if lo == hi {
+        return jet_span(curve, u, span_above(kv, lo)?, order);
+    }
+    let (low, high) = kv.ends();
+    let knots = kv.knots();
+    let mut all: Option<Vec<Box2>> = None;
+    let last = span_above(kv, hi)?;
+    for span in span_above(kv, lo)?..=last {
+        let (a, b) = (*knots.get(span)?, *knots.get(span + 1)?);
+        if a < b {
+            let a = if a <= low { NEG_INFINITY } else { a };
+            let b = if b >= high { INFINITY } else { b };
+            let r = jet_span(curve, clip(u, a, b), span, order)?;
+            all = Some(match all {
+                None => r,
+                Some(acc) => join_jets(&acc, &r)?,
+            });
+        }
+    }
+    all
+}
+
+/// The closure `repeats` of `spread`: a knot of the range `a..b` is there more than `p` times.
+#[total]
+fn repeats(knots: &[Real], a: usize, b: usize, p: usize) -> bool {
+    let mut run = 0_usize;
+    let mut prev: Real = NAN;
+    for i in a..b {
+        let k = match knots.get(i) {
+            Some(&k) => k,
+            None => return false,
+        };
+        if k == prev {
+            run = run.saturating_add(1);
+        } else {
+            run = 1;
+            prev = k;
+        }
+        if run > p {
+            return true;
+        }
+    }
+    false
+}
+
+/// `spread`: the range is wider than a point, and no knot inside it breaks the curve. The proof does not use the answer: it has the premise that the formulas of two spans that
+/// meet agree at the knot (`specs.Continuous`).
+#[total]
+fn spread(kv: &KnotVector, u: Ivl) -> bool {
+    let (lo, hi) = (u.lo, u.hi);
+    if !(lo < hi && lo.is_finite() && hi.is_finite()) {
+        return false;
+    }
+    let ks = kv.knots();
+    let (a, b) = (ks.partition_point(|&k| k <= lo), ks.partition_point(|&k| k < hi));
+    let (low, high) = kv.ends();
+    let (inner_lo, inner_hi) = (ks.partition_point(|&k| k <= low), ks.partition_point(|&k| k < high));
+    let p = kv.degree();
+    !repeats(ks, a, b.min(inner_lo), p) && !repeats(ks, a.max(inner_hi), b, p)
+}
+
+/// `meet`: `x` cut down to `to`, where the two have a common part.
+#[total]
+fn meet(x: Ivl, to: Ivl) -> Ivl
+    ensures { result ≡ x ⊎ result ≡ specs.clipped x to.lo to.hi }
+{
+    if to.lo <= x.hi && to.hi >= x.lo { clip(x, to.lo, to.hi) } else { x }
+}
+
+/// `centred_on`, with `dt` for `u - m`.
+#[total]
+fn centred_on<level l>(dt: Ivl, point: Box2, mid: Box2, d1: Box2) -> Box2
+where l >= 1, logic l,
+    ensures centred { specs.CentredOn dt point mid d1 result }
+{
+    Box2 { x: meet(point.x, mid.x + d1.x * dt), y: meet(point.y, mid.y + d1.y * dt) }
+}
+
+/// `jet_over` of a curve without weights. The part of `centred` that makes the derivatives smaller is not here: `jet_over` does not ask for it.
+#[total]
+fn jet_over<level l>(curve: &NurbsCurve, u: Ivl, order: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { order ≤ 9 }
+    ensures holds { specs.RawOver curve.now u order result }
+{
+    let whole = Box2 { x: Ivl::whole(), y: Ivl::whole() };
+    let mut j = match pieces(curve, u, order) {
+        Some(j) => j,
+        None => vec![whole; order + 1],
+    };
+    if !spread(curve.knot_vector(), u) {
+        return j;
+    }
+    let m = HALF * u.lo + HALF * u.hi;
+    let dt = u - Ivl::from(m);
+    let mid = match pieces(curve, Ivl::from(m), 0) {
+        Some(p) => match p.get(0) {
+            Some(b) => *b,
+            None => whole,
+        },
+        None => whole,
+    };
+    let first = match j.get(1) {
+        Some(b) => *b,
+        None => return j,
+    };
+    if let Some(point) = j.get_mut(0) {
+        *point = centred_on(dt, *point, mid, first);
+    }
+    j
+}
+
+/// `v.narrowed(h)`, for the two coordinates: `meet2` of `enclose_derivs_over`.
+#[total]
+fn meet2(v: Box2, h: Box2) -> Box2
+    ensures { (result.x ≡ specs.narrowed v.x h.x) × (result.y ≡ specs.narrowed v.y h.y) }
+{
+    Box2 { x: v.x.narrowed(h.x), y: v.y.narrowed(h.y) }
+}
+
+/// The box `k` of `j`, cut down to `h`.
+#[total]
+fn cut<level l>(j: &mut Vec<Box2>, k: usize, h: Box2)
+where l >= 1, logic l,
+    ensures cuts { specs.CutsBox j.old k h j.new }
+{
+    if let Some(v) = j.get_mut(k) {
+        *v = meet2(*v, h);
+    }
+}
+
+/// `Curve2::enclose_derivs_over` for a NURBS curve without weights: the point is the box 0.
+#[total]
+fn enclose_derivs_over<level l>(curve: &NurbsCurve, t: Ivl, order: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { specs.InDomain curve.now t.lo t.hi }
+    requires { order ≤ 9 }
+    ensures holds { specs.RawOver curve.now t order result }
+{
+    let mut j = jet_over(curve, t, order);
+    if t.lo.is_nan() || t.hi.is_nan() || t.lo >= t.hi {
+        return j;
+    }
+    if let Some(h) = hull_with(curve, t.lo, t.hi) {
+        cut(&mut j, 0, h.point);
+        cut(&mut j, 1, h.d);
+    }
+    if order > 1 {
+        if let Some(hd) = derivatives(curve, t.lo, t.hi, order) {
+            for k in 2..=order {
+                if let Some(h) = hd.get(k) {
+                    cut(&mut j, k, *h);
+                }
+            }
+        }
+    }
+    j
+}
+
+/// [`centred_in`] in the smaller capacity where the order permits it.
+#[total]
+fn curve_centred<level l>(c: &NurbsCurve, t: Ivl, n: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell c.now }
+    ensures holds { (out : _) → result ≡ Some out → specs.Inside c.now t → specs.HoldsOver c.now t n out }
+{
+    if n <= SMALL_TOP { centred_in::<SMALL>(c, t, n) } else { centred_in::<LEN>(c, t, n) }
+}
+
+/// The derivatives of the orders 0 to `order`, each divided by the factorial of its order. The case `Curve2::OnChart` is not here.
+#[total]
+fn take2<level l>(c: &NurbsCurve, t: Ivl, n: usize, order: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell c.now }
+    requires { specs.InDomain c.now t.lo t.hi }
+    requires { n ≤ order }
+    requires { order ≤ 9 }
+    ensures holds { specs.Ready c.now t → specs.HoldsOver c.now t n result }
+{
+    let j = if t.lo < t.hi { enclose_derivs_over(c, t, order) } else { jet_over(c, t, order) };
+    let mut out = Vec::new();
+    if let Some(point) = j.get(0) {
+        out.push(*point);
+    }
+    let mut fact: Real = ONE;
+    for k in 1..=n {
+        if let Some(d) = j.get(k) {
+            fact *= FloatCast::<Real>::cast(k);
+            let f = Ivl::from(fact);
+            out.push(Box2 { x: d.x / f, y: d.y / f });
+        }
+    }
+    out
+}
+
+/// The point and the Taylor coefficients of the orders 1 to `n` of a curve over the range `t`.
+#[total]
+pub fn coeffs2<level l>(c: &NurbsCurve, t: Ivl, n: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell c.now }
+    requires { specs.InDomain c.now t.lo t.hi }
+    requires { n ≤ 9 }
+    ensures holds { specs.Ready c.now t → specs.HoldsOver c.now t n result }
+{
+    if let Some(out) = curve_centred(c, t, n) {
+        return out;
+    }
+    if n <= JET { take2(c, t, n, JET) } else { take2(c, t, n, 9) }
+}
