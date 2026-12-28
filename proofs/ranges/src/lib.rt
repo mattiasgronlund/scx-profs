@@ -31,7 +31,11 @@ const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
 const FOUR: Real = 4.0;
+const SIXTEEN: Real = 16.0;
 const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const SKIP_LENGTH: Real = 1024.0;
+const SKIP_SIZE: Real = 512.0;
+const SKIP_TURNS: Real = 2.5;
 
 pub const EFF_ZERO: Real = 1.0e-12;
 /// `EPS_REL` of `consts.rs`.
@@ -802,10 +806,22 @@ impl Extent1d {
             map = wrap(lo, hi, period.abs(), v);
         }
 
-        contained = map > self.min - zero && map < self.max + zero;
-
+        let sizes = self.min.abs() + self.max.abs() + period.abs() + zero;
+        let near = FOUR * EFF_ZERO + SIXTEEN * EPSILON * sizes;
+        let limits = [self.min - zero, self.max + zero, hi - zero, hi + zero];
+        let close = limits.iter().any(|limit| (map - limit).abs() <= near);
         let mut kept_down = false;
-        if !contained && are_same_to_tol(map, hi, zero) {
+        if close {
+            if let Some(copy) = self.copy_held(v, period.abs(), map, zero) {
+                contained = true;
+                kept_down = copy != map;
+                map = copy;
+            }
+        } else {
+            contained = map > self.min - zero && map < self.max + zero;
+        }
+
+        if !contained && !close && are_same_to_tol(map, hi, zero) {
             // a period down, kept where it lies in the interval; the C++ sets it to the
             // start instead (WR-509, #1518; tangency-labs/smlib#46)
             let down = map - period;
@@ -819,8 +835,6 @@ impl Extent1d {
         let periodic_value =
             if contained && ((v - self.min).abs() < zero || (v - self.max).abs() < zero) {
                 v
-            } else if contained && map > self.max + zero {
-                map - period
             } else {
                 map
             };
@@ -844,6 +858,41 @@ impl Extent1d {
             dist_to_min,
             dist_to_max,
         }
+    }
+
+    #[total]
+    fn copy_held(&self, v: Real, turn: Real, map: Real, tol: Real) -> Option<Real>
+        ensures { result ≡ specs.copy_held self.now v turn map tol }
+    {
+        let count = ((map - v) / turn).round();
+        let (low, high) = (self.min - tol, self.max + tol);
+        // not `clamp`: that panics for ends out of order
+        let copy = |count: Real| -> Real
+            ensures { result ≡ specs.limited low.now high.now (specs.mul_add count turn.now v.now) }
+        {
+            fma(count, turn, v).max(low).min(high)
+        };
+        let held = |count: Real| -> bool
+            ensures { result ≡ specs.held self.now v.now turn.now tol.now count }
+        {
+            let (whole, rest) = two_prod(count, turn);
+            let (at, lost) = two_sum(v, whole);
+            let past = |end: Real| -> Real
+                ensures { result ≡ specs.past_end at.now lost.now rest.now end }
+            {
+                (at - end) + (lost + rest)
+            };
+            past(self.min) >= -tol && past(self.max) <= tol
+        };
+        if held(count) {
+            // `wrap` can leave its place a little past the limit it was told by
+            let inside = map >= low && map <= high;
+            return Some(if inside { map } else { copy(count) });
+        }
+        [count - ONE, count + ONE]
+            .into_iter()
+            .find(|&k| held(k))
+            .map(copy)
     }
 
     #[total]
@@ -891,10 +940,14 @@ fn wrap(min: Real, max: Real, turn: Real, v: Real) -> Real
     }
     let far = v;
     v = turned_in(min, max, period, v);
-    // The place with one rounding, from the value as it was given.
-    let place = fma(((v - far) / turn).round(), turn, far);
-    if (v - place).abs() > EFF_ZERO {
-        v = place;
+    // The place with one rounding, from the value as it was given. For small sizes it never changes `v`:
+    // `skip_same` in `specs/Skipped.antt`.
+    let short = turn <= SKIP_LENGTH && far.abs() <= SKIP_SIZE && v.abs() <= SKIP_SIZE;
+    if !(short && (v - far).abs() <= SKIP_TURNS * turn) {
+        let place = fma(((v - far) / turn).round(), turn, far);
+        if (v - place).abs() > EFF_ZERO {
+            v = place;
+        }
     }
     if (v < min - EFF_ZERO || v > max + EFF_ZERO) && v.is_finite() {
         v = residue(min, max, turn, far);
