@@ -183,7 +183,7 @@ UNIT = Unit(
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
     not_proved=(
         # False in rare cases: the rounding can give a wrong support.
-        "That `Ball::enclosing` gives the smallest ball, or a ball that holds every finite point. It can miss a point that comes"
-        " before the fourth point of a ball through four, in the order of `shuffle`.",
+        "That `Ball::enclosing` gives the smallest ball. The rounding can give a wrong support. Proved is: the radius is at"
+        " most twice that of the smallest ball, with the rounding.",
     ),
 )
