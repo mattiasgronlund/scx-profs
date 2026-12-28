@@ -1,5 +1,5 @@
 -- What the blocks of a cache promise
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
 from Rattle.budget.specs use WORD_MAX, spent
 from Rattle.budget.types use Budget
 from Rattle.cdt.specs.Mesh use Valid
@@ -8,9 +8,11 @@ from Rattle.cdt.specs.ReplayRuns use Row, blind, mute
 from Rattle.cdt.specs.Regions use Same2
 from Rattle.cdt.types use Cdt, replay-Block as Block, replay-InsertionCache as InsertionCache
 from Rattle.predicates.specs.Points use Point2
+from RattleGenerated.Prelude use ⊤
 from native.List use get_elem?, length
 from std.Bool use Bool, true
-from std.List use List
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Option use some
 from std.Path use ◌≡◌
 
@@ -37,3 +39,57 @@ Truths p blocks = (i : ℕ) (b : Block) → get_elem? blocks i ≡ some b → Tr
 
 abbrev pub Sound : InsertionCache → Type 0
 Sound c = Truths c.points c.blocks
+
+-- ---- The number that `reused` gives
+-- Each pair of equal points at one place has its mark. With `Marks`, this fixes the marks.
+abbrev pub MarksEach : (was now : List Point2) → List Bool → Type 0
+MarksEach was now same =
+    (i : ℕ) (a b : Point2) → get_elem? was i ≡ some a → get_elem? now i ≡ some b → Same2 a b → get_elem? same i ≡ some true
+
+-- The triangles that the blocks keep for their tests
+abbrev pub weight : List Block → ℕ
+weight [] = 0
+weight (b ∷ blocks) = length b.before + weight blocks
+
+-- `build` uses and makes no more blocks when the blocks keep more than 6 triangles for each point, or when the counter of the budget is full.
+abbrev pub Stopped : (total : ℕ) → List Block → Budget → Type 0
+Stopped total blocks paid = (6 * total < weight blocks) ⊎ (paid.used ≡ WORD_MAX)
+
+-- `seq` is part i of the order, after the points `done`: 16 points, or fewer points at the end.
+abbrev pub PartAt : (done seq : List ℕ) (i : ℕ) → Type 0
+PartAt done seq i = (length done ≡ 16 * i) × (0 < length seq) × (length seq ≤ 16)
+
+-- The block at place i fits the state before part i.
+abbrev pub Ready : (old : List Block) (same : List Bool) (seq : List ℕ) (i : ℕ) (s : Cdt) (left : Budget) → Type 0
+Ready old same seq i s left = (b : Block) × (get_elem? old i ≡ some b) × Fits b s seq same left
+
+-- After the first i parts, which are the points `done`: the mesh is s, the budget is `left`, and the new cache has the list `blocks`.
+-- `reused` is the number of the points in the parts that used a block of the old cache.
+pub data Counted (old : List Block) (same : List Bool) (total : ℕ) (g : Cdt) (paid : Budget) :
+    (done : List ℕ) (i : ℕ) (s : Cdt) (left : Budget) (blocks : List Block) (reused : ℕ) → Type 0 where
+  none_yet : Counted old same total g paid [] 0 g paid [] 0
+  -- The block of the old cache fits. The new cache has it too.
+  taken : (done seq : List ℕ) (i : ℕ) (s h : Cdt) (c left : Budget) (blocks : List Block) (reused : ℕ) (b : Block)
+    → Counted old same total g paid done i s c blocks reused → PartAt done seq i → Row blind mute s seq tt c h tt left
+    → (Stopped total blocks c → ⊥) → get_elem? old i ≡ some b → Fits b s seq same c
+    → Counted old same total g paid (done ++ seq) (suc i) h left (blocks ++ b ∷ []) (reused + length seq)
+  -- The old cache has no block that fits. The new cache gets a new block.
+  made : (done seq : List ℕ) (i : ℕ) (s h : Cdt) (c left : Budget) (blocks : List Block) (reused : ℕ) (b : Block)
+    → Counted old same total g paid done i s c blocks reused → PartAt done seq i → Row blind mute s seq tt c h tt left
+    → (Stopped total blocks c → ⊥) → (Ready old same seq i s c → ⊥) → b.order ≡ seq
+    → Counted old same total g paid (done ++ seq) (suc i) h left (blocks ++ b ∷ []) reused
+  -- The old cache has no block that fits, and the counter of the budget becomes full. The new cache gets no block.
+  filled : (done seq : List ℕ) (i : ℕ) (s h : Cdt) (c left : Budget) (blocks : List Block) (reused : ℕ)
+    → Counted old same total g paid done i s c blocks reused → PartAt done seq i → Row blind mute s seq tt c h tt left
+    → (Stopped total blocks c → ⊥) → (Ready old same seq i s c → ⊥) → left.used ≡ WORD_MAX
+    → Counted old same total g paid (done ++ seq) (suc i) h left blocks reused
+  stopped : (done seq : List ℕ) (i : ℕ) (s h : Cdt) (c left : Budget) (blocks : List Block) (reused : ℕ)
+    → Counted old same total g paid done i s c blocks reused → PartAt done seq i → Row blind mute s seq tt c h tt left
+    → Stopped total blocks c
+    → Counted old same total g paid (done ++ seq) (suc i) h left blocks reused
+
+-- The call goes from the cache `old`, the mesh g and the budget `paid` to the cache `new`, the mesh h and the budget `left`.
+abbrev pub Reuses : (old new : InsertionCache) (g : Cdt) (order : List ℕ) (paid : Budget) (h : Cdt) (left : Budget) → Type 0
+Reuses old new g order paid h left =
+    (same : List Bool) × Marks old.points g.p same × MarksEach old.points g.p same
+    × (n : ℕ) × Counted old.blocks same (length order) g paid order n h left new.blocks new.reused

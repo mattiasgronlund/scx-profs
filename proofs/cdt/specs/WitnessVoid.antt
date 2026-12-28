@@ -1,31 +1,33 @@
 -- The clauses of the public functions refuse wrong results. Each theorem shows one wrong result, and that the clause is false for it.
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
 from Rattle.budget.specs use WORD_MAX, answer
 from Rattle.budget.types use Budget, Exhausted
+from Rattle.cdt.specs.Cache use Counted, MarksEach, PartAt, Ready, Reuses, Stopped, filled, made, none_yet, stopped, taken, weight
 from Rattle.cdt.specs.Mesh use Has, OneOf, point
 from Rattle.cdt.specs.Meshes use Built, Declines, Lined, Refused, Row, Unfilled, Whole
 from Rattle.cdt.specs.Refine use Halts
 from Rattle.cdt.specs.RefineAngles use Passed
 from Rattle.cdt.specs.Regions use first
+from Rattle.cdt.specs.Replay use Fits
 from Rattle.cdt.specs.SmoothMeshes use Blank
 from Rattle.cdt.specs.Steps use plain
 from Rattle.cdt.specs.Tiles use Tiled
 from Rattle.cdt.specs.Walks use Barred, Drawn, Marked, Parted
-from Rattle.cdt.types use Cdt, CdtError, Lenient, Tri
+from Rattle.cdt.types use Cdt, CdtError, Lenient, Tri, replay-Block as CacheBlock, replay-InsertionCache as InsertionCache
 use Rattle.cdt.types as T
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.predicates.specs.Determinants use turn2
 from Rattle.predicates.specs.Points use Point2
 from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
 from RattleGenerated.Prelude use Err
-from native.List use get_elem?
+from native.List use get_elem?, length, length-append
 from reals.Rational.Rat use 𝟘
 use reals.Rational.Rat as Q
 from std.Bool use Bool
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use some
-from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- The segments of the result
 no_count : (v n : List ℕ) (x y w m : ℕ) → OneOf v n (0 ∷ 0 ∷ 0 ∷ []) x y w m → m ≡ 0
@@ -117,7 +119,11 @@ off_line : (p : List Point2) (a b x y : ℕ) → Parted p a b x y
 off_line p a b x y (inl (low, high)) = (inl low, inr high)
 off_line p a b x y (inr (high, low)) = (inr high, inl low)
 
--- `split` does not give it for a mesh without marks. The premise is that the triangles do not overlap: the result of each `new` meets it (`Built`).
+-- The clause of `split` has the premise that the triangles do not overlap. The result of each `new` meets it.
+pub built_meets_premise : (points : List Point2) (segments : List (List ℕ)) (lenient : Lenient) (t : Cdt) → Built points segments lenient t → Tiled t
+built_meets_premise points segments lenient t built = built.tiled
+
+-- `split` does not give it for a mesh without marks.
 pub whole_refuses_crossing : (a b : ℕ) (at : Point2) (lenient : Lenient) (after : Budget) (old : Cdt) → Tiled old → Blank old.tris → Whole a b at lenient after old T.Crossing → ⊥
 whole_refuses_crossing a b at lenient after old tiled blank (_, why) = blank_marked old a b blank (why tiled).0
 
@@ -153,6 +159,49 @@ passed_refuses_turns old mid new first inner t tri was none' at at' other so =
       | inl (_, v, _, _, low, high) ↦ let (_, _, more) = so.after in absurd (omega only (low, high, more, none'))
       | inr (tri', was', here, there, same) ↦ other (grind only (at, here, at', there, same))
     ]
+
+-- ---- The number that `reused` gives
+-- The first part starts with the first mesh and the first budget.
+at_start : (old : List CacheBlock) (same : List Bool) (total : ℕ) (g s : Cdt) (paid c : Budget) (done : List ℕ) (i reused : ℕ) (blocks : List CacheBlock)
+    → Counted old same total g paid done i s c blocks reused → i ≡ 0 → (done ≡ []) × (s ≡ g) × (c ≡ paid) × (blocks ≡ [])
+at_start old same total g s paid c done i reused blocks none_yet zero' = (refl, refl, refl, refl)
+at_start old same total g s paid c done i reused blocks (taken _ _ n _ _ _ _ _ _ _ _ _ _ _ _ _) zero' = absurd (omega only zero')
+at_start old same total g s paid c done i reused blocks (made _ _ n _ _ _ _ _ _ _ _ _ _ _ _ _) zero' = absurd (omega only zero')
+at_start old same total g s paid c done i reused blocks (filled _ _ n _ _ _ _ _ _ _ _ _ _ _ _) zero' = absurd (omega only zero')
+at_start old same total g s paid c done i reused blocks (stopped _ _ n _ _ _ _ _ _ _ _ _ _) zero' = absurd (omega only zero')
+
+-- One part that the first block of the cache fits
+mod _ (old : List CacheBlock) (same : List Bool) (total : ℕ) (g : Cdt) (paid : Budget) (order : List ℕ) (few : length order ≤ 16)
+    (b : CacheBlock) (there : get_elem? old 0 ≡ some b) (fits : Fits b g order same paid) (free : paid.used < WORD_MAX) where
+
+  only_part : (done seq : List ℕ) (i : ℕ) (s : Cdt) (c : Budget) (blocks : List CacheBlock) (reused : ℕ) → order ≡ done ++ seq → PartAt done seq i
+      → Counted old same total g paid done i s c blocks reused → Ready old same seq i s c × (Stopped total blocks c → ⊥)
+  only_part done seq i s c blocks reused all (at, some', _) before =
+      let zero' : i ≡ 0 = omega only (few, ap length all, length-append done seq, at, some') in
+      let (d-is, s-is, c-is, b-is) = at_start old same total g s paid c done i reused blocks before zero' in
+      let seq-is : order ≡ seq = all ∙ ap (λ l. l ++ seq) d-is in
+      ((b, subst (λ n. get_elem? old n ≡ some b) (sym zero') there,
+          subst (λ seq. Fits b s seq same c) seq-is (subst (λ s. Fits b s order same c) (sym s-is) (subst (Fits b g order same) (sym c-is) fits))),
+        λ stops. elim stops [
+          | inl far ↦ absurd (omega only (far, ap weight b-is))
+          | inr full ↦ absurd (omega only (free, full, ap (λ (b : Budget). b.used) c-is))
+        ])
+
+  -- The number is the number of the points.
+  counts_all : (done : List ℕ) (n : ℕ) (h : Cdt) (left : Budget) (blocks : List CacheBlock) (reused : ℕ) → order ≡ done → 0 < length order
+      → Counted old same total g paid done n h left blocks reused → reused ≡ 0 → ⊥
+  counts_all done n h left blocks reused all some' none_yet _ = omega only (some', ap length all)
+  counts_all done n h left blocks reused all some' (taken before seq i s _ c _ was count _ _ (_, more, _) _ _ _ _) none' = omega only (more, none')
+  counts_all done n h left blocks reused all some' (made before seq i s _ c _ was count _ so part _ _ never _) _ = never (only_part before seq i s c was count all part so).0
+  counts_all done n h left blocks reused all some' (filled before seq i s _ c _ was count so part _ _ never _) _ = never (only_part before seq i s c was count all part so).0
+  counts_all done n h left blocks reused all some' (stopped before seq i s _ c _ was count so part _ stops) _ = (only_part before seq i s c was count all part so).1 stops
+
+-- The number is not 0 when the order has 1 to 16 points, and the first block of the old cache fits. A second call with the same points has such a block.
+pub reuses_refuses_zero : (old new : InsertionCache) (g h : Cdt) (order : List ℕ) (paid left : Budget) (b : CacheBlock) → 0 < length order → length order ≤ 16
+    → get_elem? old.blocks 0 ≡ some b → ((same : List Bool) → MarksEach old.points g.p same → Fits b g order same paid) → paid.used < WORD_MAX
+    → new.reused ≡ 0 → Reuses old new g order paid h left → ⊥
+reuses_refuses_zero old new g h order paid left b some' few there fits free none' (same, _, each, n, counted) =
+    counts_all old.blocks same (length order) g paid order few b there (fits same each) free order n h left new.blocks new.reused refl some' counted none'
 
 -- ---- `Exhausted`
 -- A budget with no limit and no work: its counter is not above its limit.
