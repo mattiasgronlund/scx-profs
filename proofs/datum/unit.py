@@ -123,8 +123,6 @@ UNIT = Unit(
     not_proved=(
         "the contract of `path_directions`: that the calls after the 17 even steps start from the state of the closure after those steps",
         "`parallel` and `off_line`: a limit against the exact numbers for a vector that is not near unit",
-        "`plane_through_points` and `plane_through_line_and_point`: a limit for the exact angle of the vectors that they refuse; the contract of"
-        " the exact test says when it refuses, and `plane_from_axes` and `plane_new` have such a limit",
         "`plane_along_path`: that the sum of the roundings is an upper limit for the calculated sum of the turns of a straight path; the contract"
         " gives the float formula",
         "`midplane`: the number 1e-9 for the sine below which it does not use the line of the two planes; the contract gives the test",
