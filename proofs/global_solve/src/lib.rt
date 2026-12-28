@@ -217,6 +217,7 @@ pub struct Accumulator<O> {
     best_sq: Real,
     solutions: Vec<Solution<O>>,
     settled: Option<Join>,
+    compared: usize,
     loose: Vec<usize>,
 }
 
@@ -224,7 +225,7 @@ impl<O: SolutionObject> Accumulator<O> {
     #[must_use]
     #[total]
     pub fn new(options: SolveOptions) -> Self
-        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = []; settled = None; loose = [] } }
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = []; settled = None; compared = 0; loose = [] } }
     {
         Self::with_solutions(options, Vec::new())
     }
@@ -232,7 +233,7 @@ impl<O: SolutionObject> Accumulator<O> {
     #[must_use]
     #[total]
     pub fn with_solutions(options: SolveOptions, solutions: Vec<Solution<O>>) -> Self
-        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = solutions; settled = None; loose = [] } }
+        ensures { result ≡ record { options = options; best_sq = specs.first_best options; solutions = solutions; settled = None; compared = 0; loose = [] } }
     {
         let none = if options.operation.maximizes() {
             ZERO
@@ -245,6 +246,7 @@ impl<O: SolutionObject> Accumulator<O> {
             best_sq,
             solutions,
             settled: None,
+            compared: 0,
             loose: Vec::new(),
         }
     }
@@ -408,13 +410,15 @@ impl<O: SolutionObject> Accumulator<O> {
         ensures {
             specs.Known O-PartialEq.eq self.old
             → (self.new.solutions ≡ specs.all_joined O-PartialEq.eq self.old.options.operation join self.old.solutions)
-              × specs.Settled O-PartialEq.eq self.old.options.operation join self.new.loose self.new.solutions
+              × specs.Settled O-PartialEq.eq self.old.options.operation join self.new.compared self.new.loose self.new.solutions
         }
         ensures none_loose { specs.is_intersect self.old.options.operation ≡ false → self.new.loose ≡ [] }
+        ensures all_compared { self.new.compared ≡ length self.new.solutions }
     {
         if self.settled != Some(join) {
             self.settled = Some(join);
-            self.loose = (0..self.solutions.len()).collect();
+            self.compared = 0;
+            self.loose = Vec::new();
         }
         while self.join_first(join) {}
     }
@@ -424,17 +428,22 @@ impl<O: SolutionObject> Accumulator<O> {
         ensures kept { (self.new.options ≡ self.old.options) × (self.new.best_sq ≡ self.old.best_sq) × (self.new.settled ≡ self.old.settled) }
         ensures fewer { result ≡ true → length self.old.solutions ≡ 1 + length self.new.solutions }
         ensures {
-            specs.Settled O-PartialEq.eq self.old.options.operation join self.old.loose self.old.solutions
+            specs.Settled O-PartialEq.eq self.old.options.operation join self.old.compared self.old.loose self.old.solutions
             → ((result, self.new.solutions) ≡ specs.try_rows O-PartialEq.eq self.old.options.operation join (length self.old.solutions) 0 self.old.solutions)
-              × specs.Settled O-PartialEq.eq self.old.options.operation join self.new.loose self.new.solutions
+              × specs.Settled O-PartialEq.eq self.old.options.operation join self.new.compared self.new.loose self.new.solutions
         }
         ensures none_loose { specs.is_intersect self.old.options.operation ≡ false → result ≡ false → self.new.loose ≡ [] }
+        ensures all_compared { result ≡ false → self.new.compared ≡ length self.new.solutions }
     {
         let op = self.options.operation;
         let n = self.solutions.len();
+        if is_crowded(self.loose.len(), n) {
+            self.compared = 0;
+        }
         let mut split = Vec::new();
         for k in 0..n {
-            let mut all = self.loose.contains(&k);
+            let mut all =
+                self.compared <= k || is_crowded(self.loose.len(), n) || self.loose.contains(&k);
             let mut j = next_loose(&self.loose, all, k + 1, n);
             while j < n {
                 let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
@@ -447,8 +456,16 @@ impl<O: SolutionObject> Accumulator<O> {
                 if let Some(combined) = combine(op, min, max, join) {
                     *min = combined;
                     self.solutions.remove(j);
+                    if self.compared <= k {
+                        self.compared = k;
+                        self.loose = split;
+                    } else if j < self.compared {
+                        self.compared -= 1;
+                    }
                     self.loose = after_remove(&self.loose, j);
-                    self.loose.push(k);
+                    if !self.loose.contains(&k) {
+                        self.loose.push(k);
+                    }
                     return true;
                 }
                 if max.kind() != kind {
@@ -461,6 +478,7 @@ impl<O: SolutionObject> Accumulator<O> {
                 j = next_loose(&self.loose, all, j + 1, n);
             }
         }
+        self.compared = n;
         self.loose = split;
         false
     }
@@ -488,6 +506,13 @@ impl<O: SolutionObject> Accumulator<O> {
             self.solutions.pop();
         }
     }
+}
+
+#[total]
+const fn is_crowded(loose: usize, held: usize) -> bool
+    ensures { result ≡ (ltb 0 loose && ltb (held / loose) loose) }
+{
+    loose > 0 && held / loose < loose
 }
 
 #[total]

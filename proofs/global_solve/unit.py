@@ -44,6 +44,7 @@ UNIT = Unit(
         ("lib", "projected_intersect"): "global_solve",
         ("lib", "Accumulator::join_ranges"): "global_solve",
         ("lib", "Accumulator::join_first"): "global_solve",
+        ("lib", "is_crowded"): "global_solve",
         ("lib", "next_loose"): "global_solve",
         ("lib", "after_insert"): "global_solve",
         ("lib", "after_remove"): "global_solve",
