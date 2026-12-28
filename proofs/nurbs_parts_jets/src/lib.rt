@@ -1,0 +1,108 @@
+//! What the pieces of `NurbsSurface::parts` keep of a ring with derivatives: `parts`, `at_value` and `add` of
+//! `crates/scx-nurbs-surface/src/eval_over.rs` once more, with the contract that each piece is made from the range `t`.
+//!
+//! The functions have the text of the Rust file, as in `proofs/nurbs_parts`. There the contract says where the pieces are.
+//! `specs/Origin.antt` says how a piece is made. The laws in `specs/` say what this means for `Jet2` and for `D1<T>`.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use interval::Ring;
+use knots::Approach;
+use nurbs_parts::{NurbsSurface, ParamAxis, pieces};
+use ranges::FloatTests;
+use trig::Ranged;
+
+type Real = MaybeNan<f64>;
+
+const HALF: Real = 0.5;
+
+/// `NurbsSurface::parts`. It is a free function because the type is of another crate: `this` is `self`.
+#[total]
+pub fn parts<level l, const D: usize, T: Ranged<l>>(this: &NurbsSurface<D>, axis: ParamAxis, t: T, side: Approach) -> Option<Vec<(usize, T)>>
+where l >= 1, logic l,
+    ensures { specs.AllFrom T-Ring.lifted T-Add.gives T-Sub.gives T-Mul.gives T-Ranged.clips T-Ranged.joined t result }
+{
+    let kv = this.knot_vector(axis);
+    if this.period(axis).is_none() {
+        return pieces(kv, t, side);
+    }
+    let (lo, hi) = t.ends();
+    if lo == hi {
+        let (h, side) = this.home(axis, lo, side);
+        let t = if h == lo { t } else { at_value(t, lo, h) };
+        return pieces(kv, t, side);
+    }
+    if this.read_in_place(axis, lo, hi) {
+        return pieces(kv, t, side);
+    }
+    this.copies_met(axis, lo, lo)?;
+    let domain = this.param_domain(axis);
+    let wrapped = domain.wrapped(lo, hi);
+    let (a, b) = kv.ends();
+    let p = this.period(axis)?;
+    let turns = domain.turns(lo)?;
+    let moved = |k: Real| t + T::lift(-k) * T::lift(p);
+    let mut out = Vec::new();
+    if !this.period_meets_knots(axis) && lo <= b && a <= hi {
+        add(&mut out, pieces(kv, t.clip(a, b), side)?);
+    }
+    let at = |x: Real| at_value(t, lo, x);
+    if hi - lo >= p {
+        add(&mut out, pieces(kv, at(a).join(at(b)), side)?);
+        return Some(out);
+    }
+    if let Some(wrapped) = wrapped {
+        for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
+            let part = moved(k);
+            let (lo, hi) = part.ends();
+            if lo <= b && a <= hi {
+                add(&mut out, pieces(kv, part.clip(a, b), side)?);
+            }
+        }
+    } else {
+        // On the domain as `a + p` rounds, which can be past the last knot.
+        add(&mut out, pieces(kv, t, side)?);
+    }
+    let [from, to] = [lo, hi].map(|x| this.home(axis, x, side).0);
+    if from <= to && to - from >= (hi - lo) - HALF * p {
+        add(&mut out, pieces(kv, at(from).join(at(to)), side)?);
+    } else {
+        add(&mut out, pieces(kv, at(from).join(at(b)), side)?);
+        add(&mut out, pieces(kv, at(a).join(at(to)), side)?);
+    }
+    Some(out)
+}
+
+/// `t`, whose value is the one point `from`, with the value `to` and its own derivatives.
+#[total]
+fn at_value<level l, T: Ranged<l>>(t: T, from: Real, to: Real) -> T
+where l >= 1, logic l,
+    ensures { specs.From T-Ring.lifted T-Add.gives T-Sub.gives T-Mul.gives T-Ranged.clips T-Ranged.joined t result }
+{
+    (T::lift(to) + (t - T::lift(from))).clip(to, to)
+}
+
+/// The pieces `more` added to `out`, one that touches a piece on the same span joined to it: a
+/// range read twice, a rounding apart, is evaluated once.
+#[total]
+fn add<level l, T: Ranged<l>>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>)
+where l >= 1, logic l,
+    ensures { specs.Gathers T-Ranged.joined out.old more out.new }
+{
+    for (span, u) in more {
+        let (lo, hi) = u.ends();
+        let touching = out.iter().position(|(on, x)| {
+            let (from, to) = x.ends();
+            *on == span && from <= hi && lo <= to
+        });
+        match touching {
+            Some(k) => {
+                let (_, x) = &mut out[k];
+                *x = x.join(u);
+            }
+            None => out.push((span, u)),
+        }
+    }
+}
