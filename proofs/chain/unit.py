@@ -90,6 +90,10 @@ UNIT = Unit(
         " of 2^-600 or more",
         "`total`: that it takes the least number first, thus that the sum is the same for each order of its terms. The contract gives the sum in some"
         " order, for the length of a chain and for the sum of the gaps. `sort_by` needs one order for all pairs, and `total_cmp` promises none for a NaN",
+        "`Chain::point` at the place that `Chain::place` gives, for a chain of more than one straight piece. The clause `back` of `place` says for one"
+        " piece that the point is the nearest one, but for 2^-41 of the size. For more pieces the promise is false: a place that is one rounding too"
+        " large is on the other side of a gap. On the x axis, a piece from 0 to 3 and a piece from 3.5 to 187.5 give (3.5, 0, 0) for (3, 0, 0). A true"
+        " limit must add the gaps at the joints, and must bound the way along each link by its length",
     ),
     complete=("chain",),
 )
