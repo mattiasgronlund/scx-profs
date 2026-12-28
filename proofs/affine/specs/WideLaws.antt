@@ -22,15 +22,16 @@ from RattleFloats.Proofs.FloatOps use eq_iff
 from RattleFloats.Proofs.Held use Held, Multiple_above, fl_reaches
 from RattleFloats.Proofs.Exact use //_pos
 from RattleFloats.Proofs.Results use div_rounds, fl_doubled
+from RattleFloats.Proofs.Rounding use fl_error_normal
 from RattleFloats.Rounds use round_rat
 from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
 from RattleFloats.Support.Numbers use T, pow_pos
 from RattleFloats.Tracking use tests
-from RattleFloats.Value use fl, least_normal, step, val
+from RattleFloats.Value use fl, least_normal, step, unit_error, val
 from RattleIntegers.Integer use ltb_ℤ, neg_ℤ, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
 from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
 use reals.Rational.RatLaws
-from reals.Rational.RatLaws use nat_mono, ℚ_algebra, ≤_antisymm
+from reals.Rational.RatLaws use //_nonneg, nat_mono, ℚ_algebra, ≤_antisymm
 use reals.Solver.Order as Order
 from std.Bool use Bool, cond, false, not, true, true≢false, ◌&&◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -51,11 +52,12 @@ abbrev pub IsNumber : Wide → Type 0
 IsNumber w = HasDigits w ⊎ IsNought w
 
 -- `w` is `q` with one rounding to 53 bits, for an exponent without a limit: at each scale where `q` is normal, the rounding to a
--- double is `w` at that scale. `fl` has no upper limit.
+-- double is `w` at that scale. `fl` has no upper limit. So the relative error is at most 2^-53.
 abbrev pub RoundsTo : ℚ → Wide → Type 0
 RoundsTo q w =
     (q ≡ 𝟘 → val w.m ≡ 𝟘)
     × ((k : ℤ) → least_normal binary64 ≤ abs (q * power k) → fl binary64 (q * power k) ≡ amount w * power k)
+    × (abs (amount w - q) ≤ unit_error binary64 * abs q)
 
 -- ---- Roundings at two scales
 one_one : 1 ≤ᴺ 1
@@ -156,6 +158,11 @@ normal_held =
       (same_value one_float (negsuc 1021) F (lin (ap abs is & Order.abs_of_nonneg ℚ_algebra (least_normal binary64) (lin normal_some (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt))
 
 -- ---- One rounded operation, and `Wide::new` of it
+zero_error : (r q : ℚ) → r ≡ 𝟘 → q ≡ 𝟘 → abs (r - q) ≤ unit_error binary64 * abs q
+zero_error r q r₀ q₀ =
+    let none : abs q ≡ 𝟘 = ap abs q₀ ∙ Order.abs_of_nonneg ℚ_algebra 𝟘 (lin tt (reify atom) unfold follows in tt) in
+    to_abs _ _ (lin (r₀ & q₀ & multiple (unit_error binary64) none) (reify atom) unfold follows in tt, lin (r₀ & q₀ & multiple (unit_error binary64) none) (reify atom) unfold follows in tt)
+
 pub made : (p : ℚ) (e : ℤ) (x : Float) → Good x → val x ≡ fl binary64 p → (p ≡ 𝟘) ⊎ (least_normal binary64 ≤ abs p)
     → RoundsTo (p * power e) (free_new x e) × IsNumber (free_new x e)
 made p e x X is (inl none) =
@@ -164,7 +171,8 @@ made p e x X is (inl none) =
     ((λ _. N.1, λ k h. absurd (normal_some (lin
         (h & to_abs (p * power e * power k) 𝟘
           (lin (multiple (power e * power k) none) (reify atom) unfold follows in tt, lin (multiple (power e * power k) none) (reify atom) unfold follows in tt))
-        (reify atom) unfold follows in tt))), inr N)
+        (reify atom) unfold follows in tt)),
+      zero_error (amount (free_new x e)) (p * power e) (lin (multiple (power (free_new x e).e) N.1) (reify atom) unfold follows in tt) (lin (multiple (power e) none) (reify atom) unfold follows in tt)), inr N)
 made p e x X is (inr normal) =
     let least_held : Held binary64 (least_normal binary64) = normal_held in
     let reaches : least_normal binary64 ≤ abs (val x) = subst (λ z. least_normal binary64 ≤ abs z) (sym is) (fl_reaches binary64 _ p least_held normal) in
@@ -177,8 +185,17 @@ made p e x X is (inr normal) =
           ap (fl binary64) split
           ∙ fl_moved p (e +ℤ k) normal (subst (λ z. least_normal binary64 ≤ abs z) split h)
           ∙ ap (λ z. z * power (e +ℤ k)) (sym is)
-          ∙ lin (multiple (val x) (power-add e k) & multiple (power k) a) (reify atom) unfold follows in tt), inl D)
+          ∙ lin (multiple (val x) (power-add e k) & multiple (power k) a) (reify atom) unfold follows in tt,
+        error_moved (amount (free_new x e)) (val x) a is), inl D)
   where
+    error_moved : (r v : ℚ) → r ≡ v * power e → v ≡ fl binary64 p → abs (r - p * power e) ≤ unit_error binary64 * abs (p * power e)
+    error_moved r v a is =
+        let (up, down) = fl_error_normal binary64 p normal in
+        let P = power-pos e in
+        let sized = size_times p e in
+        to_abs _ _
+          (lin (a & multiple (power e) is & up ✕ P & down ✕ P & multiple (unit_error binary64) sized) (reify atom) unfold follows in tt,
+            lin (a & multiple (power e) is & up ✕ P & down ✕ P & multiple (unit_error binary64) sized) (reify atom) unfold follows in tt)
     none_of : (p c : ℚ) → 𝟘 < c → p * c ≡ 𝟘 → abs p ≤ 𝟘
     none_of p c C none =
         let down : p ≤ 𝟘 = Order.mul_cancel ℚ_algebra _ _ _ C (lin none (reify atom) unfold follows in tt) in
@@ -409,8 +426,14 @@ itself w q (F, least, _) is =
       λ k h.
         let split : q * power k ≡ val w.m * power (w.e +ℤ k) = lin (multiple (power k) is & multiple (val w.m) (power-add w.e k)) (reify atom) unfold follows in tt in
         ap (fl binary64) split ∙ same_value w.m (w.e +ℤ k) F (subst (λ z. least_normal binary64 ≤ abs z) split h)
-        ∙ lin (multiple (val w.m) (power-add w.e k)) (reify atom) unfold follows in tt)
+        ∙ lin (multiple (val w.m) (power-add w.e k)) (reify atom) unfold follows in tt,
+      no_error)
   where
+    no_error : abs (amount w - q) ≤ unit_error binary64 * abs q
+    no_error =
+        let U : 𝟘 ≤ unit_error binary64 = //_nonneg _ _ in
+        let more = U ✕ (size q).0 in
+        to_abs _ _ (lin (is & more) (reify atom) unfold follows in tt, lin (is & more) (reify atom) unfold follows in tt)
     not_little : (a p c : ℚ) → c ≡ a * p → 𝟙 ≤ a → 𝟘 < p → ¬ (c ≤ 𝟘)
     not_little a p c is l P h = lin (is & l ✕ P & P & h) (reify atom) unfold follows in tt
 
