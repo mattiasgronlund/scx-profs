@@ -1,0 +1,66 @@
+//! The spans of a closed net that no float reads: `lost_spans` of `crates/scx-mass/src/breaks.rs`.
+
+use core::num::MaybeNan;
+
+use mass_strip::{Dir, ParamAxis};
+use ranges::ParamDomain;
+
+use super::cut::told;
+use super::{Cut, Real, patch};
+
+ghost { from std.List use List };
+
+/// The spans of a closed net that have no float on one of its moved copies, each as that copy's float
+/// of both its knots, in `[lo, hi]`, and the two knots on the net's own copy. Only spans up to `short` long are looked at.
+/// None where the lines are not all [`told`].
+#[partial]
+pub fn lost_spans<level l, Surface: Cut<l>>(s: &Surface, dir: Dir, range: (Real, Real), short: Real) -> Vec<(Real, [Real; 2])>
+where l >= 1, logic l,
+    ensures { specs.LostAs (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) dir range short result }
+{
+    let (lo, hi) = range;
+    let axis = match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    };
+    let mut out = Vec::new();
+    let (Some(n), ParamDomain::Periodic { period, base, .. }) =
+        (patch::net_of(s), patch::copies(s, axis))
+    else {
+        return out;
+    };
+    let ends = [base, n.knot_vector(axis).ends().1];
+    let pairs = n
+        .knots(axis)
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, b] if a < b && b - a <= short => Some([a, b]),
+            _ => None,
+        })
+        .collect::<Vec<[Real; 2]>>();
+    for span in pairs {
+        if !told((period, base), (lo, hi)) {
+            return out;
+        }
+        // A float on the end of a copy can be on the next copy too, one off. Near `2^52` periods the
+        // quotient and the start of the copy each round, by almost a copy together: two each way.
+        // `told` keeps `m` below `2^53`, so that `m + 1.0` is the next one.
+        let (mut m, m1) = (
+            ((lo - base) / period).floor() - 2.0,
+            ((hi - base) / period).ceil() + 2.0,
+        );
+        while m <= m1 {
+            // As `own_copy` reads them: a knot that rounds past an end of its copy is on that end.
+            let (from, to) = (
+                patch::copy_start(period, ends, m),
+                patch::copy_start(period, ends, m + 1.0),
+            );
+            let [a, b] = span.map(|k| (k + m * period).max(from).min(to));
+            if m != 0.0 && a == b && lo <= a && a <= hi {
+                out.push((a, span));
+            }
+            m += 1.0;
+        }
+    }
+    out
+}
