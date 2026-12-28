@@ -1,22 +1,19 @@
 -- The fitted line is almost the best line, and the fitted plane is almost the best plane: the promises, on exact numbers.
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
 from Rattle.errors.types use NumError
-from Rattle.fit.specs.Formulas use scatter_of
+from Rattle.fit.specs.Formulas use Enlarged, scatter_of
 from Rattle.fit.specs.Distance use Cloud, mean_limit, spread_limit
 pub from Rattle.fit.specs.Distance use spread_of
 from Rattle.fit.specs.Lemmas.Totals use count, total
 from Rattle.fit.types use LineFit, PlaneFit, PointSetType
 from Rattle.matrix.specs use Starts
-from Rattle.matrix.specs.Eigen use residue
 from Rattle.matrix.specs.Sweeps use Unsettled
 from Rattle.matrix.types use Matrix
-from Rattle.vectors.specs use eff_zero
 from Rattle.vectors.types use Point3, UnitVec3, Vec3
-from RattleFloats.Ieee use Float, lt
+from RattleFloats.Ieee use Float
 from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use Err, Ok, Option, Result, Some
-from reals.Rational.Rat use nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
-from std.Bool use true
+from reals.Rational.Rat use nat, neg, ℚ, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
 from std.List use List
 from std.Logic use ◌⊎◌, ◌≢◌
 from std.Path use ◌≡◌
@@ -53,18 +50,22 @@ plane_squares points q u = total (λ p. inner u (from q p) * inner u (from q p))
 
 -- ---- The error
 
--- What an eigenvector of the solver leaves, for the exact scatter matrix: `residue` for the float matrix, and the error of that matrix.
--- The error of the matrix is relative to its size `spread_of`, but for the part of the centroid, which grows with `M`.
--- `i` is the number of the sweeps, and `sum` is the last sum above the diagonal. The part of `residue` with `sum` and the part
--- `(i - 3) / 2^42` do not follow the size of the points: for points very near each other they are larger than the scatter matrix.
-abbrev pub leftover : List (Point3 Float) → ℚ → ℕ → Float → ℚ
-leftover points M i sum =
-    let L = spread_limit (count points) M (spread_of points) in residue i (spread_of points + L) sum + nat 2 * L
+-- What an eigenvector of the solver leaves, for a scatter matrix with the trace `T` and the error `L` of its float entries. `i` is the number
+-- of the sweeps, and it is below 50: thus the first part is at most 6.2e-9 T. Each part of the error of the solver is a small number times
+-- the trace: the code enlarges a matrix with a small trace, thus the absolute limits 1e-12 and 1e-14 of the solver are small against the
+-- trace of the matrix that it gets.
+abbrev pub leftover_of : ℚ → ℚ → ℕ → ℚ
+leftover_of T L i = (nat i + 𝟙) * (17 // (2 ^ 37)) * T + 33 // 16 * L
 
--- The error of the sum of the squared distances, for coordinates of at most `M`
-abbrev pub fit_error : List (Point3 Float) → ℚ → ℕ → Float → ℚ
-fit_error points M i sum =
-    15 // 2 * leftover points M i sum + nat 3 * (count points * (mean_limit (count points) M * mean_limit (count points) M))
+abbrev pub leftover : List (Point3 Float) → ℚ → ℕ → ℚ
+leftover points M i = leftover_of (spread_of points) (spread_limit (count points) M (spread_of points)) i
+
+-- The error of the sum of the squared distances, for coordinates of at most `M`. The error of the solver and the
+-- rounding of the scatter matrix are relative to the sum of the squared distances of the points from their mean. Only the rounding of the
+-- centroid grows with `M`: it is n (2^-52 n M)², and it has an absolute part of about 2^-900.
+abbrev pub fit_error : List (Point3 Float) → ℚ → ℕ → ℚ
+fit_error points M i =
+    15 // 2 * leftover points M i + nat 3 * (count points * (mean_limit (count points) M * mean_limit (count points) M))
 
 -- The vector is finite, and the exact square of its length is within 1/1024 of 1.
 abbrev pub AlmostUnit : Vec3 Float → Type 0
@@ -74,37 +75,35 @@ AlmostUnit v =
 
 -- ---- The solver
 
--- The solver made its 50 sweeps, and no sum above the diagonal was below 1e-12 before one of them.
+-- The solver made its 50 sweeps, and no sum above the diagonal was below 1e-12 before one of them. `g` is the enlarged matrix.
 abbrev pub NeverSettled : List (Point3 Float) → Point3 Float → Type 0
-NeverSettled points c = (m : Matrix) × (e : Matrix) × scatter_of points c m × Starts m e × Unsettled m e 50
+NeverSettled points c = (m : Matrix) × (g : Matrix) × (e : Matrix) × scatter_of points c m × Enlarged m g × Starts g e × Unsettled g e 50
 
 -- The size of the scatter matrix is above 2^24. `spread_of` is the exact sum of the squared distances of the points from their mean, and
 -- `spread_limit` is the error of the float matrix.
 abbrev pub Large : List (Point3 Float) → Type 0
 Large points = (M : ℚ) → Cloud M points → M ≤ nat (2 ^ 200) → ¬ (spread_of points + spread_limit (count points) M (spread_of points) ≤ nat (2 ^ 24))
 
--- `P i sum` holds for a number of sweeps and a last sum below 1e-12 that is not negative. If the solver never settled, the scatter matrix is
--- large, and there is no promise.
-abbrev pub WhenSettled {𝓁} : List (Point3 Float) → Point3 Float → (ℕ → Float → Type 𝓁) → Type 𝓁
-WhenSettled points c P =
-    (NeverSettled points c × Large points) ⊎ ((i : ℕ) × (sum : Float) × (i < 50) × (lt sum eff_zero ≡ true) × (𝟘 ≤ val sum) × P i sum)
+-- `P i` holds for the number `i` of the sweeps. If the solver never settled, the scatter matrix is large, and there is no promise.
+abbrev pub WhenSettled {𝓁} : List (Point3 Float) → Point3 Float → (ℕ → Type 𝓁) → Type 𝓁
+WhenSettled points c P = (NeverSettled points c × Large points) ⊎ ((i : ℕ) × (i < 50) × P i)
 
 -- ---- The promises. `c` is the reported point, and `d` is the reported direction.
 
 -- No other line, through any point `q` along any direction `u`, has a smaller sum of squared distances, but for the error.
-abbrev pub LineWithin : List (Point3 Float) → Point3 Float → UnitVec3 → ℕ → Float → Type 0
-LineWithin points c d i sum = (M : ℚ) → Cloud M points → M ≤ nat (2 ^ 200) → (q u : Exact)
+abbrev pub LineWithin : List (Point3 Float) → Point3 Float → UnitVec3 → ℕ → Type 0
+LineWithin points c d i = (M : ℚ) → Cloud M points → M ≤ nat (2 ^ 200) → (q u : Exact)
     → line_squares points (at_point c) (along d.field-0) * inner u u
-      ≤ (line_squares points q u + fit_error points M i sum * inner u u) * inner (along d.field-0) (along d.field-0)
+      ≤ (line_squares points q u + fit_error points M i * inner u u) * inner (along d.field-0) (along d.field-0)
 
 abbrev pub GoodLine : List (Point3 Float) → Point3 Float → UnitVec3 → Type 0
 GoodLine points c d = WhenSettled points c (LineWithin points c d)
 
 -- No other plane, through any point `q` with any normal `u`, has a smaller sum of squared distances, but for the error.
-abbrev pub PlaneWithin : List (Point3 Float) → Point3 Float → UnitVec3 → ℕ → Float → Type 0
-PlaneWithin points c d i sum = (M : ℚ) → Cloud M points → M ≤ nat (2 ^ 200) → (q u : Exact)
+abbrev pub PlaneWithin : List (Point3 Float) → Point3 Float → UnitVec3 → ℕ → Type 0
+PlaneWithin points c d i = (M : ℚ) → Cloud M points → M ≤ nat (2 ^ 200) → (q u : Exact)
     → plane_squares points (at_point c) (along d.field-0) * inner u u
-      ≤ (plane_squares points q u + fit_error points M i sum * inner u u) * inner (along d.field-0) (along d.field-0)
+      ≤ (plane_squares points q u + fit_error points M i * inner u u) * inner (along d.field-0) (along d.field-0)
 
 abbrev pub GoodPlane : List (Point3 Float) → Point3 Float → UnitVec3 → Type 0
 GoodPlane points c d = WhenSettled points c (PlaneWithin points c d)
