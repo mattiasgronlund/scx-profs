@@ -23,7 +23,7 @@ from RattleFloats.Support.Numbers use eqb
 from RattleGenerated.Prelude use None, Option, Some
 from RattleLanguage.Options use all, any, pair_up
 from RattleIntegers.Integer use ℤ, negsuc, pos
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌, ◌||◌
 from native.List use get_elem?
 from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
 
@@ -585,6 +585,93 @@ disjoint a b = face_splits a b (disjoint_limit a b) || face_splits b a (disjoint
 abbrev pub both_disjoint : Option PseudoBox → Option PseudoBox → Bool
 both_disjoint (Some a) (Some b) = disjoint a b
 both_disjoint _ _ = false
+
+-- ---- Two boxes seen through a projection
+
+-- The gap is finite, and it is at least the limit times the largest field of `n`, or the limit for a shorter `n`.
+unfoldable pub is_clear : Float → Vec3 Float → Float → Bool
+is_clear gap n limit = lt gap infinity && le (limit * greatest (largest n.x n.y n.z) one) gap
+
+unfoldable pub apart_along : (a b : PseudoBox) → Vec3 Float → Float → Bool
+apart_along a b n limit = is_clear (gap_along a b n) n limit
+
+-- The rounded ends of n · (x - e) for the points `x` of the box.
+unfoldable pub span_from : PseudoBox → Point3 Float → Vec3 Float → Float × Float
+span_from b e n = ((span_along b n).0 - dot n (to_vec e), (span_along b n).1 - dot n (to_vec e))
+
+-- The side of the plane through `e` across `n` with the whole box.
+unfoldable pub side_of : PseudoBox → Point3 Float → Vec3 Float → Float → Option Bool
+side_of b e n limit =
+    cond (is_clear (span_from b e n).0 n limit) (Some true)
+      (cond (is_clear (neg (span_from b e n).1) n limit) (Some false) None)
+
+-- The end near the plane, and the end far from it.
+unfoldable pub near_far : PseudoBox → Point3 Float → Vec3 Float → Float × Float
+near_far b e n =
+    let s = span_from b e n in
+    cond (lt zero s.0) (s.0, s.1) (s.1, s.0)
+
+-- The boxes are on two sides of the plane, or on one side of it when they are not on one side of the eye.
+abbrev pub sides_split : Option Bool → Option Bool → Bool → Bool
+sides_split (Some s) (Some t) facing = not (beq (beq s t) facing)
+sides_split _ _ _ = false
+
+-- The plane across `n` goes away from the box that has the ends `ends`, by half of the gap at its far end.
+abbrev pub tilted : Vec3 Float → Vec3 Float → Float × Float → Float → Vec3 Float
+tilted normal n ends depth = minus n (scaled normal (half * ends.0 / depth))
+
+-- The test for the plane through the eye and an edge of `a`, which has the direction `ray.1` and goes through `e + ray.0`. `ends`
+-- gives the end of `b` near a plane and the end far from it, and `depth` is the far end for the plane across `normal`.
+unfoldable pub edge_splits : (a b : PseudoBox) → Point3 Float → (Vec3 Float → Float × Float) → Vec3 Float → (depth : Float) → Bool → Float
+    → Vec3 Float × Vec3 Float → Bool
+edge_splits a b e ends normal depth facing limit ray =
+    let n = cross ray.0 ray.1 in
+    let gaps = ends n in
+    let m = tilted normal n gaps depth in
+    lt zero (gaps.0 * gaps.1) && sides_split (side_of a e m limit) (side_of b e m limit) facing
+
+abbrev pub rays : PseudoBox → Point3 Float → List (Vec3 Float)
+rays b e = map (λ c. gap c e) (corners b)
+
+-- The 12 edges: the vector from the eye to an end of the edge, and the direction of the edge.
+abbrev pub edge_rays : PseudoBox → Point3 Float → List (Vec3 Float × Vec3 Float)
+edge_rays b e = pick (rays b e)
+  where
+    pick : List (Vec3 Float) → List (Vec3 Float × Vec3 Float)
+    pick (r0 ∷ r1 ∷ r2 ∷ r3 ∷ r4 ∷ r5 ∷ _ ∷ r7 ∷ []) =
+        (r0, vector0 b.basis) ∷ (r3, vector0 b.basis) ∷ (r4, vector0 b.basis) ∷ (r7, vector0 b.basis)
+        ∷ (r0, vector1 b.basis) ∷ (r1, vector1 b.basis) ∷ (r4, vector1 b.basis) ∷ (r5, vector1 b.basis)
+        ∷ (r0, vector2 b.basis) ∷ (r1, vector2 b.basis) ∷ (r2, vector2 b.basis) ∷ (r3, vector2 b.basis) ∷ []
+    pick _ = []
+
+unfoldable pub edge_separates : (a b : PseudoBox) → Point3 Float → Vec3 Float → Bool → Float → Bool
+edge_separates a b e normal facing limit = any (edge_splits a b e (near_far b e) normal (near_far b e normal).1 facing limit) (edge_rays a e)
+
+-- 1e-12, or 32 * 2^-52 times the size when that is larger.
+abbrev pub sight_limit : Float → Float
+sight_limit size = greatest eff_zero (thirty_two * epsilon * size)
+
+abbrev pub largest_of : Vec3 Float → Float
+largest_of v = largest v.x v.y v.z
+
+abbrev pub planes_split : (a b : PseudoBox) → Point3 Float → Vec3 Float → Float → Option Bool → Option Bool → Bool
+planes_split a b e n limit (Some s) (Some t) =
+    edge_separates a b e n (beq s t) limit || edge_separates b a e n (beq s t) limit
+planes_split _ _ _ _ _ _ _ = false
+
+-- The eye is not on the view plane.
+abbrev pub is_off : (p e : Point3 Float) → Vec3 Float → Bool
+is_off p e n = is_clear (abs (dot n (gap p e))) n (sight_limit (largest_of (gap p e)))
+
+abbrev pub sights_apart : (a b : PseudoBox) → Projection → Bool
+sights_apart a b (Projection.Parallel _ n) =
+    any (λ v. apart_along a b (cross n.field-0 v) (sight_limit (reach a + reach b)))
+      (vector0 a.basis ∷ vector1 a.basis ∷ vector2 a.basis ∷ vector0 b.basis ∷ vector1 b.basis ∷ vector2 b.basis ∷ [])
+sights_apart a b (Projection.Perspective p n e) =
+    let limit = sight_limit (reach a + reach b + largest e.x e.y e.z) in
+    is_off p e n.field-0
+    && planes_split a b e n.field-0 limit (side_of a e n.field-0 limit) (side_of b e n.field-0 limit)
+sights_apart a b (Projection.Rotation _ v _) = apart_along a b v.field-0 (sight_limit (reach a + reach b))
 
 abbrev pub all_inside : PseudoBox → Float → List (Point3 Float) → Bool
 all_inside b tol cs = all (λ c. contains b c tol) cs
