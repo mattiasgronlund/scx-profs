@@ -90,20 +90,20 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use basis_over::{about, basis_at, join, moved, tensor}; use extents::Extent2d; use interval::Ring;'
         " use knots::{Approach, KnotVector}; use nurbs_net::Net; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
-    # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
-    # In this text a "usual" double is finite and at most 2^1022 in size (`Usual`). The ends of the domain and the period are usual doubles. The ends of
-    # the range are finite, and the low end is below the high end. The size of the range has no limit in the first two laws.
-    # - A piece holds the place (`home`) of each double `v` of the range (`range_held_any`). With a period, the rounded distance of `v` to the low end of the
-    #   domain must be finite (`Placeable`), because the place of the other doubles is a NaN. For a range shorter than a period, the rounded distances of its
-    #   two ends must be finite, too. A range below a period that `wrapped` moves also needs `Fair`: `Margin`, or `Sized`. `Sized` is a period above 0 and a low end
-    #   of the domain that are at most 2^1022 in size. It tells nothing of the range. Thus the law includes a range over two cuts, one that is almost a period
+    # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` in `specs/Promise.antt` and `specs/Every.antt`.
+    # `parts_hold` in `specs/Final.antt` is the final form of the two laws. Its premises are those that the constructors give (finite ends of the domain, and the
+    # period is the rounded difference of the ends, above 0), and a finite range whose low end is below its high end. No size has a limit.
+    # - A piece holds the place (`home`) of each double `v` of the range whose place is not a NaN (`range_held_any`). With a period, the place is a NaN
+    #   exactly for a `v` whose rounded distance to the low end of the domain overflows. The law includes a range over two cuts, one that is almost a period
     #   long (`specs/WitnessFar.antt`), a domain that starts more than 2^48 periods from 0 (`specs/Far.antt`, `specs/WitnessDistant.antt`), the smallest
-    #   periods, down to one step of 2^-1074 (`specs/TinyWitness.antt`), and a range above 2^1022 (`specs/TopWitness.antt`).
-    # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it. For
-    #   a range of a period or longer, the pieces hold each number of the domain (`every_sized`). `cut` is a rounding of the ends.
-    #   The premise is `Sized`, and the ends of the range have no limit.
-    #   For a domain of at most 2^48 steps of 2^-1074, no copy strictly between the ends is lost (`every_inside` in `specs/TinyEvery.antt`).
+    #   periods, down to one step of 2^-1074 (`specs/TinyWitness.antt`), a range above 2^1022 (`specs/TopWitness.antt`), and a domain and a period above
+    #   2^1022 (`specs/EdgeWitness.antt`).
+    # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it (`every_any`). For
+    #   a range of a period or longer, the pieces hold each number of the domain (`every_any`). `cut` is a rounding of the ends.
+    #   For a domain of at most 2^48 steps of 2^-1074, no copy strictly between the ends is lost (`inside_any` in `specs/TinyEvery.antt`).
     # - The high limit of a piece is `max(b, fl(a + p))` (`range_sits`), and `a + p` can round above `b` (`past_end`).
+    # These ranges give `None`, if they are not read in place: the low end plus the period is infinite (`sum_none`); the rounded distance of the low end to the low
+    # end of the domain overflows (`far_none`); the range is shorter than a period and the rounded distance of the high end overflows (`far_high_none`).
     # `None` has a reason in `PartsOf`: the low end is not `Near`; or the range is shorter than a period and an end of a part of `wrapped` is a NaN (`Lost`);
     # or a part that the code moves has no place in the pieces. `specs/Given.antt` proves that a finite range in order gives `Some`, with these
     # conditions: sizes of at most 2^1022, and, for a range that is not read in place, a low end that is `Near`, and a length of at most 13/8 of 2^1022.
@@ -115,8 +115,7 @@ UNIT = Unit(
     # Near the largest double, `k * p` can be above the largest double when the range less `k * p` is not. Then the ends of a part of `wrapped` are NaN
     # (`law_is_false` in `ranges/specs/HugeExamples.antt`), and `parts` gives `None`. `no_list` in `specs/LostWitness.antt` proves that no list meets the contract
     # for such a range. `gap_no_list` is the range that lost a place before the code had the test for a NaN.
-    # These points are open:
-    # - The place of a double of a range that is shorter than a period, when the rounded distance of an end of the range to the low end of the domain
-    #   overflows. The tests of the Rust code found no lost place there.
-    # - A period, or an end of the domain, above 2^1022.
+    # These points stay:
+    # - An exact copy within `cut` of an end of the domain can be lost (`copy_lost` in `specs/WitnessCut.antt`).
+    # - The proof that `parts` gives a list (`specs/Given.antt`) has the limits on the sizes above. Above them, `None` is possible, and the whole line is the answer.
 )
