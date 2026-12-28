@@ -25,6 +25,9 @@ UNIT = Unit(
         ("lib", "TotalCmp"): "trait TotalCmp { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as TotalCmp>"): "impl TotalCmp for f64 { fn total_cmp(&self, other: &Self) -> Ordering"
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+        ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
+        ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64"
+        " { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::cmp::Ordering; use core::num::MaybeNan; use'
@@ -44,15 +47,20 @@ UNIT = Unit(
         "`QpRows::rows_built`: the body `0` that Rust gives agrees only with a source that does not count. It is in `impl QpRows for"
         " DenseRows`, with the promise that the count is 0.",
         "The `Display` and `Debug` impls and the tests have no copy.",
-        "`Solved(y)`: each row is \"not violated\" as the code calculates it on doubles, and a NaN is not violated. There is no"
-        " bound on the exact slack: the bound of `violation` does not include underflow.",
-        "`Solved(y)` is not proved to be the minimum of the objective, and `y` is not proved to be finite. The law `MinimumLaw` is"
-        " for exact numbers and for a point that balances the active rows.",
-        "`Infeasible { proven: true }`: only the test of the code on doubles, with the limit 1e-9. It does not say that no `y`"
-        " meets the rows. The law `NoneMeets` is for exact numbers and for a row that is exactly the combination.",
-        "The values of `J`, `R` and the multipliers after a step of `run`: only their lengths. A wrong sign in the rotation of"
-        " `J` passes the trial.",
-        "`Infeasible { proven: false }`: nothing about the rows.",
+        "`Solved(y)`: each number of `y` is finite, and each row passes the test of the code on doubles. It is FALSE that each"
+        " row holds within `tol`: the slack has the added rounding bound `(n + 1) eps size` (`Faults.wide`)."
+        " `Certificate.RowLaw` is the exact promise, for a finite `tol`.",
+        "`Solved(y)` is the minimum only on exact numbers (`Reading.ReadingLaw`): the roots are exact, `tol` is 0, and only a zero pivot"
+        " is not usable. The contract `path` of `run` gives the same steps on doubles. There is no bound on the error of the doubles.",
+        "The contracts of `solve` and `dual_qp` do not carry the steps: no contract says that `run` gets the state of the start, or of the"
+        " round before. They do not exclude a mistake in the multipliers that `solve` gives to `run` between two rounds.",
+        "`Infeasible { proven: true }`: `Certificate.CertificateLaw` is the exact promise: no `y` whose `|y_k|` add up to 1 or less"
+        " meets the rows exactly. It has no condition on the roundings. It does not exclude a larger `y` (`Excludes.small_row`:"
+        " `1e-15 y >= 1` is `proven`, and `y = 1e15` meets it), or a `y` that meets the rows only within `tol`.",
+        "The contract `path` of `run` speaks only about `Solved`. For `Infeasible` it says nothing about the steps. No law says that the"
+        " method ends before the step limit.",
+        "`Infeasible { proven: false }`: nothing about the rows. It comes from a slack that is not finite, a step or a pivot that is not usable,"
+        " a certificate test that is false, the step limit, the limit of the rounds, a `y` that is not finite, or a NaN `tol`.",
         "The factor, `J` and the start are the formulas of the code on doubles. The laws of `specs/Minimum.antt` give"
         " `L L' = G`, `J' G J = I` and that the start is the minimum without rows, on exact numbers. There is no bound on the error"
         " of the doubles.",

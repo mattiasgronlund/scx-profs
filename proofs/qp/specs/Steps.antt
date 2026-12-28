@@ -1,0 +1,210 @@
+-- What one step of `run` does to the solution, the multipliers, the active rows, `J` and `R`, for any kind of number.
+-- A `Machine` says what the tests, the roots and the longest step mean. `Machines.antt` reads it on doubles and on ℚ.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌ as ◌∸◌, ◌<◌, ◌≤◌
+from Rattle.qp.specs.Formulas use Numbers, less, total
+from Rattle.qp.specs.Method use skip
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The state between two steps: `q` active rows, the solution, the multipliers, `J` and `R`.
+pub record Dual (A : Type 0) : Type 0 where
+  pub q : ℕ
+  pub act : ℕ → ℕ
+  pub y : ℕ → A
+  pub u : ℕ → A
+  pub jm : ℕ → ℕ → A
+  pub rm : ℕ → ℕ → A
+
+pub record Machine (A : Type 0) : Type 1 where
+  pub numbers : Numbers A
+  -- `h` is the length of `(a, b)`.
+  pub Hypot : (a b h : A) → Type 0
+  pub IsZero : A → Type 0
+  pub Positive : A → Type 0
+  -- `m` is the largest size of the first `n` numbers.
+  pub Largest : (x : ℕ → A) (n : ℕ) (m : A) → Type 0
+  -- A largest size of a step in `y` that is a step.
+  pub Moves : A → Type 0
+  -- A pivot that the method does not use.
+  pub Unusable : A → Type 0
+  -- A row with this slack, and with this sum of the sizes of its terms, is violated.
+  pub Breaks : (slack size : A) → Type 0
+  -- The length of a step: a number, or without an end
+  pub Long : Type 0
+  pub long : A → Long
+  pub endless : Long
+  pub Ends : Long → Type 0
+  pub Same : Long → Long → Type 0
+  pub Shorter : A → Long → Type 0
+  pub Least : (a b t : Long) → Type 0
+
+mod _ {A : Type 0} (M : Machine A) where
+  abbrev N : Numbers A
+  N = M.numbers
+
+  infixl 6 ◌⊕◌ ◌⊖◌
+  infixl 7 ◌⊗◌
+  abbrev ◌⊕◌ : A → A → A
+  x ⊕ y = N.plus x y
+  abbrev ◌⊖◌ : A → A → A
+  x ⊖ y = N.minus x y
+  abbrev ◌⊗◌ : A → A → A
+  x ⊗ y = N.times x y
+
+  -- ---- A rotation
+
+  -- The cosine and the sine for the pair `(a, b)`, and the pair after the rotation
+  abbrev pub Givens : (a b cs sn a' b' : A) → Type 0
+  Givens a b cs sn a' b' =
+      (h : A) × M.Hypot a b h
+      × ((M.IsZero h × (cs ≡ N.one) × (sn ≡ N.nought) × (a' ≡ a) × (b' ≡ b))
+        ⊎ ((M.IsZero h → ⊥) × (cs ≡ N.over a h) × (sn ≡ N.over b h) × (a' ≡ h) × (b' ≡ N.nought)))
+
+  -- `(x', z')` is `(x, z)` after the rotation.
+  abbrev pub Rotates : (cs sn x z x' z' : A) → Type 0
+  Rotates cs sn x z x' z' = (x' ≡ cs ⊗ x ⊕ sn ⊗ z) × (z' ≡ N.negated sn ⊗ x ⊕ cs ⊗ z)
+
+  mod _ (n : ℕ) where
+    -- The columns `j` and `j + 1` of `J` rotate, in all `n` rows. The other columns stay.
+    abbrev pub ColumnsTurn : (cs sn : A) (j : ℕ) (jm jm' : ℕ → ℕ → A) → Type 0
+    ColumnsTurn cs sn j jm jm' =
+        ((k : ℕ) → k < n → Rotates cs sn (jm k j) (jm k (suc j)) (jm' k j) (jm' k (suc j)))
+        × ((k c : ℕ) → k < n → c < n → (c ≡ j → ⊥) → (c ≡ suc j → ⊥) → jm' k c ≡ jm k c)
+
+    -- ---- Row `p` joins
+
+    -- The numbers `d j` and `d (j + 1)` become the length of the two and zero, and the columns of `J` rotate alike.
+    abbrev pub JoinTurn : (j : ℕ) (d : ℕ → A) (jm : ℕ → ℕ → A) (d' : ℕ → A) (jm' : ℕ → ℕ → A) → Type 0
+    JoinTurn j d jm d' jm' =
+        (cs : A) × (sn : A) × Givens (d j) (d (suc j)) cs sn (d' j) (d' (suc j))
+        × ((c : ℕ) → c < n → (c ≡ j → ⊥) → (c ≡ suc j → ⊥) → d' c ≡ d c) × ColumnsTurn cs sn j jm jm'
+
+    -- `turns` rotations, from the last two columns to the left
+    abbrev pub JoinTurns : (turns : ℕ) (d : ℕ → A) (jm : ℕ → ℕ → A) (d' : ℕ → A) (jm' : ℕ → ℕ → A) → Type 0
+    JoinTurns zero d jm d' jm' = ((c : ℕ) → c < n → d' c ≡ d c) × ((k c : ℕ) → k < n → c < n → jm' k c ≡ jm k c)
+    JoinTurns (suc turns) d jm d' jm' =
+        (d1 : ℕ → A) × (jm1 : ℕ → ℕ → A) × JoinTurns turns d jm d1 jm1 × ((j : ℕ) × (suc (j + suc turns) ≡ n) × JoinTurn j d1 jm1 d' jm')
+
+    -- ---- A row leaves
+
+    -- Column `drop` of `R` goes out, and the later columns move to the left. The last one becomes zero.
+    abbrev pub Closes : (q drop : ℕ) (rm rm' : ℕ → ℕ → A) → Type 0
+    Closes q drop rm rm' =
+        (i : ℕ) → i < q →
+          ((c : ℕ) → c < drop → rm' i c ≡ rm i c) × ((c : ℕ) → drop ≤ c → suc c < q → rm' i c ≡ rm i (suc c))
+          × ((c : ℕ) → suc c ≡ q → rm' i c ≡ N.nought)
+
+    -- The rows `j` and `j + 1` of `R` rotate in the columns from `j` to `q - 2`: the number below the diagonal becomes
+    -- zero. The columns of `J` rotate alike.
+    abbrev pub DropTurn : (q j : ℕ) (rm jm rm' jm' : ℕ → ℕ → A) → Type 0
+    DropTurn q j rm jm rm' jm' =
+        (cs : A) × (sn : A) × (rest : A) × Givens (rm j j) (rm (suc j) j) cs sn (rm' j j) rest × (rm' (suc j) j ≡ N.nought)
+        × ((k : ℕ) → j < k → suc k < q → Rotates cs sn (rm j k) (rm (suc j) k) (rm' j k) (rm' (suc j) k))
+        × ((i c : ℕ) → i < n → c < n → (((i ≡ j) ⊎ (i ≡ suc j)) × (j ≤ c) × (suc c < q) → ⊥) → rm' i c ≡ rm i c)
+        × ColumnsTurn cs sn j jm jm'
+
+    -- `turns` rotations, from column `drop` to the right
+    abbrev pub DropTurns : (q drop turns : ℕ) (rm jm rm' jm' : ℕ → ℕ → A) → Type 0
+    DropTurns q drop zero rm jm rm' jm' = (rm' ≡ rm) × (jm' ≡ jm)
+    DropTurns q drop (suc turns) rm jm rm' jm' =
+        (rm1 : ℕ → ℕ → A) × (jm1 : ℕ → ℕ → A) × DropTurns q drop turns rm jm rm1 jm1 × DropTurn q (drop + turns) rm1 jm1 rm' jm'
+
+    -- ---- The step for row `p`
+
+    mod _ (coef : ℕ → ℕ → A) (rhs : ℕ → A) where
+      -- `C_p y - b_p`, and the sizes of its terms together
+      abbrev pub gap : (y : ℕ → A) (p : ℕ) → A
+      gap y p = total N (N.negated (rhs p)) (λ k. coef p k ⊗ y k) n
+
+      abbrev pub gauge : (y : ℕ → A) (p : ℕ) → A
+      gauge y p = total N (N.size (rhs p)) (λ k. N.size (coef p k ⊗ y k)) n
+
+      -- The longest step that keeps the multipliers from below zero: there is no limit, or row `drop` gives it.
+      abbrev pub Blocked : (u r : ℕ → A) (q : ℕ) (t1 : M.Long) (drop : ℕ) → Type 0
+      Blocked u r q t1 drop =
+          ((t1 ≡ M.endless) × (drop ≡ q) × ((k : ℕ) → k < q → M.Positive (r k) → M.Shorter (N.over (u k) (r k)) M.endless → ⊥))
+          ⊎ ((drop < q) × M.Positive (r drop) × (t1 ≡ M.long (N.over (u drop) (r drop)))
+            × ((k : ℕ) → k < q → M.Positive (r k) → M.Shorter (N.over (u k) (r k)) t1 → ⊥))
+
+      -- `d = J' n_p`, `z = J2 d2`, `r = R^-1 d1`, and the length `t` of the step
+      pub record Aim (s : Dual A) (p : ℕ) : Type 0 where
+        pub d : ℕ → A
+        pub z : ℕ → A
+        pub r : ℕ → A
+        pub dz : A
+        pub zn : A
+        pub t1 : M.Long
+        pub t2 : M.Long
+        pub t : A
+        pub drop : ℕ
+        pub d_is : (c : ℕ) → c < n → d c ≡ total N N.nought (λ k. s.jm k c ⊗ coef p k) n
+        pub z_is : (k : ℕ) → k < n → z k ≡ total N N.nought (λ c. s.jm k (s.q + c) ⊗ d (s.q + c)) (n ∸ s.q)
+        pub dz_is : M.Largest z n dz
+        pub r_is : (i : ℕ) → i < s.q
+            → r i ≡ N.over (less N (d i) (λ k. s.rm i (suc i + k) ⊗ r (suc i + k)) (s.q ∸ suc i)) (s.rm i i)
+        pub t1_is : Blocked s.u r s.q t1 drop
+        pub zn_is : zn ≡ total N N.nought (λ k. z k ⊗ coef p k) n
+        pub t2_is :
+            (M.Moves dz × M.Positive zn × (t2 ≡ M.long (N.over (N.negated (gap s.y p)) zn)))
+            ⊎ ((M.Moves dz × M.Positive zn → ⊥) × (t2 ≡ M.endless))
+        pub t_is : M.Least t1 t2 (M.long t)
+        pub t_ends : M.Ends (M.long t) → ⊥
+
+      -- The step in `y`: none if `t2` has no end
+      abbrev pub Moved : (s : Dual A) (p : ℕ) (aim : Aim s p) (y' : ℕ → A) → Type 0
+      Moved s p aim y' =
+          (M.Ends aim.t2 × ((k : ℕ) → k < n → y' k ≡ s.y k))
+          ⊎ ((M.Ends aim.t2 → ⊥) × ((k : ℕ) → k < n → y' k ≡ s.y k ⊕ aim.t ⊗ aim.z k))
+
+      -- The step is the full one.
+      abbrev pub Full : (s : Dual A) (p : ℕ) (aim : Aim s p) → Type 0
+      Full s p aim = (M.Ends aim.t2 → ⊥) × M.Same (M.long aim.t) aim.t2
+
+      -- The full step: row `p` becomes the last active row, with the multiplier `up + t`.
+      pub record Joins (s : Dual A) (p : ℕ) (up : A) (s' : Dual A) : Type 0 where
+        pub aim : Aim s p
+        pub full : Full s p aim
+        pub moved : Moved s p aim s'.y
+        pub room : s.q < n
+        pub d' : ℕ → A
+        pub turns : ℕ
+        pub turns_are : suc (s.q + turns) ≡ n
+        pub turned : JoinTurns turns aim.d s.jm d' s'.jm
+        pub pivot : M.Unusable (d' s.q) → ⊥
+        pub count : s'.q ≡ suc s.q
+        pub column : (i : ℕ) → i ≤ s.q → s'.rm i s.q ≡ d' i
+        pub columns : (i c : ℕ) → i < n → c < n → (c ≡ s.q → ⊥) → s'.rm i c ≡ s.rm i c
+        pub acts : ((k : ℕ) → k < s.q → s'.act k ≡ s.act k) × (s'.act s.q ≡ p)
+        pub multipliers : ((k : ℕ) → k < s.q → s'.u k ≡ s.u k ⊖ aim.t ⊗ aim.r k) × (s'.u s.q ≡ up ⊕ aim.t)
+
+      -- The partial step: active row `drop` leaves, and row `p` still waits, with the multiplier `up'`.
+      pub record Leaves (s : Dual A) (p : ℕ) (up : A) (s' : Dual A) (up' : A) : Type 0 where
+        pub aim : Aim s p
+        pub partial_ : Full s p aim → ⊥
+        pub moved : Moved s p aim s'.y
+        pub inside : aim.drop < s.q
+        pub count : suc s'.q ≡ s.q
+        pub acts : (k : ℕ) → k < s'.q → s'.act k ≡ s.act (skip aim.drop k)
+        pub multipliers : (k : ℕ) → k < s'.q → s'.u k ≡ s.u (skip aim.drop k) ⊖ aim.t ⊗ aim.r (skip aim.drop k)
+        pub waits : up' ≡ up ⊕ aim.t
+        pub closed : ℕ → ℕ → A
+        pub closes : Closes s.q aim.drop s.rm closed
+        pub turns : ℕ
+        pub turns_are : aim.drop + turns ≡ s'.q
+        pub turned : DropTurns s.q aim.drop turns closed s.jm s'.rm s'.jm
+
+      -- `count` partial steps for row `p`
+      abbrev pub Falls : (count : ℕ) (p : ℕ) (s : Dual A) (up : A) (s' : Dual A) (up' : A) → Type 0
+      Falls zero p s up s' up' = (s' ≡ s) × (up' ≡ up)
+      Falls (suc count) p s up s' up' = (m : Dual A) × (um : A) × Falls count p s up m um × Leaves m p um s' up'
+
+      -- One turn of the outer loop: row `p` is violated. It joins after some partial steps.
+      abbrev pub Round : (rows : ℕ) (s s' : Dual A) → Type 0
+      Round rows s s' =
+          (p : ℕ) × (p < rows) × M.Breaks (gap s.y p) (gauge s.y p)
+          × ((count : ℕ) × (m : Dual A) × (up : A) × Falls count p s N.nought m up × Joins m p up s')
+
+      -- `count` turns of the outer loop
+      abbrev pub Steps : (count rows : ℕ) (s s' : Dual A) → Type 0
+      Steps zero rows s s' = s' ≡ s
+      Steps (suc count) rows s s' = (m : Dual A) × Steps count rows s m × Round rows m s'
