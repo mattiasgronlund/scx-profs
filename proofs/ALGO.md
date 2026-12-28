@@ -8,13 +8,7 @@ of SCX, which is not public. It contains the public `main` up to `9a0694406f`. I
 
 All other files of the two crates have the text of `9a0694406f`.
 
-The proofs do not have all of this text yet, and the comparison agrees for 55 of the 76 units:
-
-- `affine` has the older `Affine::inverse`, and `plane_frames` the older `own_direction`. SCX #950 changed the two.
-- 19 other units fail only because `math.rs` has new items for #950 that no unit names: the type `Wide` with its operations, `Mul` of `Affine`, and one
-  import. The comparison finds no other difference in these units: `arcs2d`, `cylinder_circle`, `extents`, `geom`, `global_solve`, `line_rest`,
-  `local_solve1d`, `local_solve_nd`, `matrix`, `ode`, `periodic_extent1d`, `placement_chain`, `polynomial`, `pseudo_box`, `ranges`, `solution`, `tolerances`,
-  `trig` and `vectors`.
+The comparison agrees with this text for each of the 77 units. The last part of this file says what this means, and which functions the program does not accept.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py` or in `proofs/units.py`.
 `python3 proofs/compare.py` alone needs no other repository.
@@ -143,13 +137,13 @@ The Rust code does not agree with its doc comment, or a promise has a limit:
   for coordinates of about 1e155 or more, because a product or a difference overflows.
 - `point_set`: the hull can have more vertices than input points. The float winding number can be wrong for a point near an edge.
 - `local_solve_nd`: `Best` is not always the best point, and `Root` can hold an infinity or a NaN.
-- `sv_decompose` can give a wrong result with `Ok` for a matrix that is not regular. Only tests call it.
-- `Affine::inverse` can give a map that is not finite. A rotation about a very short or very long axis is not about that axis.
+- Before SCX #950, which is on `main`, `sv_decompose` gave a wrong result with `Ok` for some matrices that are not regular, `Affine::inverse` gave a
+  map that is not finite for some maps, and a rotation about a very short or very long axis was not about that axis. `NUM.md` has the examples.
 - `best_fit_line` and `best_fit_plane` can give a wrong direction with `Ok` for a small set of points, for example points 1e-7 apart.
   For four points in one plane and about 1e-3 apart, a test gave a normal with an error of 7e-4.
   SCX PR #1006 (open) repairs the direction for small sets. It does not change the solver:
-  `eigen_system_jacobi` stops at the absolute limit 1e-12, and the numbers of its matrix have the unit length squared. It can also
-  fail for a symmetric matrix near the identity.
+  `eigen_system_jacobi` stops at the absolute limit 1e-12, and the numbers of its matrix have the unit length squared. Since
+  SCX #970, which is on `main`, it always gives an answer for a symmetric matrix of three rows with entries of at most 2^437.
 - `newton_back`: the early return for a round does not test that the iterate is finite. The start `[inf, 0]` can give `Ok(Some([inf, 10.0]))`.
 - `Ivl::meet` gives `None` when the two intervals have a NaN at the same end. Its doc comment says that such an end sets no bound.
 - `TripleProducts` gives a sign and a volume that look valid after a point that is not finite. Its doc comment demands finite points.
@@ -172,14 +166,16 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-28, 55 of the 76 units agree with the text of the first
-paragraph. Two functions of the other units have the earlier text: `Affine::inverse` (`affine`) and `own_direction` (`plane_frames`). The other 19
-units stop only because no unit names the new type `Wide` of `math`, or the new `impl Mul for Affine`. The new proofs are in work. Until then the
-command with `--part algo` ends with exit code 1.
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-28, all 77 units agree with the text of the first
+paragraph, and the command with `--part algo` ends with exit code 0.
 
-The 55 units have 1235 functions whose text the program accepts, and 25 functions in `different`. A function
+The units have 2299 functions whose text the program accepts, and 33 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
 these functions have the same text, but they call a function of `different`. The crate with the most of them is `cdt` (13).
+
+In five functions of `affine`, Rust adds the exponents of the type `Wide` with `+`, and Rattle has `wrapping_add` or `wrapping_sub`. The two texts are the
+same only if no sum overflows. A law in `affine/specs/WideSums.antt` proves this for each sum that `Affine::inverse` makes. The program does not
+read the law, thus `Not proved` in the output names these functions.
 
 `core` of Rattle does not have each function of `f64`, for example `is_finite`. Some crates thus have their own function with the same name.
 `compare.py` accepts only the texts in `replaced/known.py`, and `replaced/check.py` compares each of them with the function of Rust for many
