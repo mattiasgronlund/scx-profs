@@ -331,7 +331,7 @@ UNIT = Unit(
     },
     helpers={
         **{
-            ("lib", f"fn {v}::is_zero"): "it is the same as in Rust, and its parameter `tol` has the name of a module that the Rust file imports"
+            ("lib", f"fn {v}::is_zero"): "it is the same as in Rust, and its parameter `tol` has the name of a module that the Rust file imports, thus `compare.py` does not read it as a parameter. Its laws are in `specs/IsZero.antt`"
             for v in ("Vec2", "Vec3")
         },
         ("lib", "const AXIS_TOLERANCE"): "`UnitVec3::checked` uses it. It has the value `MaybeNan::new(8.0 * f64::EPSILON)`",

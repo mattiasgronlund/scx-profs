@@ -26,10 +26,12 @@ UNIT = Unit(
     complete=("surface", "curve"),
     different={},
     helpers={
-        ("lib", "fn SurfaceJet::iter"): "it has the text of `iter` in Rust, but `D.saturating_sub(i)` stands for `D - i`",
+        ("lib", "fn SurfaceJet::iter"): "it has the text of `iter` in Rust, but `D.saturating_sub(i)` stands for `D - i`. `specs/Triangle.antt` has its laws",
     },
     not_proved=(
-        "`SurfaceJet::iter`: its copy has `D.saturating_sub(i)` for `D - i`, because a closure cannot have the condition `i <= D`, that the range gives",
+        "`SurfaceJet::iter`: its copy has `D.saturating_sub(i)` for `D - i`, because `flat_map` takes only a closure without a condition, and `D - i` has the condition `i <= D`, that the range gives."
+        " `specs/Triangle.antt` proves that the two are the same number for each such `i`",
+        "`SurfaceJet::iter`: that the walk ends. The contract is for each list of items that ends with `None`. The items that come before that are not described",
         "that `map` drops `f`: the contract of the closure does not say that",
     ),
 )
