@@ -75,7 +75,7 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{ Add, Div, Mul, Sub }; mod certified; use certified::{ Bounded,'
         " Verdict, gamma }; use dense::{ in_plain_range, unit_scale };"
         " use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
-        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point2,"
+        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use square_vectors::square_and_even; use vectors::{ FloatTests, Point2,"
         " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Wide {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
@@ -110,15 +110,11 @@ UNIT = Unit(
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
-        ("lib", "const SIXTEEN"): "`Affine::keeps_sizes` uses it for `16.0`",
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "fn <Vec3 as AxisDirection>::canonical_axis_direction"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "trait AxisDirection"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "const TURN_ROUNDINGS"): "`Affine::keeps_sizes` uses it. It has the value `MaybeNan::new(4.0 * f64::EPSILON)`",
     },
-    partial=(
-        ("lib", "Affine::keeps_sizes"),
-    ),
     complete=("frame",),
     not_proved=(
         "`math`: all items that are not of `Affine`",
