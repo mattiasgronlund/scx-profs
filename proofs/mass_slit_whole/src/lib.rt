@@ -1,0 +1,155 @@
+//! From the faces to the range of the volume, for faces with a slit: the lines of `prepare` of `crates/scx-mass/src/enclose.rs` that make `areas`,
+//! `reach_all`, `whole` and the `Set`, with `caps_bound`, the lines of `walk` and `walk_loop` that make the areas of the caps, and `Engine::total`.
+//!
+//! `prepare` calls `gap_at`, `join_length`, `seams` and `rechart::value`. Here the functions read their results from a list, `Walked`. The proofs of
+//! the first three are in `mass_slit`. `specs/Volume.antt` has the promise, and `specs/WholeVolume.antt` the theorem that joins it to `mass_slit`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use interval::Ivl;
+
+ghost { from Rattle.interval.types use Ivl };
+ghost { from std.Path use ◌≡◌ };
+ghost { use Rattle.interval.specs as interval_specs };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const HALF: Real = 0.5;
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
+trait FloatTests: Copy {
+    ghost Finite: { Self → Type 0 };
+
+    fn is_finite(self) -> bool
+        ensures { result ≡ true ↔ Finite self };
+}
+
+impl FloatTests for Real {
+    ghost Finite = { interval_specs.IsFinite };
+
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.abs() < INFINITY
+    }
+}
+
+/// What `walk_loop` gets for one corner: the two results of `gap_at`, and that of `join_length`.
+#[derive(Clone, Copy)]
+pub struct Corner {
+    first: Ivl,
+    second: Ivl,
+    join: Ivl,
+}
+
+/// What `prepare` gets for one face: the corners of its loops, `between` and `far` from `seams`, the weight, the reaches of its strips, and the value of
+/// `rechart::value` where the face is taken whole.
+pub struct Walked {
+    loops: Vec<Vec<Corner>>,
+    between: Ivl,
+    far: Real,
+    weight: Real,
+    strips: Vec<Real>,
+    charted: Option<Ivl>,
+}
+
+/// The fields of the set that do not come from cells.
+pub struct Set {
+    caps: Ivl,
+    whole: Ivl,
+    corners: Real,
+}
+
+/// A cell of the engine.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    value: Ivl,
+}
+
+/// A bound on the area of a surface spanning a closed curve of length `perimeter`.
+fn cap_area(perimeter: Ivl) -> Ivl
+    ensures { (p : specs.ℚ) → specs.HoldsQ perimeter (specs.twice_of p) → specs.HoldsQ result (specs.square_of p) }
+{
+    let half = perimeter * Ivl::from(HALF);
+    half * half
+}
+
+/// The areas of the caps of one loop, added to `caps`: the lines of `walk_loop`.
+fn walk_loop(corners: &Vec<Corner>, start: Ivl) -> Ivl
+    ensures { specs.Runs specs.AddsCorner start corners.now result }
+{
+    let mut caps = start;
+    for c in corners {
+        caps = caps + cap_area(c.first + c.second + c.join);
+    }
+    caps
+}
+
+/// The areas of the caps of all loops of a face: the lines of `walk`.
+fn walk(loops: &Vec<Vec<Corner>>) -> Ivl
+    ensures { specs.WalkedAs loops.now result }
+{
+    let mut caps = Ivl::from(ZERO);
+    for lp in loops {
+        caps = walk_loop(lp, caps);
+    }
+    caps
+}
+
+/// The caps' bound from their weighted areas and the largest reach.
+fn caps_bound(areas: Ivl, reach_all: Real) -> Ivl
+    ensures { specs.BoundsCaps areas reach_all result }
+    ensures lost { specs.Whole areas → specs.Whole result }
+    ensures even { specs.Even result }
+{
+    let caps = Ivl::from(reach_all) * areas;
+    let b = caps.hi;
+    if b.is_finite() {
+        Ivl::new(-b, b)
+    } else {
+        Ivl::whole()
+    }
+}
+
+/// The range that the volume starts with, before the cells.
+pub fn prepare<level l>(faces: &Vec<Walked>) -> Set
+where l >= 1, logic l,
+    ensures { specs.HoldsSet faces.now result }
+{
+    let mut areas = Ivl::from(ZERO);
+    let mut reach_all = ZERO;
+    let mut whole = Ivl::from(ZERO);
+    for f in faces {
+        let w = f.weight;
+        let caps = walk(&f.loops);
+        let (between, far) = (f.between, f.far);
+        areas = areas + (caps + between) * Ivl::from(w.abs());
+        reach_all = reach_all.max(far);
+        for &reach in &f.strips {
+            reach_all = reach_all.max(reach);
+        }
+        match f.charted {
+            Some(v) => {
+                whole = whole + v * Ivl::from(w);
+            }
+            None => {}
+        }
+    }
+    let corners = caps_bound(areas, reach_all);
+    Set {
+        caps: corners + whole,
+        whole,
+        corners: corners.hi,
+    }
+}
+
+/// The rigorous sum: every cell and the caps, rounded outward.
+pub fn total(set: &Set, cells: &Vec<Cell>) -> Ivl
+    ensures { specs.Runs specs.AddsCell set.now.caps cells.now result }
+{
+    cells.iter().fold(set.caps, |a, c| a + c.value)
+}
