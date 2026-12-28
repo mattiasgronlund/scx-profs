@@ -148,6 +148,7 @@ UNIT = Unit(
         " too small for the condition `LongEnough` of the clause `spread`",
         "`effects`, the width of the value and of the effects for a chain that does not meet the condition `IsFine` of the"
         " clauses `narrow`, `spread` and `slope`: the contract accepts each finite width. The condition limits the sizes and"
-        " the widths of the prepared links. No clause of `Chain::new` says how wide a prepared link is",
+        " the widths of the prepared links. `is_fine` in `specs/Callers.antt` gives it for a chain of `Chain::new`, for usual axes"
+        " and explicit limits of the sizes. The measure `Angle` does not meet it",
     ),
 )
