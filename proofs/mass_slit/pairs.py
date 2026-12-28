@@ -78,6 +78,21 @@ CRATE = Crate(
                 Diff("patch::eval(", "eval(", EVAL),
             ),
         ),
+        Pair(
+            "enclose",
+            "Slits::lost",
+            "lost",
+            "Slits::lost",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("|dir, x: Ivl| lost_spans(s, dir, (x.lo, x.hi), 2.0 * of(self.slips, dir))", "|dir: Dir, x: Ivl| { lost_spans(s, dir, (x.lo, x.hi), 2.0 * of(self.slips, dir)) }", TYPED),
+                Diff("|x, y| match dir { Dir::U => (x, y), Dir::V => (y, x), };", "|x: Ivl, y: Ivl| { match dir { Dir::U => (x, y), Dir::V => (y, x), } };", TYPED),
+                Diff("|[a, b]: [f64; 2]| (Ivl::new(a, b), a);", "|span: [f64; 2]| { let [a, b] = span; (Ivl::new(a, b), a) };", NAMED),
+                Diff("|(_, span)| own(span)", "|(_, span): (f64, [f64; 2])| own(span)", TYPED),
+                Diff("|x: Ivl| Ivl::from(x.hi) - Ivl::from(x.lo);", "|x: Ivl| { Ivl::from(x.hi) - Ivl::from(x.lo) };", "a closure with a contract has a block"),
+                Diff("patch::eval(", "eval(", EVAL),
+            ),
+        ),
         Pair("enclose", "Slits::at", "lib", "slits::Slits::at", (Diff("", "<Surface: Cut>", SURFACE),)),
         Pair(
             "enclose",
@@ -432,6 +447,7 @@ CRATE = Crate(
                 Diff(", caps: Ivl, whole: Ivl, corners: f64, recharted: bool", "", UNREAD),
             ),
         ),
+        Pair("enclose", "struct Lost", "lost", "struct Lost"),
         Pair("enclose", "struct Cell", "lib", "strip::struct Cell", (Diff("kind: Kind,", "", UNREAD),)),
     ),
     own={
