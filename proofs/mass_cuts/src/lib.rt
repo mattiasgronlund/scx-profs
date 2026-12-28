@@ -14,7 +14,7 @@ use core::cmp::Ordering;
 use core::num::MaybeNan;
 
 use interval::Ivl;
-use mass_patch::cuts_within;
+use mass_patch::{self as patch, cuts_within};
 use mass_rim::{Face, Flux, Patch, Surface, reading};
 use ranges::ParamDomain;
 use vectors::{FloatTests, Point2};
@@ -160,10 +160,12 @@ pub fn net_lines<S: Lined>(s: &S, dir: Dir, range: (Real, Real), which: Lines) -
             Lines::Breaks | Lines::Inner => lo < x && x < hi,
         }
     };
+    let kept = |k: Real| ensures { specs.KeptAs which.now first.now last.now k result } {
+        which != Lines::Inner || (first < k && k < last)
+    };
     let mut out: Vec<Real> = Vec::new();
     for &k in knots {
-        let kept = which != Lines::Inner || (first < k && k < last);
-        if kept && within(k) && out.last().is_none_or(|&l| l < k) {
+        if kept(k) && within(k) && out.last().is_none_or(|&l| l < k) {
             out.push(k);
         }
     }
@@ -185,16 +187,23 @@ pub fn net_lines<S: Lined>(s: &S, dir: Dir, range: (Real, Real), which: Lines) -
     while m <= m1 {
         if m != 0.0 {
             let at = m * period;
+            // The copy's ends as `own_copy` reads them: `last + at` can be a float below the next
+            // copy's start, with an inner knot on it. The span before that knot ends there.
+            let (from, to) = (
+                patch::copy_start(period, [base, last], m),
+                patch::copy_start(period, [base, last], m + 1.0),
+            );
             // A copy above the net's keeps its last end knot, one below its first: the end
             // knot toward the net is the neighbour copy's.
             let on_copy = |x: Real| match which {
-                Lines::Inner => first + at < x && x < last + at,
+                Lines::Inner => from.min(first + at) < x && x < to.max(last + at),
                 Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
                 Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
             };
             out.extend(
                 knots
                     .iter()
+                    .filter(|&&k| kept(k))
                     .map(|&k| k + at)
                     .filter(|&x| on_copy(x) && within(x)),
             );

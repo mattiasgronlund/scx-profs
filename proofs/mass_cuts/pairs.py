@@ -14,7 +14,7 @@ END = "the end of the function of the part"
 REFUSE = "the function gives only the knots, or `None` for each error"
 
 CRATE = Crate(
-    commit="ccb5e8e6ef",
+    commit="2572d42bf56530dbdaec9ebc6d428d0f8e444a6a",
     rust={
         "breaks": "crates/scx-mass/src/breaks.rs",
         "enclose": "crates/scx-mass/src/enclose.rs",
@@ -49,6 +49,8 @@ CRATE = Crate(
                 Diff("(lo, hi): (f64, f64)", "range: (f64, f64)", NAMED),
                 Diff("", "let (lo, hi) = range;", NAMED),
                 Diff("patch::net_of(s)", "s.net_of()", LINED),
+                Diff("", "{", BRACES),
+                Diff("", "}", BRACES),
                 Diff("", "{", BRACES),
                 Diff("", "}", BRACES),
                 Diff("patch::copies(s, axis)", "s.copies(axis)", LINED),
