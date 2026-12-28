@@ -23,6 +23,8 @@ const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
 const MAX_DEGREE: usize = 31;
+/// How much narrower than its span a range is before its derivative comes from the direction's blossoms.
+const NARROW: Real = 1024.0;
 
 /// `[f64; 2]`
 #[derive(Clone, Copy)]
@@ -382,6 +384,93 @@ where l >= 1, logic l,
         *q.get_mut(p - r)? = e;
     }
     Some(q)
+}
+
+/// The hull of the weights: a block of `piece`.
+#[total]
+fn weight_hull(q: &[Homog]) -> Option<Ivl> {
+    let mut w: Option<Ivl> = None;
+    for h in q {
+        w = Some(match w {
+            None => h.w,
+            Some(x) => x.hull(h.w),
+        });
+    }
+    w
+}
+
+/// The box of the points divided by their weights: a block of `piece`.
+#[total]
+fn quotients<level l>(q: &[Homog]) -> Box2
+where l >= 1, logic l,
+    ensures points { specs.QuotientHull q.now (length q.now) result }
+{
+    let none = Ivl::new(INFINITY, NEG_INFINITY);
+    let mut point = Box2 { x: none, y: none };
+    for (_, h) in q.iter().enumerate() {
+        point = Box2 { x: grown(point.x, h.p.x / h.w), y: grown(point.y, h.p.y / h.w) };
+    }
+    point
+}
+
+/// The box of the direction's blossoms times `scale`: a block of `piece`.
+#[total]
+fn slopes_direct<level l>(q: &[Homog], scale: Ivl) -> Box2
+where l >= 1, logic l,
+    ensures steps { specs.DirectHull q.now scale (length q.now) result }
+{
+    let none = Ivl::new(ZERO, ZERO);
+    let mut dp = Box2 { x: none, y: none };
+    for (k, h) in q.iter().enumerate() {
+        let step = Box2 { x: h.p.x * scale, y: h.p.y * scale };
+        dp = if k == 0 { step } else { Box2 { x: dp.x.hull(step.x), y: dp.y.hull(step.y) } };
+    }
+    dp
+}
+
+/// The box of the differences of neighbour points times `scale`: a block of `piece` (there with `windows(2)`).
+#[total]
+fn slopes_between<level l>(q: &[Homog], scale: Ivl) -> Option<Box2>
+where l >= 1, logic l,
+    ensures steps { (d : _) → result ≡ Some d → specs.BetweenHull q.now scale (length q.now - 1) d }
+{
+    let none = Ivl::new(ZERO, ZERO);
+    let mut dp = Box2 { x: none, y: none };
+    for k in 0..q.len().checked_sub(1)? {
+        let (h0, h1) = (*q.get(k)?, *q.get(k + 1)?);
+        let step = Box2 { x: (h1.p.x - h0.p.x) * scale, y: (h1.p.y - h0.p.y) * scale };
+        dp = if k == 0 { step } else { Box2 { x: dp.x.hull(step.x), y: dp.y.hull(step.y) } };
+    }
+    Some(dp)
+}
+
+/// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`, for a curve without weights and with the derivative.
+#[total]
+fn piece<level l>(curve: &NurbsCurve, s: usize, a: Real, b: Real) -> Option<Hull>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { specs.NotEmpty curve.now s }
+    requires { IsFinite a × IsFinite b × specs.Less a b }
+    ensures hull { (h : _) → result ≡ Some h → specs.HullOver curve.now s a b h }
+{
+    let p = curve.knot_vector().degree();
+    let o = *curve.points().get(s.checked_sub(p)?)?;
+    let q = blossoms(curve, s, a, b, o, false)?;
+    let w = weight_hull(&q)?;
+    if w.lo <= ZERO {
+        return None;
+    }
+    let point = quotients(&q);
+    let knots = curve.knot_vector().knots();
+    let width = *knots.get(s + 1)? - *knots.get(s)?;
+    let k = Ivl::from(<usize as FloatCast<Real>>::cast(p));
+    let d = if (b - a) * NARROW < width {
+        let steps = blossoms(curve, s, a, b, o, true)?;
+        slopes_direct(&steps, k)
+    } else {
+        slopes_between(&q, k / (Ivl::from(b) - Ivl::from(a)))?
+    };
+    Some(Hull { point: Box2 { x: point.x + Ivl::from(o.x), y: point.y + Ivl::from(o.y) }, d })
 }
 
 /// `*x = Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi))`: a block of `spans`.
