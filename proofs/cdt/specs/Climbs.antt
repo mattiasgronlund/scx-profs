@@ -1,0 +1,86 @@
+-- A run keeps the limit of its budget, and its counter does not go down.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, spent
+from Rattle.budget.types use Budget
+from Rattle.cdt.specs.Exact use Drains, Jams, Over, Presses
+from Rattle.cdt.specs.Outcome use Chains, Snags
+from Rattle.cdt.specs.ReplayRuns use Row, Settles, Tolls, blind, mute
+from Rattle.cdt.specs.Mesh use point
+from Rattle.cdt.types use Cdt, Lenient
+from Rattle.predicates.specs.Points use Point2
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The limit stays, and the counter does not go down.
+abbrev pub Climbs : Budget → Budget → Type 0
+Climbs b c = (c.limit ≡ b.limit) × (min b.used WORD_MAX ≤ min c.used WORD_MAX)
+
+level : (b c : Budget) → c ≡ b → Climbs b c
+level b c is = subst (Climbs b) (sym is) (refl, omega)
+
+one_more : (b c : Budget) → Climbs (spent 1 b) c → Climbs b c
+one_more b c (limit, up) = (limit, omega only (up))
+
+then_up : (b c d : Budget) → Climbs b c → Climbs c d → Climbs b d
+then_up b c d (limit, up) (limit', up') = (limit' ∙ limit, omega only (up, up'))
+
+pub over_climbs : (b c : Budget) → Climbs b c → Over b → Over c
+over_climbs b c (limit, up) over = omega only (limit, up, over)
+
+pub settles_climbs : (n : ℕ) (all : Bool) (g : Cdt) (todo : List (ℕ × ℕ)) (b : Budget) (h : Cdt) (left : Budget) → Settles blind mute n all g todo tt b h tt left → Climbs b left
+settles_climbs zero all g todo b h left (_, _, _, is) = level b left is
+settles_climbs (suc n) all g todo b h left (l, t, k, tri, _, _, inl (_, more)) = settles_climbs n all g l b h left more
+settles_climbs (suc n) all g todo b h left (l, t, k, tri, _, _, inr (q, _, _, _, other, _, _, _, inl (_, more))) = settles_climbs n all g l b h left more
+settles_climbs (suc n) all g todo b h left (l, t, k, tri, _, _, inr (q, _, _, _, other, _, _, _, inr (_, _, _, more))) =
+    one_more b left (settles_climbs n all _ _ (spent 1 b) h left more)
+
+drains_climbs : (n a b : ℕ) (g : Cdt) (queue made : List (ℕ × ℕ)) (c : Budget) (h : Cdt) (rest out : List (ℕ × ℕ)) (left : Budget)
+    → Drains n a b g queue made c h rest out left → Climbs c left
+drains_climbs zero a b g queue made c h rest out left (_, _, _, is) = level c left is
+drains_climbs (suc n) a b g queue made c h rest out left (s, later, _, t, k, _, q, _, inl (_, more)) = drains_climbs n a b g _ made c h rest out left more
+drains_climbs (suc n) a b g queue made c h rest out left (s, later, _, t, k, _, q, _, inr (_, inl (_, more))) =
+    one_more c left (drains_climbs n a b _ _ made (spent 1 c) h rest out left more)
+drains_climbs (suc n) a b g queue made c h rest out left (s, later, _, t, k, _, q, _, inr (_, inr (_, more))) =
+    one_more c left (drains_climbs n a b _ later _ (spent 1 c) h rest out left more)
+
+presses_climbs : (n : ℕ) (lenient : Lenient) (g : Cdt) (todo : List (ℕ × ℕ)) (c : Budget) (h : Cdt) (later : List (ℕ × ℕ)) (left : Budget)
+    → Presses n lenient g todo c h later left → Climbs c left
+presses_climbs zero lenient g todo c h later left (_, _, is) = level c left is
+presses_climbs (suc n) lenient g todo c h later left (rest, a, b, _, inl (t, k, _, s, _, more)) = presses_climbs n lenient s rest c h later left more
+presses_climbs (suc n) lenient g todo c h later left (rest, a, b, _, inr (_, inl (_, _, more))) = presses_climbs n lenient g rest c h later left more
+presses_climbs (suc n) lenient g todo c h later left (rest, a, b, _, inr (_, inr (inl (w, _, more)))) = presses_climbs n lenient g _ c h later left more
+presses_climbs (suc n) lenient g todo c h later left
+    (rest, a, b, _, inr (_, inr (inr (sides, _, turns, cut, made, c₁, drains, t, k, _, lined, _, again, _, tests, s, c₂, settles, more)))) =
+    let one = drains_climbs turns a b g sides [] c cut [] made c₁ drains in
+    let two = settles_climbs tests _ lined again c₁ s c₂ settles in
+    let three = presses_climbs n lenient s rest c₂ h later left more in
+    then_up c c₁ left one (then_up c₁ c₂ left two three)
+
+pub tolls_climbs : (g : Cdt) (q : Point2) (t : ℕ) (b c : Budget) → Tolls g q t b c → Climbs b c
+tolls_climbs g q t b c (inl (_, is)) = level b c is
+tolls_climbs g q t b c (inr (_, is)) = subst (Climbs b) (sym is) (refl, omega)
+
+pub row_climbs : (g : Cdt) (es : List ℕ) (b : Budget) (h : Cdt) (left : Budget) → Row blind mute g es tt b h tt left → Climbs b left
+row_climbs g [] b h left (_, _, is) = level b left is
+row_climbs g (e ∷ es) b h left (s, _, c, (found, _, _, cut, _, todo, _, d, tolls, turns, settles, _, _, _), more) =
+    let zero_ = tolls_climbs g (point g.p e) g.last (spent 1 b) d tolls in
+    let one = settles_climbs turns _ cut todo d s c settles in
+    let two = row_climbs s es c h left more in
+    one_more b left (then_up (spent 1 b) d left zero_ (then_up d c left one two))
+
+pub chains_climbs : (lenient : Lenient) (order : List ℕ) (g : Cdt) (rows : List (List ℕ)) (c : Budget) (h : Cdt) (left : Budget)
+    → Chains lenient order g rows c h left → Climbs c left
+chains_climbs lenient order g [] c h left (_, is) = level c left is
+chains_climbs lenient order g (row ∷ rows) c h left (ra, rb, a, b, _, _, _, n, s, d, run, more) =
+    let one = presses_climbs n lenient g ((a, b) ∷ []) c s [] d run in
+    let two = chains_climbs lenient order s rows d h left more in
+    then_up c d left one two
+
+pub snags_climbs : (lenient : Lenient) (order : List ℕ) (g : Cdt) (rows : List (List ℕ)) (c left : Budget) → Snags lenient order g rows c left → Climbs c left
+snags_climbs lenient order g [] c left never = absurd never
+snags_climbs lenient order g (row ∷ rows) c left (ra, rb, a, b, _, _, _, inl (n, s, rest, x, y, run, _, _, _)) =
+    presses_climbs n lenient g ((a, b) ∷ []) c s (rest ++ (x, y) ∷ []) left run
+snags_climbs lenient order g (row ∷ rows) c left (ra, rb, a, b, _, _, _, inr (n, s, d, run, more)) =
+    then_up c d left (presses_climbs n lenient g ((a, b) ∷ []) c s [] d run) (snags_climbs lenient order s rows d left more)

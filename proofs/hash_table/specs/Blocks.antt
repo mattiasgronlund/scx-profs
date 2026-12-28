@@ -1,0 +1,95 @@
+-- What the voxel hash promises about the block of voxels that an item takes.
+from RattleGenerated.Prelude use
+    Bool, false, List, None, Ok, Option, Some, ThisTarget, [], length, ℕ, ⊤, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.contracts use ops-range-RangeInclusive-Value as RangeInclusive
+from Rattle.extents.types use Extent3d
+from Rattle.hash_table.specs.Contracts use is_same, member, without
+from Rattle.hash_table.specs.Grid use along, cell, step
+from Rattle.hash_table.types use ObjsInVoxels
+from Rattle.ranges.specs.Domains use StepDown, StepUp
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, is_nan
+from RattleOwnership.References use MutValue
+from std.Bool use cond
+
+-- With a bound, the number of all values is not above it. A request for no values has no bound.
+abbrev pub InBound : ℕ → ℕ → Option ℕ → Type 0
+InBound _ _ None = ⊤
+InBound old growth (Some bound) = (growth ≡ 0) ⊎ old + growth ≤ bound
+
+-- The size is twice the capacity, or the end of the range from `total` to `most` that is nearest to it. There is none if the range is empty.
+abbrev pub Widens : ℕ → ℕ → ℕ → Option ℕ → Type 0
+Widens total _ most None = most < total
+Widens total capacity most (Some size) =
+    total ≤ most
+    × ((2 * capacity ≤ total × (size ≡ total)) ⊎ (total ≤ 2 * capacity × 2 * capacity ≤ most × (size ≡ 2 * capacity)) ⊎ (most ≤ 2 * capacity × (size ≡ most)))
+
+-- The size of a tolerance. A NaN has the size 0.
+abbrev pub reach : Float → Float
+reach tol = cond (is_nan tol) (Ops.lit 0) (abs tol)
+
+-- The voxels of one axis that the coordinate c with the tolerance tol reaches: those from lo to hi.
+-- The ends are the voxels of the doubles next to the rounded c - |tol| and c + |tol|.
+abbrev pub Reaches : ⦃this_target : ThisTarget⦄ → (near step : Float) (n : ℕ) (c tol : Float) → (lo hi : ℕ) → Type 0
+Reaches near step n c tol lo hi =
+    (d u : Float) × StepDown (Ops.◌-◌ c (reach tol)) d × StepUp (Ops.◌+◌ c (reach tol)) u
+    × (lo ≡ along (Ops.◌-◌ d near) step n) × (hi ≡ along (Ops.◌-◌ u near) step n)
+
+-- The first and the last voxel on each axis.
+abbrev pub Ends : Type 0
+Ends = ℕ × ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev pub Block : ⦃this_target : ThisTarget⦄ → Extent3d → (nx ny nz : ℕ) → Point3 Float → Float → Ends → Type 0
+Block e nx ny nz p tol (x0, x1, y0, y1, z0, z1) =
+    Reaches e.min.x (step e.min.x e.max.x nx) nx p.x tol x0 x1
+    × Reaches e.min.y (step e.min.y e.max.y ny) ny p.y tol y0 y1
+    × Reaches e.min.z (step e.min.z e.max.z nz) nz p.z tol z0 z1
+
+abbrev pub span : ℕ → ℕ → RangeInclusive ℕ
+span lo hi = record { start = lo; end = hi; is_exhausted = false }
+
+-- The ranges of the voxels from the first to the last on each axis.
+abbrev pub Reached : ⦃this_target : ThisTarget⦄ → {T : Type 0} → ObjsInVoxels T → Extent3d → Point3 Float → Float → List (RangeInclusive ℕ) → Type 0
+Reached m e p tol ranges =
+    (ends : Ends) × Block e m.x_cnt m.y_cnt m.z_cnt p tol ends
+    × (ranges ≡ span ends.0 ends.1 ∷ span ends.2 ends.3 ∷ span ends.4 ends.5 ∷ [])
+
+-- The k numbers from a.
+abbrev pub from_on : ℕ → ℕ → List ℕ
+from_on _ zero = []
+from_on a (suc k) = a ∷ from_on (suc a) k
+
+-- The numbers from lo to hi.
+abbrev pub through : ℕ → ℕ → List ℕ
+through lo hi = from_on lo (suc hi - lo)
+
+abbrev pub gather : (ℕ → List ℕ) → List ℕ → List ℕ
+gather _ [] = []
+gather f (x ∷ l) = f x ++ gather f l
+
+-- The voxels of a block by rising index: first along x, then along y, then along z.
+abbrev pub cells : (nx ny : ℕ) → Ends → List ℕ
+cells nx ny (x0, x1, y0, y1, z0, z1) =
+    gather (λ z. gather (λ y. gather (λ x. cell nx ny x y z ∷ []) (through x0 x1)) (through y0 y1)) (through z0 z1)
+
+-- The voxel v comes first, then the others in their order.
+abbrev pub first_of : ℕ → List ℕ → List ℕ
+first_of v l = v ∷ without v l
+
+-- The voxels of the second list that the first one does not have.
+abbrev pub fresh : List ℕ → List ℕ → List ℕ
+fresh _ [] = []
+fresh old (v ∷ l) = cond (member v old) (fresh old l) (v ∷ fresh old l)
+
+-- The old content stays. After it come the voxels that it does not have. Without a list there is nothing to note.
+abbrev pub Noted : Option (MutValue (List ℕ)) → List ℕ → Type 0
+Noted None _ = ⊤
+Noted (Some u) l = u.new ≡ u.old ++ fresh u.old l
+
+-- The list stays as it is.
+abbrev pub Kept : Option (MutValue (List ℕ)) → Type 0
+Kept None = ⊤
+Kept (Some u) = u.new ≡ u.old

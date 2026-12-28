@@ -2,6 +2,7 @@
 
 use core::cmp::Ordering;
 
+use budget::Budget;
 use exact_signs::{incircle, orient2d};
 use vectors::Point2;
 
@@ -13,6 +14,7 @@ impl Cdt {
     fn parity(&self, lenient: Lenient) -> Result<Vec<u8>, CdtError>
         ensures sides { (side : _) → result ≡ Ok side → specs.Sided self.now.tris self.now.at lenient side }
         ensures fails { (e : types.CdtError) → result ≡ Err e → specs.NoSides self.now.tris self.now.at lenient e }
+        ensures search { (side : _) → result ≡ Ok side → specs.Searched self.now.tris self.now.at side }
     {
         const UNSEEN: u8 = 2;
         let mut side = vec![UNSEEN; self.tris.len()];
@@ -44,6 +46,7 @@ impl Cdt {
     pub(super) fn inside(&self, lenient: Lenient) -> Result<Vec<[u32; 3]>, CdtError>
         ensures inside { (out : _) → result ≡ Ok out → specs.InsideOf self.now.n self.now.tris self.now.at lenient out }
         ensures fails { (e : types.CdtError) → result ≡ Err e → specs.NoInside self.now.n self.now.tris self.now.at lenient e }
+        ensures cuts { (out : _) → result ≡ Ok out → specs.Cuts self.now.n self.now.tris self.now.at lenient out }
     {
         let side = self.parity(lenient)?;
         let mut out = Vec::new();
@@ -80,7 +83,7 @@ impl Cdt {
     fn sees(&self, t: u32, q: Point2) -> Result<Option<u32>, CdtError>
         requires { specs.Valid self.now }
         ensures sees { specs.Finite2 q → (seen : _) → result ≡ Ok seen → specs.Sees self.now.p self.now.tris t q seen }
-        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × specs.Unseen self.now t q }
     {
         let tri = self.tri(t)?;
         let mut start = None;
@@ -135,14 +138,21 @@ impl Cdt {
         q: Point2,
         inner: &[bool],
         todo: &mut Vec<(u32, usize)>,
+        budget: &mut Budget,
     ) -> Result<Option<Found>, CdtError>
         requires { specs.Valid self.now }
         ensures takes { specs.Finite2 q → (found : _) → result ≡ Ok (Some found) → specs.Takes self.now.p self.now.tris inner.now from q found }
         ensures refuses { specs.Finite2 q → result ≡ Ok None → specs.Refuses self.now.p self.now.tris inner.now from q }
         ensures empties { (found : _) → result ≡ Ok (Some found) → todo.new ≡ [] }
-        ensures fails { (e : types.CdtError) → result ≡ Err e → e ≡ types.Lost }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → ((e ≡ types.Lost) × specs.Strayed self.now from q) ⊎ (specs.RunsOut budget.new e × (specs.Finite2 q → ⊥))
+        }
+        // The walk starts in the triangle that `sees` gives, which holds q. So it ends there and costs nothing.
+        ensures free { specs.Finite2 q → budget.new ≡ budget.old }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
     {
-        let is_inner = |t: u32| -> bool
+        let is_inner = |t: u32|
             ensures { result ≡ specs.is_inner inner.now t }
         {
             inner.get(t as usize).copied().unwrap_or(false)
@@ -159,26 +169,22 @@ impl Cdt {
             return Ok(None);
         };
         todo.clear();
-        let (t, on) = match self.locate_from(seen, q)? {
-            Found::Inside(t) => (t, None),
-            Found::OnSide(t, k) => (t, Some(k)),
-        };
-        match on {
-            None => {
+        let found = self.locate_from(seen, q, budget)?;
+        match found {
+            Found::Inside(t) => {
                 if !is_inner(t) {
                     return Ok(None);
                 }
                 todo.extend([(t, 0), (t, 1), (t, 2)]);
             }
-            Some(k) => {
+            Found::OnSide(t, k) => {
                 let tri = self.tri(t)?.turned(k);
                 let [u, ..] = tri.n;
                 if !is_inner(t) || tri.c[0] > 0 || u == NONE {
                     return Ok(None);
                 }
                 for v in tri.v {
-                    let corner = self.pt(v)?;
-                    if corner.x == q.x && corner.y == q.y {
+                    if self.pt(v)? == q {
                         return Ok(None);
                     }
                 }
@@ -211,9 +217,6 @@ impl Cdt {
                 todo.extend([(u, (j + 1) % 3), (u, (j + 2) % 3)]);
             }
         }
-        Ok(Some(match on {
-            None => Found::Inside(t),
-            Some(k) => Found::OnSide(t, k),
-        }))
+        Ok(Some(found))
     }
 }

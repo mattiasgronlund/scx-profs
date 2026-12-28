@@ -1,0 +1,128 @@
+from RattleGenerated.Prelude use ThisTarget
+mod CacheCounts ⦃this_target : ThisTarget⦄ where
+
+-- The number that `reused` gives, one part of the order after the other
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.budget.types use Budget
+from Rattle.cdt.crate.proofs.CacheStates use Blocks, Counting
+from Rattle.cdt.crate.proofs.CacheRuns use Step
+from Rattle.cdt.specs.Cache use Counted, PartAt, Ready, Stopped, filled, made, none_yet, stopped, taken, weight
+from Rattle.cdt.specs.Replay use Fits
+from Rattle.cdt.specs.ReplayRuns use Row, blind, mute
+from Rattle.cdt.types use Cdt, replay-Block as CacheBlock
+from Rattle.core.specs.Sequences.Slice.Chunks use Cutting
+from Rattle.core.specs.Traits.Iterator use Enumerating
+from Rattle.budget.specs use WORD_MAX
+from RattleGenerated.Prelude use usize_bits
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length, length-append, length-take, take-append-drop
+from std.Bool use Bool
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+weight_more : (blocks : List CacheBlock) (b : CacheBlock) → weight (blocks ++ b ∷ []) ≡ weight blocks + length b.before
+weight_more [] b = omega
+weight_more (x ∷ blocks) b = omega only (weight_more blocks b)
+
+-- The part of the order that comes next
+pub next_part {ℓ} : (g s : Cdt) (b c : Budget) (order done : List ℕ) (it it' : Enumerating (Cutting ℕ)) (r : Option (ℕ × RefValue (List ℕ)))
+    (x : ℕ × RefValue (List ℕ)) (reused : ℕ) → r ≡ some x → Step {ℓ} it r it' → Blocks g s b c order it reused → order ≡ done ++ it.source.rest
+    → PartAt done x.1.now it.count × (order ≡ (done ++ x.1.now) ++ it'.source.rest)
+next_part g s b c order done it it' r x reused is step (done', eq', size, so, low, count) eq =
+    let (cut, at, sum) = subst (λ r. Step it r it') is step in
+    let (some_left, chunk, (rest, same_size)) = cut.lower in
+    let parts : it.source.rest ≡ x.1.now ++ it'.source.rest =
+      sym (take-append-drop it.source.size it.source.rest) ∙ (λ i. sym chunk i ++ sym rest i) in
+    let long = ap length chunk ∙ length-take it.source.size it.source.rest in
+    let same : length done ≡ length done' = omega only (ap length eq, ap length eq', length-append done it.source.rest, length-append done' it.source.rest) in
+    ((elim count [
+        | inl full ↦ omega only (full, same)
+        | inr empty ↦ absurd (omega only (some_left, ap length empty)) ], omega only (long, some_left, size), omega only (long, size)),
+      eq ∙ ap (λ l. done ++ l) parts ∙ sym (append_assoc done x.1.now it'.source.rest))
+
+mod _ {ℓ} (old : List CacheBlock) (same : List Bool) (g s h : Cdt) (b c left : Budget) (order : List ℕ) (it it' : Enumerating (Cutting ℕ)) (r : Option (ℕ × RefValue (List ℕ)))
+    (x : ℕ × RefValue (List ℕ)) (blocks : List CacheBlock) (reused footprint : ℕ) (is : r ≡ some x) (step : Step {ℓ} it r it') (so : Blocks g s b c order it reused)
+    (next : it'.count ≡ it.count + 1) (row : Row blind mute s x.1.now tt c h tt left) (before : Counting old same g b order it s c blocks reused footprint) where
+
+  counted_to : (done : List ℕ) (blocks' : List CacheBlock) (reused' : ℕ) → Counted old same (length order) g b done (suc it.count) h left blocks' reused'
+      → Counted old same (length order) g b done it'.count h left blocks' reused'
+  counted_to done blocks' reused' = subst (λ n. Counted old same (length order) g b done n h left blocks' reused') (omega only next)
+
+  pub count_taken : (block : CacheBlock) → (Stopped (length order) blocks c → ⊥) → get_elem? old it.count ≡ some block → Fits block s x.1.now same c
+      → Counting old same g b order it' h left (blocks ++ block ∷ []) (reused + length x.1.now) (footprint + length block.before)
+  count_taken block goes at fits =
+      let (done, eq, counted, heavy) = before in
+      let (part, eq') = next_part g s b c order done it it' r x reused is step so eq in
+      (done ++ x.1.now, eq', counted_to _ _ _ (taken done x.1.now it.count s h c left blocks reused block counted part row goes at fits),
+        omega only (weight_more blocks block, heavy))
+
+  pub count_made : (block : CacheBlock) → (Stopped (length order) blocks c → ⊥) → (Ready old same x.1.now it.count s c → ⊥) → block.order ≡ x.1.now
+      → Counting old same g b order it' h left (blocks ++ block ∷ []) reused (footprint + length block.before)
+  count_made block goes none' named =
+      let (done, eq, counted, heavy) = before in
+      let (part, eq') = next_part g s b c order done it it' r x reused is step so eq in
+      (done ++ x.1.now, eq', counted_to _ _ _ (made done x.1.now it.count s h c left blocks reused block counted part row goes none' named),
+        omega only (weight_more blocks block, heavy))
+
+  pub count_filled : (Stopped (length order) blocks c → ⊥) → (Ready old same x.1.now it.count s c → ⊥) → left.used ≡ WORD_MAX
+      → Counting old same g b order it' h left blocks reused footprint
+  count_filled goes none' full =
+      let (done, eq, counted, heavy) = before in
+      let (part, eq') = next_part g s b c order done it it' r x reused is step so eq in
+      (done ++ x.1.now, eq', counted_to _ _ _ (filled done x.1.now it.count s h c left blocks reused counted part row goes none' full), heavy)
+
+  pub count_stopped : Stopped (length order) blocks c → Counting old same g b order it' h left blocks reused footprint
+  count_stopped stops =
+      let (done, eq, counted, heavy) = before in
+      let (part, eq') = next_part g s b c order done it it' r x reused is step so eq in
+      (done ++ x.1.now, eq', counted_to _ _ _ (stopped done x.1.now it.count s h c left blocks reused counted part row stops), heavy)
+
+-- `build` records: the blocks are not too heavy, and the counter is not full.
+pub goes_on : (old : List CacheBlock) (same : List Bool) (g s : Cdt) (b c : Budget) (order : List ℕ) (it : Enumerating (Cutting ℕ)) (blocks : List CacheBlock)
+    (reused footprint : ℕ) → Counting old same g b order it s c blocks reused footprint → footprint ≤ 6 * length order → (c.used ≡ WORD_MAX → ⊥)
+    → Stopped (length order) blocks c → ⊥
+goes_on old same g s b c order it blocks reused footprint (_, _, _, heavy) light free (inl far) = omega only (heavy, light, far)
+goes_on old same g s b c order it blocks reused footprint (_, _, _, heavy) light free (inr full) = free full
+
+pub stops_here : (old : List CacheBlock) (same : List Bool) (g s : Cdt) (b c : Budget) (order : List ℕ) (it : Enumerating (Cutting ℕ)) (blocks : List CacheBlock)
+    (reused footprint : ℕ) → Counting old same g b order it s c blocks reused footprint → (6 * length order < footprint) ⊎ (c.used ≡ WORD_MAX)
+    → Stopped (length order) blocks c
+stops_here old same g s b c order it blocks reused footprint (_, _, _, heavy) (inl far) = inl (omega only (heavy, far))
+stops_here old same g s b c order it blocks reused footprint so (inr full) = inr full
+
+pub no_block : (old : List CacheBlock) (same : List Bool) (seq : List ℕ) (i : ℕ) (s : Cdt) (c : Budget) → get_elem? old i ≡ none → Ready old same seq i s c → ⊥
+no_block old same seq i s c gone (b, at, _) = absurd (grind only (at, gone))
+
+pub no_fit : (old : List CacheBlock) (same : List Bool) (seq : List ℕ) (i : ℕ) (s : Cdt) (c : Budget) (block : CacheBlock) → get_elem? old i ≡ some block
+    → (Fits block s seq same c → ⊥) → Ready old same seq i s c → ⊥
+no_fit old same seq i s c block there fails (b, at, fits) = fails (subst (λ b. Fits b s seq same c) (some-injective b block (sym at ∙ there)) fits)
+
+pub counted_same : (old : List CacheBlock) (same : List Bool) (g s : Cdt) (b c : Budget) (order : List ℕ) (it : Enumerating (Cutting ℕ)) (blocks blocks' : List CacheBlock)
+    (reused reused' footprint footprint' : ℕ) → blocks' ≡ blocks → reused' ≡ reused → footprint' ≡ footprint
+    → Counting old same g b order it s c blocks reused footprint → Counting old same g b order it s c blocks' reused' footprint'
+counted_same old same g s b c order it blocks blocks' reused reused' footprint footprint' b-is r-is f-is (done, eq, counted, heavy) =
+    (done, eq, subst (λ blocks. Counted old same (length order) g b done it.count s c blocks reused') (sym b-is)
+        (subst (λ n. Counted old same (length order) g b done it.count s c blocks n) (sym r-is) counted),
+      f-is ∙ heavy ∙ ap weight (sym b-is))
+
+pub counting_first : (old : List CacheBlock) (same : List Bool) (g : Cdt) (b : Budget) (order : List ℕ) (it : Enumerating (Cutting ℕ)) (blocks : List CacheBlock)
+    → order ≡ it.source.rest → it.count ≡ 0 → blocks ≡ [] → Counting old same g b order it g b blocks 0 0
+counting_first old same g b order it blocks all zero' empty =
+    ([], all, subst (λ n. Counted old same (length order) g b [] n g b blocks 0) (sym zero')
+        (subst (λ blocks. Counted old same (length order) g b [] 0 g b blocks 0) (sym empty) none_yet),
+      ap weight (sym empty))
+
+pub count_whole {ℓ} : (old : List CacheBlock) (same : List Bool) (g s : Cdt) (b c : Budget) (order : List ℕ) (it it' : Enumerating (Cutting ℕ))
+    (r : Option (ℕ × RefValue (List ℕ))) (blocks : List CacheBlock) (reused : ℕ) {footprint : ℕ}
+    → r ≡ none → Step {ℓ} it r it' → Counting old same g b order it s c blocks reused footprint
+    → Counted old same (length order) g b order it.count s c blocks reused
+count_whole old same g s b c order it it' r blocks reused is step (done, eq, counted, _) =
+    let (cut, _) = subst (λ r. Step it r it') is step in
+    let empty : it.source.rest ≡ [] = no_length it.source.rest cut.lower.0 in
+    subst (λ done. Counted old same (length order) g b done it.count s c blocks reused) (sym (append-nil done) ∙ sym (ap (λ l. done ++ l) empty) ∙ sym eq) counted
+  where
+    no_length : (l : List ℕ) → length l ≡ 0 → l ≡ []
+    no_length [] _ = refl
+    no_length (x ∷ l) is = absurd (omega only is)
