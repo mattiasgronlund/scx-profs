@@ -18,6 +18,7 @@ EVAL = "the function of `Evaluated` by its Rust name"
 TYPED = "Rattle needs the types for the contract of a closure"
 UNREAD = "no compared text reads this: Rattle refuses a field or a variant that is not there"
 POINT = "each value here has the type `f64`"
+CLIP = "the method is a function of its part, for the one length of a series that is used here"
 MODEL_CURVES = "the curves are type parameters: the text reads them only by the functions of the traits"
 
 CRATE = Crate(
@@ -28,7 +29,7 @@ CRATE = Crate(
         "tseries": "crates/scx-mass/src/tseries.rs",
         "vector3d": "crates/scx-num/src/vector3d.rs",
     },
-    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt"},
+    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt"},
     consts=(
         Const("MAX_PATCHES", "enclose", "cut"),
         Const(
@@ -259,6 +260,39 @@ CRATE = Crate(
                 Diff("face.surface()", "face", MODEL),
             ),
         ),
+        # The length of a join
+        Pair(
+            "enclose",
+            "Patch::clip",
+            "outline",
+            "clip",
+            (
+                Diff("<const L: usize>(&self, u: &Ser<L>, v: &Ser<L>)", "(part: &Patch, u: &Ser<SMALL>, v: &Ser<SMALL>)", CLIP),
+                Diff("Ser<L>, Ser<L>", "Ser<SMALL>, Ser<SMALL>", CLIP),
+                Diff("(meets(u.at(0, 0), self.u) && meets(v.at(0, 0), self.v)).then(|| {", "if meets(u.at(0, 0), part.u) && meets(v.at(0, 0), part.v) { Some(", "`then` is an `if`"),
+                Diff("self.u.lo, self.u.hi", "part.u.lo, part.u.hi", CLIP),
+                Diff("self.v.lo, self.v.hi", "part.v.lo, part.v.hi", CLIP),
+                Diff("})", ") } else { None }", "`then` is an `if`"),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "image_length",
+            "outline",
+            "image_length",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("Ser::var_s(v, 1)", "Ser::<SMALL>::var_s(v, 1)", "the type of a series"),
+                Diff("for n in near", "for n in &near", "a reference to each part"),
+                Diff("n.clip(&us, &vs)", "clip(n, &us, &vs)", "a function in place of a method"),
+                Diff("patch::eval(", "eval(", EVAL),
+                Diff(
+                    "Ok(match slits.met(s, [u, v]) { [0.0, 0.0] => way, [a, b] => way + Ivl::from(a) + Ivl::from(b), })",
+                    "let met = slits.met(s, [u, v]); if met == [0.0; 2] { return Ok(way); } let [a, b] = met; Ok(way + Ivl::from(a) + Ivl::from(b))",
+                    "a pattern with two numbers is a test in Rattle",
+                ),
+            ),
+        ),
         # The types
         *(Pair("enclose", f"struct {n}", "lib", f"slits::struct {n}") for n in ("Slits", "Passed")),
         Pair("vector3d", "struct Point3", "lib", "strip::struct Point3", (Diff("<T = f64>", "", POINT), *(Diff("T", "f64", POINT) for _ in range(3)))),
@@ -313,6 +347,8 @@ CRATE = Crate(
         "slits::rough": "the function of `Seamed` by its Rust name",
         "slits::patch": "the functions of `Seamed` and of `Cut` by their Rust names",
         "counted": "`as f64` for a length of at most `2^53`",
+        "Point2": "a place in the parameters: the two numbers of `scx_num::vector2d::Point2`",
+        "Vec2": "a way in the parameters: the two numbers of `scx_num::vector2d::Vec2`",
         "Extent2d": "a model of `scx_num::extent2d::Extent2d`: `from_bounds`, and each other function gives one of the four numbers",
         "Faced": "a premise: the box of the loops, and the reach of the surface over a box",
         "strip::crosses": "the function of `Lined` by its Rust name",
