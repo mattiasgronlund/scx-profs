@@ -1,8 +1,8 @@
 from Prim.Native.Nat use suc, zero, ℕ
 from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
-from Rattle.core.specs.Traits.Cmp use is_eq, int_cmp, list_cmp
+from Rattle.core.specs.Traits.Cmp use is_eq, int_cmp
 from Rattle.point_grid.types use PointGrid
-from Rattle.std.specs.Collections.BTree use BTreeMap, is_some, lookup
+from Rattle.std.specs.Collections.Hashed use Map, is_some, lookup
 from Rattle.vectors.types use Point3
 from RattleFloats.Ieee use Float, binary64, div, le, lt, mul, of_int
 from Rattle.core.specs.Numbers.F64 use abs
@@ -19,7 +19,6 @@ from reals.Rational.Rat use nat, ℚ, ◌*◌, ◌-◌, ◌≤◌
 use reals.Rational.Rat as Q
 from Rattle.core.specs.Sequences.Slice use HasAt
 pub from RattleFloats.Ieee use finite
-pub from Rattle.std.specs.Collections.BTree use seen
 
 abbrev pub number : ℤ → Float
 number n = of_int binary64 n
@@ -38,36 +37,44 @@ is_exact q = finite q && lt (abs q) (number (pos 4503599627370496))
 abbrev pub cube_of : Float → Float → Option ℤ
 cube_of side c = cond (is_exact (whole_of side c)) (some (float_as_signed 64 (whole_of side c))) none
 
-abbrev pub three : Option ℤ → Option ℤ → Option ℤ → Option (List ℤ)
-three (some x) (some y) (some z) = some (x ∷ y ∷ z ∷ [])
+-- A cube, by its place along each axis.
+abbrev pub Cube : Type 0
+Cube = ℤ × ℤ × ℤ
+
+abbrev pub three : Option ℤ → Option ℤ → Option ℤ → Option Cube
+three (some x) (some y) (some z) = some (x, y, z)
 three _ _ _ = none
 
 abbrev pub is_flat : Float → Bool
 is_flat side = le side (number (pos 0)) || not (finite side)
 
 -- The cube of a point, if the side is positive and finite and each coordinate has a cube.
-abbrev pub cell : Float → Point3 Float → Option (List ℤ)
+abbrev pub cell : Float → Point3 Float → Option Cube
 cell side p = cond (is_flat side) none (three (cube_of side p.x) (cube_of side p.y) (cube_of side p.z))
 
+-- `==` of two cubes.
+abbrev pub same_cube : Cube → Cube → Bool
+same_cube a b = is_eq (int_cmp a.0 b.0) && (is_eq (int_cmp a.1 b.1) && (is_eq (int_cmp a.2 b.2) && true))
+
 -- Whether the point has this cube.
-abbrev pub has_cell : Option (List ℤ) → List ℤ → Bool
+abbrev pub has_cell : Option Cube → Cube → Bool
 has_cell none _ = false
-has_cell (some own) key = is_eq (list_cmp int_cmp key own)
+has_cell (some own) key = same_cube key own
 
 -- The indices of the points in one cube, in their order. The first point has the index `i`.
-abbrev pub in_cell : Float → List ℤ → ℕ → List (Point3 Float) → List ℕ
+abbrev pub in_cell : Float → Cube → ℕ → List (Point3 Float) → List ℕ
 in_cell _ _ _ [] = []
 in_cell side key i (p ∷ rest) =
     cond (has_cell (cell side p) key) (i ∷ in_cell side key (suc i) rest) (in_cell side key (suc i) rest)
 
-abbrev pub in_cells : Float → List (List ℤ) → List (Point3 Float) → List ℕ
+abbrev pub in_cells : Float → List Cube → List (Point3 Float) → List ℕ
 in_cells _ [] _ = []
 in_cells side (key ∷ rest) points = in_cell side key 0 points ++ in_cells side rest points
 
 -- The list of a cube, if there is a map and it has the cube.
-abbrev pub looked : Option (BTreeMap (List ℤ) (List ℕ)) → List ℤ → Option (List ℕ)
+abbrev pub looked : Option (Map Cube (List ℕ)) → Cube → Option (List ℕ)
 looked none _ = none
-looked (some cells) key = lookup (list_cmp int_cmp key) cells
+looked (some cells) key = lookup cells (same_cube key)
 
 abbrev pub found : Option (List ℕ) → List ℕ
 found none = []
@@ -86,28 +93,28 @@ each_has_cell _ [] = true
 each_has_cell side (p ∷ rest) = is_some (cell side p) && each_has_cell side rest
 
 -- The map gives for each cube the indices of its points. There is no map if a point has no cube.
-abbrev pub Files : Float → List (Point3 Float) → Option (BTreeMap (List ℤ) (List ℕ)) → Type 0
+abbrev pub Files : Float → List (Point3 Float) → Option (Map Cube (List ℕ)) → Type 0
 Files side points none = each_has_cell side points ≡ false
 Files side points (some cells) =
     (each_has_cell side points ≡ true)
-    × ((key : List ℤ) → found (lookup (list_cmp int_cmp key) cells) ≡ in_cell side key 0 points)
+    × ((key : Cube) → found (lookup cells (same_cube key)) ≡ in_cell side key 0 points)
 
 -- The grid holds these points, in cubes of this side.
 abbrev pub Bins : Float → List (Point3 Float) → PointGrid → Type 0
-Bins side points it = (it.side ≡ side) × (it.all ≡ all_of points) × Files side points it.cells
+Bins side points it = (it.side ≡ side) × (it.len ≡ length points) × Files side points it.cells
 
 -- The cube and its 26 neighbours.
-abbrev pub steps : (ℤ → List (List ℤ)) → List (List ℤ)
+abbrev pub steps : (ℤ → List Cube) → List Cube
 steps f = f (negsuc 0) ++ (f (pos 0) ++ f (pos 1))
 
-abbrev pub around : ℤ → ℤ → ℤ → List (List ℤ)
+abbrev pub around : ℤ → ℤ → ℤ → List Cube
 around x y z =
-    steps λ dx. steps λ dy. steps λ dz. ((x +ℤ dx) ∷ (y +ℤ dy) ∷ (z +ℤ dz) ∷ []) ∷ []
+    steps λ dx. steps λ dy. steps λ dz. (x +ℤ dx, y +ℤ dy, z +ℤ dz) ∷ []
 
 -- The indices that a search at a cube names, cube by cube. A place without a cube names each point.
-abbrev pub near_cell : Float → List (Point3 Float) → Option (List ℤ) → List ℕ
-near_cell side points (some (x ∷ y ∷ z ∷ [])) = in_cells side (around x y z) points
-near_cell _ points _ = all_of points
+abbrev pub near_cell : Float → List (Point3 Float) → Option Cube → List ℕ
+near_cell side points (some (x, y, z)) = in_cells side (around x y z) points
+near_cell _ points none = all_of points
 
 abbrev pub near : Float → List (Point3 Float) → Point3 Float → List ℕ
 near side points p = cond (each_has_cell side points) (near_cell side points (cell side p)) (all_of points)

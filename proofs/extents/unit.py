@@ -113,6 +113,7 @@ UNIT = Unit(
         ("lib", "Extent2d::expanded_vec"): "extent2d",
         ("lib", "Extent2d::contains_periodic_point"): "extent2d",
         ("lib", "<Extent2d as ScaledZero>::scaled_zero"): "extent2d",
+        ("lib", "<Extent3d as ScaledZero>::scaled_zero"): "tol",
         ("lib", "Extent2d::from_extent3d"): "extent2d",
         ("lib", "Extent2d::hull"): "extent2d",
         ("lib", "Extent2d::intersect"): "extent2d",
@@ -213,6 +214,7 @@ UNIT = Unit(
         ("lib", "<Hull2d as FromIterator<Point2>>"): ("extent2d", ()),
         ("lib", "<Extent2d as From<Extent3d>>"): ("extent2d", ()),
         ("lib", "<Extent2d as ScaledZero>"): ("extent2d", ()),
+        ("lib", "<Extent3d as ScaledZero>"): ("tol", ()),
     },
     # Rust derives it. Each field is a `Hull1d`, whose `default` in Rust is `Hull1d::EMPTY`.
     rattle_only={
@@ -220,9 +222,6 @@ UNIT = Unit(
         ("lib", "Working"): "trait Working { fn working(&self, u: Clamp, v: Clamp) -> Extent2d; }",
         ("lib", "<UvDomain as Working>"): "impl Working for UvDomain { fn working(&self, u: Clamp, v: Clamp) -> Extent2d"
         " { Extent2d::from_intervals(self.u.working(u), self.v.working(v)) } }",
-        # The text of `tol.rs`. The unit `ranges` has this `impl` in `left_out`, so it cannot be in `impls` here.
-        ("lib", "<Extent3d as ScaledZero>"): "impl ScaledZero for Extent3d"
-        " { fn scaled_zero(&self) -> f64 { scaled_zero([self.max_dimension()]) } }",
         ("lib", "Neighbour"): "trait Neighbour: Copy { fn next_down(self) -> Self; }",
         ("lib", "<f64 as Neighbour>"): "impl Neighbour for f64"
         " { fn next_down(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",

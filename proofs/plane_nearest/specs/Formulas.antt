@@ -1,0 +1,200 @@
+-- The answer of each function as a formula of its arguments: the float operations and the tests in the order of the code.
+from Prim.Native.Nat use ℕ, suc, zero as none_left
+from Rattle.affine.types use Frame
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, lit
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Numbers.F64.Methods use total_cmp
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.datum.specs.Formulas use Answer
+from Rattle.datum.types use DatumError
+from Rattle.fmath_dd.specs.Model use two_sum
+from Rattle.plane_nearest.types use FittedPlane, Spread
+from Rattle.vectors.specs.Formulas use direction, dot, gap, largest, length, minus, one, plus, root, scaled, unit_y, unit_z, zero
+from Rattle.vectors.specs.Space use unit_x
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, finite, is_sign_negative, le, lt, of_int, with_sign
+from RattleGenerated.Prelude use Err, Ok, Option
+from RattleIntegers.Integer use pos
+from native.List use length as count
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from RattleLanguage.Options use all, find, pair_up
+from std.List use List, foldl, map, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- Sums, counts and the largest number
+
+abbrev pub two : Float
+two = lit 4611686018427387904
+
+abbrev pub four : Float
+four = lit 4616189618054758400
+
+-- 2 ^ -52
+abbrev pub epsilon : Float
+epsilon = lit 4372995238176751616
+
+-- One turn of the sum: the rounded sum, and the sum of what each addition misses.
+abbrev pub sum_step : Float × Float → Float → Float × Float
+sum_step kept term = ((two_sum kept.0 term).0, kept.1 + (two_sum kept.0 term).1)
+
+abbrev pub sums : List Float → Float × Float
+sums terms = foldl sum_step (zero, zero) terms
+
+abbrev pub sum_of : List Float → Float
+sum_of terms = (sums terms).0 + (sums terms).1
+
+abbrev pub count_of : ℕ → Float
+count_of n = of_int binary64 (pos n)
+
+-- The largest number of a list, from 0 on. A NaN has no effect.
+abbrev pub most_of : List Float → Float
+most_of sizes = foldl greatest zero sizes
+
+-- ---- `FittedPlane::measured`
+
+abbrev pub off_plane : Frame → Point3 Float → Float
+off_plane f p = abs (dot f.z.field-0 (gap p f.origin))
+
+abbrev pub distances : Frame → List (Point3 Float) → List Float
+distances f points = map (off_plane f) points
+
+abbrev pub square : Float → Float
+square a = a * a
+
+-- The sum of the squares of the shares of the largest distance
+abbrev pub shares : Float → List Float → Float
+shares most far = cond (lt zero most) (sum_of (map square (map (λ d. d / most) far))) zero
+
+abbrev pub fitted : Frame → List (Point3 Float) → FittedPlane
+fitted f points = record {
+    frame = f;
+    rms = most_of (distances f points) * root (shares (most_of (distances f points)) (distances f points) / count_of (count points));
+    largest = most_of (distances f points);
+  }
+
+-- `NotFinite` if a distance is not finite.
+abbrev pub measured : Frame → List (Point3 Float) → Answer FittedPlane
+measured f points = cond (all finite (distances f points)) (Ok (fitted f points)) (Err DatumError.NotFinite)
+
+-- ---- `Spread`
+
+abbrev pub size_of : Spread → Float
+size_of s = root (sum_of (map square s.along))
+
+-- The sums of the squares of the places along each direction, and of their products
+abbrev pub weight : Spread → Float
+weight s = sum_of (map square s.along)
+
+abbrev pub shared : Spread → Spread → Float
+shared s t = sum_of (pair_up (λ a b. a * b) s.along t.along)
+
+-- Whether the places along the two directions do not go together, but for rounding
+abbrev pub is_apart : Spread → Spread → Bool
+is_apart s t = le (abs (shared s t)) (four * epsilon * root (weight s) * root (weight t))
+
+abbrev pub half_of : Spread → Spread → Float
+half_of s t = (weight t - weight s) / (two * shared s t)
+
+-- 1 with the sign of `x`, for each `x` that is a number
+abbrev pub sign_of : Float → Float
+sign_of x = with_sign (is_sign_negative x) one
+
+abbrev pub tangent : Float → Float
+tangent h = sign_of h / (abs h + root (one + h * h))
+
+abbrev pub cosine : Float → Float
+cosine t = one / root (one + t * t)
+
+abbrev pub turned_first : (cos sin a b : Float) → Float
+turned_first cos sin a b = cos * a - sin * b
+
+abbrev pub turned_second : (cos sin a b : Float) → Float
+turned_second cos sin a b = sin * a + cos * b
+
+abbrev pub turned_by : (cos sin : Float) → Spread × Spread → Spread × Spread
+turned_by cos sin (s, t) =
+    (record {
+      direction = minus (scaled s.direction cos) (scaled t.direction sin);
+      along = pair_up (turned_first cos sin) s.along t.along;
+    }, record {
+      direction = plus (scaled s.direction sin) (scaled t.direction cos);
+      along = pair_up (turned_second cos sin) s.along t.along;
+    })
+
+abbrev pub turned : Spread × Spread → Spread × Spread
+turned (s, t) =
+    let tan = tangent (half_of s t) in
+    turned_by (cosine tan) (cosine tan * tan) (s, t)
+
+-- Whether `turn_apart` turns, and the two after it
+abbrev pub turn_apart : Spread × Spread → Bool × Spread × Spread
+turn_apart (s, t) = cond (is_apart s t) (false, s, t) (true, (turned (s, t)).0, (turned (s, t)).1)
+
+-- The largest coordinate of the vectors that `h` gives
+abbrev pub widest : (Point3 Float → Vec3 Float) → List (Point3 Float) → Float
+widest h points = most_of (map (λ p. largest (h p).x (h p).y (h p).z) points)
+
+-- ---- `first_well_away`
+
+-- Each copy is equal to its original.
+abbrev pub IsExact : {A : Type 0} → (A → A → Type 0) → Type 0
+IsExact {A} is_clone = (x copy : A) → is_clone x copy → copy ≡ x
+
+-- 0.37
+abbrev pub well_away : Float
+well_away = lit 4600336947366414254
+
+abbrev pub is_well_away : Float → Vec3 Float → Bool
+is_well_away longest v = lt zero longest && le (well_away * longest) (length v)
+
+-- The first vector with at least 0.37 of the largest length; nothing if no length is above 0.
+abbrev pub first_well_away : List (Vec3 Float) → Option (Vec3 Float)
+first_well_away list = find (is_well_away (most_of (map length list))) list
+
+-- ---- `spreads`
+
+abbrev pub Three : Type 0
+Three = Spread × Spread × Spread
+
+-- The places of the points along a direction
+abbrev pub along_axis : List (Vec3 Float) → Vec3 Float → Spread
+along_axis points d = record { direction = d; along = map (λ q. dot q d) points; }
+
+abbrev pub axes : List (Vec3 Float) → Three
+axes points = (along_axis points unit_x, along_axis points unit_y, along_axis points unit_z)
+
+-- One round: whether one of the three pairs had to turn, and the three after it
+abbrev pub round : Three → Bool × Three
+round (a, b, c) =
+    let one = turn_apart (a, b) in
+    let two = turn_apart (one.1, c) in
+    let three = turn_apart (one.2, two.2) in
+    (one.0 || two.0 || three.0, (two.1, three.1, three.2))
+
+-- At most `n` rounds: the last one has no turn, or it is the round `n`.
+abbrev pub settle : ℕ → Three → Three
+settle none_left s = s
+settle (suc n) s = cond (round s).0 (settle n (round s).1) (round s).1
+
+abbrev pub with_size : Spread → Float × Vec3 Float
+with_size s = (size_of s, s.direction)
+
+abbrev pub is_greater : Ordering → Bool
+is_greater Less = false
+is_greater Equal = false
+is_greater Greater = true
+
+-- `x` goes in front of the first one that is not below it.
+abbrev pub insert : Float × Vec3 Float → List (Float × Vec3 Float) → List (Float × Vec3 Float)
+insert x [] = x ∷ []
+insert x (y ∷ ys) = cond (is_greater (total_cmp binary64 x.0 y.0)) (y ∷ insert x ys) (x ∷ y ∷ ys)
+
+abbrev pub in_order : List (Float × Vec3 Float) → List (Float × Vec3 Float)
+in_order [] = []
+in_order (x ∷ xs) = insert x (in_order xs)
+
+abbrev pub spreads : List (Vec3 Float) → List (Float × Vec3 Float)
+spreads points =
+    let (a, b, c) = settle 30 (axes points) in
+    in_order (with_size a ∷ with_size b ∷ with_size c ∷ [])

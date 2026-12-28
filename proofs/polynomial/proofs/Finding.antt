@@ -2,20 +2,22 @@
 from Prim use ⊥
 from Prim.Native.Nat use suc, zero, ℕ
 use Prim.Native.Nat as N
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs as absᶠ, ◌*◌ as ◌*ᶠ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs as absᶠ, ◌*◌ as ◌*ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
 from Rattle.polynomial.crate.proofs.Bracketed use if_
 from Rattle.polynomial.crate.proofs.Judging use IsSure, plain_off
 from Rattle.polynomial.crate.proofs.Settling use quiet_right
 from Rattle.polynomial.crate.proofs.Sizes use if_false
-from Rattle.polynomial.specs.Contracts use next, shrunk
+from Rattle.core.specs.Numbers.F64.Plain use least
+from Rattle.polynomial.specs.Contracts use halfway, is_open, is_outward, is_still, next, shrunk, stepped
 from Rattle.polynomial.specs.Exact use ArePairs, IsClear, IsRight, exact
 from Rattle.polynomial.specs.Found use Goes, HasSide, HasSides, IsFound, IsNext, IsPolished, IsQuiet
-from Rattle.polynomial.specs.Model use compensated, gamma, horner, nought, sign_of
-from Rattle.polynomial.specs.Search use Knows, Seeking, ended, fine_step, landed, moved_on, newton, newton_step, noise, polish, polish_step, searched, settled, sought, whole
+from Rattle.polynomial.specs.Model use compensated, gamma, half, horner, infinity, nought, sign_of
+from Rattle.polynomial.specs.Search use Knows, Polishing, Seeking, ended, fine_step, guarded, kept_in, landed, moved_on, newton, newton_step, noise, polish, polish_step, searched, settled, sought, whole
 from Rattle.polynomial.types use Bracket
-from RattleFloats.Ieee use Float
+from RattleFloats.Ieee use Float, finite
 from RattleFloats.Proofs.ErrorFree use Good
-from RattleFloats.Value use val
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
 from RattleIeee.Compare use le, lt
 from RattleIntegers.Integer use negsuc, pos
 from native.List use length
@@ -26,9 +28,15 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-mod _ (hi lo : List Float) (pairs : ArePairs hi lo) (low : N.◌≤◌ 3 (length hi)) (high : N.◌≤◌ (length hi) 5) where
+-- What `next` gives when there is a next point
+pub some_is : (c : Bool) (y r step x : Float) (out o : Bool) → cond {A = Option (Float × Float × Bool)} c none (some (y, absᶠ (y -ᶠ x), out)) ≡ some (r, step, o)
+    → (r ≡ y) × (step ≡ absᶠ (r -ᶠ x)) × (out ≡ o)
+some_is true y r step x out o is = absurd (grind only is)
+some_is false y r step x out o is = (grind only is, grind only is, grind only is)
+
+mod _ (hi lo : List Float) (pairs : ArePairs hi lo) (low3 : N.◌≤◌ 3 (length hi)) (high : N.◌≤◌ (length hi) 5) where
   -- The computed value v is sure at x: it has the sign of the exact p.
-  abbrev Sure : (x v : Float) → Type 0
+  abbrev pub Sure : (x v : Float) → Type 0
   Sure x v = Good x → IsClear (val x) hi → IsSure v (exact (val x) hi lo)
 
   never : (c : Bool) → (c && not true) ≡ false
@@ -40,7 +48,7 @@ mod _ (hi lo : List Float) (pairs : ArePairs hi lo) (low : N.◌≤◌ 3 (length
   still false is = is
 
   -- The side of x from the test of `Bracket::step`
-  side : (x v : Float) (rising past : Bool) → Sure x v → (past ≡ true → beq (lt nought v) rising ≡ true)
+  pub side : (x v : Float) (rising past : Bool) → Sure x v → (past ≡ true → beq (lt nought v) rising ≡ true)
       → (past ≡ false → beq (lt nought v) rising ≡ false) → HasSide hi lo rising past x
   side x v rising past sure on off X clear = by_test (lt nought v) (lt v nought) past rising on off (sure X clear)
     where
@@ -70,46 +78,98 @@ mod _ (hi lo : List Float) (pairs : ArePairs hi lo) (low : N.◌≤◌ 3 (length
   at_end : (b : Bracket) (x v : Float) → (x ≡ (shrunk b x v).a) ⊎ (x ≡ (shrunk b x v).b)
   at_end b x v = if_ (λ (t : Bracket). (x ≡ t.a) ⊎ (x ≡ t.b)) (beq (lt nought v) b.rising) (λ _. inr refl) (λ _. inl refl)
 
-  abbrev Ends : (first : Bracket) (s : Bracket × Float) (n : ℕ) (r : Float) → Type 0
+  abbrev Ends : (first : Bracket) (s : Polishing) (n : ℕ) (r : Float) → Type 0
   Ends first s n r =
       (b : Bracket) × HasSides hi lo first b
-        × (IsQuiet hi lo r ⊎ (IsNext hi lo b r ⊎ Goes (polish_step (gamma (length hi)) hi lo) n s (b, r)))
+        × (IsQuiet hi lo r ⊎ (IsNext hi lo b r ⊎ ((low : Float) × Goes (polish_step (gamma (length hi)) hi lo) n s (b, r, low))))
 
   -- One step of `polish`: a result, or the next state
-  abbrev Steps : (first : Bracket) → Float ⊎ (Bracket × Float) → Type 0
+  abbrev Steps : (first : Bracket) → Float ⊎ Polishing → Type 0
   Steps first (inl r) = (b : Bracket) × HasSides hi lo first b × (IsQuiet hi lo r ⊎ IsNext hi lo b r)
   Steps first (inr t) = HasSides hi lo first t.0
 
-  one_step : (first b : Bracket) (x : Float) → HasSides hi lo first b → Steps first (polish_step (gamma (length hi)) hi lo (b, x))
-  one_step first b x held =
+  one_step : (first b : Bracket) (x low : Float) → HasSides hi lo first b → Steps first (polish_step (gamma (length hi)) hi lo (b, x, low))
+  one_step first b x low held =
       let g = gamma (length hi) in
       let v = compensated x hi lo in
       if_ (Steps first) (le (absᶠ v.0) (noise g v.0 v.2))
-        (λ small. (b, held, inl (λ X clear. (quiet_right x hi lo X pairs low high clear).1 small)))
+        (λ small. (b, held, inl (λ X clear. (quiet_right x hi lo X pairs low3 high clear).1 small)))
         (λ large.
-          let sure : Sure x v.0 = λ X clear. (quiet_right x hi lo X pairs low high clear).0 large in
+          let sure : Sure x v.0 = λ X clear. (quiet_right x hi lo X pairs low3 high clear).0 large in
           let t = shrunk b x v.0 in
           moves t (sides_on first b x v.0 sure held) (at_end b x v.0) (next t x v.0 v.1) refl)
     where
       moves : (t : Bracket) → HasSides hi lo first t → (x ≡ t.a) ⊎ (x ≡ t.b) → (o : Option (Float × Float × Bool))
-          → (let v = compensated x hi lo in next t x v.0 v.1 ≡ o) → Steps first (settled fine_step t x o)
+          → (let v = compensated x hi lo in next t x v.0 v.1 ≡ o)
+          → (let v = compensated x hi lo in
+              Steps first (settled fine_step t (least low (absᶠ v.0)) x (x -ᶠ v.0 /ᶠ v.1) (guarded t x low v.0 o)))
       moves t held here none is = (t, held, inr (x, here, inl (is, refl)))
-      moves t held here (some (y, step, true)) is =
-          subst (Steps first) (sym (if_false (le step (fine_step *ᶠ absᶠ y) && not true) (never (le step (fine_step *ᶠ absᶠ y))) (inl y) (inr (t, y)))) held
-      moves t held here (some (y, step, false)) is =
-          if_ (Steps first) (le step (fine_step *ᶠ absᶠ y) && not false) (λ small. (t, held, inr (x, here, inr (step, is, still _ small)))) (λ _. held)
+      moves t held here (some (y, step, out)) is =
+          let v = compensated x hi lo in
+          let w = x -ᶠ v.0 /ᶠ v.1 in
+          let m = halfway t x in
+          if_ (λ (f : Float × Float × Bool). Steps first (settled fine_step t (least low (absᶠ v.0)) x w (some f))) (lt (half *ᶠ low) (absᶠ v.0))
+            (λ _. if_ (Steps first) (le (absᶠ (m -ᶠ x)) (fine_step *ᶠ absᶠ m) && not (is_open t))
+              (λ small. (t, held, inr (x, here, inr (refl, inr (closed (le (absᶠ (m -ᶠ x)) (fine_step *ᶠ absᶠ m)) (is_open t) small, first_of _ _ small)))))
+              (λ _. held))
+            (λ _. by_out t held here y step out is)
+        where
+          first_of : (a c : Bool) → (a && not c) ≡ true → a ≡ true
+          first_of true c _ = refl
+          first_of false c is = is
 
+          closed : (a c : Bool) → (a && not c) ≡ true → c ≡ false
+          closed a false _ = refl
+          closed a true is = absurd (true≢false (sym is ∙ never a))
 
-  polished : (first : Bracket) (n : ℕ) (s : Bracket × Float) → HasSides hi lo first s.0
+          -- The result of a small step of `step`: the point is Newton's in the bracket, or `halfway` with two finite ends.
+          small_next : (t : Bracket) (y step : Float) → (x ≡ t.a) ⊎ (x ≡ t.b)
+              → (let v = compensated x hi lo in next t x v.0 v.1 ≡ some (y, step, false)) → le step (fine_step *ᶠ absᶠ y) ≡ true
+              → (let v = compensated x hi lo in IsNext hi lo t (kept_in t (x -ᶠ v.0 /ᶠ v.1)))
+          small_next t y step here is small =
+              let v = compensated x hi lo in
+              let w = x -ᶠ v.0 /ᶠ v.1 in
+              let (y-is, step-is, out-is) = some_is (is_still x v.0 v.1) (stepped t x v.0 v.1) y step x (is_outward t x v.0 v.1) false is in
+              by_flag (lt t.a w && lt w t.b) refl y-is step-is out-is
+            where
+              by_flag : (c : Bool) → (let v = compensated x hi lo in let w = x -ᶠ v.0 /ᶠ v.1 in (lt t.a w && lt w t.b) ≡ c)
+                  → (let v = compensated x hi lo in y ≡ stepped t x v.0 v.1) → step ≡ absᶠ (y -ᶠ x)
+                  → (let v = compensated x hi lo in is_outward t x v.0 v.1 ≡ false)
+                  → (let v = compensated x hi lo in IsNext hi lo t (kept_in t (x -ᶠ v.0 /ᶠ v.1)))
+              by_flag true flag y-is step-is out-is =
+                  let v = compensated x hi lo in
+                  let w = x -ᶠ v.0 /ᶠ v.1 in
+                  let same : y ≡ w = y-is ∙ ap (λ c. cond c w (halfway t x)) flag in
+                  (x, here, inr (refl, inl (flag, subst (λ z. le (absᶠ (z -ᶠ x)) (fine_step *ᶠ absᶠ z) ≡ true) same
+                    (ap (λ s. le s (fine_step *ᶠ absᶠ y)) (sym step-is) ∙ small))))
+              by_flag false flag y-is step-is out-is =
+                  let v = compensated x hi lo in
+                  let w = x -ᶠ v.0 /ᶠ v.1 in
+                  let same : y ≡ halfway t x = y-is ∙ ap (λ c. cond c w (halfway t x)) flag in
+                  (x, here, inr (refl, inr (sym (ap (λ c. not c && is_open t) flag) ∙ out-is, subst (λ z. le (absᶠ (z -ᶠ x)) (fine_step *ᶠ absᶠ z) ≡ true) same
+                    (ap (λ s. le s (fine_step *ᶠ absᶠ y)) (sym step-is) ∙ small))))
+
+          by_out : (t : Bracket) → HasSides hi lo first t → (x ≡ t.a) ⊎ (x ≡ t.b) → (y step : Float) (out : Bool)
+              → (let v = compensated x hi lo in next t x v.0 v.1 ≡ some (y, step, out))
+              → (let v = compensated x hi lo in
+                  Steps first (settled fine_step t (least low (absᶠ v.0)) x (x -ᶠ v.0 /ᶠ v.1) (some (y, step, out))))
+          by_out t held here y step true is =
+              let v = compensated x hi lo in
+              subst (Steps first) (sym (if_false (le step (fine_step *ᶠ absᶠ y) && not true) (never (le step (fine_step *ᶠ absᶠ y)))
+                (inl (kept_in t (x -ᶠ v.0 /ᶠ v.1))) (inr (t, y, least low (absᶠ v.0))))) held
+          by_out t held here y step false is =
+              if_ (Steps first) (le step (fine_step *ᶠ absᶠ y) && not false) (λ small. (t, held, inr (small_next t y step here is (still _ small)))) (λ _. held)
+
+  polished : (first : Bracket) (n : ℕ) (s : Polishing) → HasSides hi lo first s.0
       → Ends first s n (searched (polish_step (gamma (length hi)) hi lo) (λ s. s.1) n s)
   unfolding searched
-  polished first zero (b, x) held = (b, held, inr (inr refl))
-  polished first (suc n) (b, x) held =
-      by_step (polished first n) (polish_step (gamma (length hi)) hi lo (b, x)) refl (one_step first b x held)
+  polished first zero (b, x, low) held = (b, held, inr (inr (low, refl)))
+  polished first (suc n) (b, x, low) held =
+      by_step (polished first n) (polish_step (gamma (length hi)) hi lo (b, x, low)) refl (one_step first b x low held)
     where
-      by_step : ((t : Bracket × Float) → HasSides hi lo first t.0 → Ends first t n (searched (polish_step (gamma (length hi)) hi lo) (λ s. s.1) n t))
-          → (r : Float ⊎ (Bracket × Float)) → polish_step (gamma (length hi)) hi lo (b, x) ≡ r → Steps first r
-          → Ends first (b, x) (suc n) (elim r [ | inl r ↦ r | inr t ↦ searched (polish_step (gamma (length hi)) hi lo) (λ s. s.1) n t ])
+      by_step : ((t : Polishing) → HasSides hi lo first t.0 → Ends first t n (searched (polish_step (gamma (length hi)) hi lo) (λ s. s.1) n t))
+          → (r : Float ⊎ Polishing) → polish_step (gamma (length hi)) hi lo (b, x, low) ≡ r → Steps first r
+          → Ends first (b, x, low) (suc n) (elim r [ | inl r ↦ r | inr t ↦ searched (polish_step (gamma (length hi)) hi lo) (λ s. s.1) n t ])
       by_step rest (inl r) is (t, sides, inl quiet) = (t, sides, inl quiet)
       by_step rest (inl r) is (t, sides, inr near) = (t, sides, inr (inl near))
       by_step rest (inr t) is sides =
@@ -117,23 +177,26 @@ mod _ (hi lo : List Float) (pairs : ArePairs hi lo) (low : N.◌≤◌ 3 (length
           (b', ends, elim how [
             | inl quiet ↦ inl quiet
             | inr (inl near) ↦ inr (inl near)
-            | inr (inr goes) ↦ inr (inr (t, is, goes))
+            | inr (inr (low', goes)) ↦ inr (inr (low', (t, is, goes)))
           ])
 
   -- What `ended` gives with `finish`
   abbrev Done : (first : Bracket) (r : Float) → Type 0
   Done first r =
       (b : Bracket) × HasSides hi lo first b
-        × (IsQuiet hi lo r ⊎ (IsNext hi lo b r ⊎ ((s : Bracket × Float) × Goes (polish_step (gamma (length hi)) hi lo) 100 s (b, r))))
+        × (IsQuiet hi lo r ⊎ (IsNext hi lo b r ⊎ ((s : Polishing) × (low : Float) × HasSides hi lo first s.0 × IsFinite s.1 × (s.2 ≡ infinity)
+            × Goes (polish_step (gamma (length hi)) hi lo) 8192 s (b, r, low))))
 
-  polish_done : (first b : Bracket) (x : Float) → HasSides hi lo first b → Done first (polish (gamma (length hi)) hi lo 100 b x)
-  polish_done first b x held =
-      let (t, sides, how) = polished first 100 (b, x) held in
-      (t, sides, elim how [
-        | inl quiet ↦ inl quiet
-        | inr (inl near) ↦ inr (inl near)
-        | inr (inr goes) ↦ inr (inr ((b, x), goes))
-      ])
+  polish_done : (first b : Bracket) (x : Float) → HasSides hi lo first b → Done first (polish (gamma (length hi)) hi lo 8192 b x)
+  polish_done first b x held = if_ (Done first) (finite x)
+      (λ on.
+        let (t, sides, how) = polished first 8192 (b, x, infinity) held in
+        (t, sides, elim how [
+          | inl quiet ↦ inl quiet
+          | inr (inl near) ↦ inr (inl near)
+          | inr (inr (low, goes)) ↦ inr (inr ((b, x, infinity), low, held, subst T (sym on) tt, refl, goes))
+        ]))
+      (λ off. (b, held, inl (λ R. absurd (subst T off R.0))))
 
   abbrev Tries : (first : Bracket) → Float ⊎ Seeking → Type 0
   Tries first (inl r) = Done first r
@@ -147,7 +210,7 @@ mod _ (hi lo : List Float) (pairs : ArePairs hi lo) (low : N.◌≤◌ 3 (length
       if_ (Tries first) (le (absᶠ v.0) (g *ᶠ v.2))
         (λ _. polish_done first b x held)
         (λ large.
-          let sure : Sure x v.0 = λ X clear. plain_off x hi lo X pairs low high clear large in
+          let sure : Sure x v.0 = λ X clear. plain_off x hi lo X pairs low3 high clear large in
           let t = shrunk b x v.0 in
           moves t (sides_on first b x v.0 sure held) (next t x v.0 v.1))
     where
@@ -171,7 +234,7 @@ mod _ (hi lo : List Float) (pairs : ArePairs hi lo) (low : N.◌≤◌ 3 (length
       by_step rest (inl r) done = done
       by_step rest (inr t) sides = rest t sides
 
-pub polish_exact : (hi lo : List Float) (b : Bracket) (x : Float) → IsPolished hi lo b (polish (gamma (length hi)) hi lo 100 b x)
+pub polish_exact : (hi lo : List Float) (b : Bracket) (x : Float) → IsPolished hi lo b (polish (gamma (length hi)) hi lo 8192 b x)
 polish_exact hi lo b x pairs low high = polish_done hi lo pairs low high b b x ((refl, refl, refl), inl refl, inl refl)
 
 pub newton_exact : (hi lo : List Float) (from to : Float) (rising finish : Bool) (n : ℕ) (x : Float) (far : Option Float)

@@ -1,0 +1,195 @@
+-- What `iter` gives: the pairs (i, j) with i + j ≤ D, each one time, in the order of the triangle, and each with the value of `get`.
+-- Also: the difference D - i of the Rust text and the `saturating_sub` of the copy are the same number for each i that the range gives.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.jet_surface.specs.Contracts use Reads, Walks, partial, row, rows_from, triangle
+from Rattle.jet_surface.types use SurfaceJet
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `x` is in the list.
+abbrev pub Has : {A : Type 0} → A → List A → Type 0
+Has _ [] = ⊥
+Has x (y ∷ ys) = (x ≡ y) ⊎ Has x ys
+
+-- (a, b) is before (i, j): a smaller i, or the same i and a smaller j.
+abbrev pub Before : ℕ × ℕ → ℕ × ℕ → Type 0
+Before p q = (p.0 < q.0) ⊎ ((p.0 ≡ q.0) × (p.1 < q.1))
+
+-- Each place is before all the places after it. Thus no place is in the list two times.
+abbrev pub Ascends : List (ℕ × ℕ) → Type 0
+Ascends [] = Unit
+Ascends (p ∷ ps) = ((q : ℕ × ℕ) → Has q ps → Before p q) × Ascends ps
+
+abbrev pub Once : List (ℕ × ℕ) → Type 0
+Once [] = Unit
+Once (p ∷ ps) = (Has p ps → ⊥) × Once ps
+
+-- ---- A row, and the rows
+
+has_joined : (p : ℕ × ℕ) (a b : List (ℕ × ℕ)) → Has p (a ++ b) → Has p a ⊎ Has p b
+has_joined p [] b h = inr h
+has_joined p (x ∷ a) b (inl h) = inl (inl h)
+has_joined p (x ∷ a) b (inr h) = elim (has_joined p a b h) [ | inl k ↦ inl (inr k) | inr k ↦ inr k ]
+
+has_left : (p : ℕ × ℕ) (a b : List (ℕ × ℕ)) → Has p a → Has p (a ++ b)
+has_left p [] b h = absurd h
+has_left p (x ∷ a) b (inl h) = inl h
+has_left p (x ∷ a) b (inr h) = inr (has_left p a b h)
+
+has_right : (p : ℕ × ℕ) (a b : List (ℕ × ℕ)) → Has p b → Has p (a ++ b)
+has_right p [] b h = h
+has_right p (x ∷ a) b h = inr (has_right p a b h)
+
+in_row : (i j count : ℕ) (p : ℕ × ℕ) → Has p (row i j count) → (p.0 ≡ i) × (j ≤ p.1) × (p.1 < j + count)
+in_row i j zero p h = absurd h
+in_row i j (suc count) p (inl h) =
+    let b : p.1 ≡ j = ap (λ q. q.1) h in
+    (ap (λ q. q.0) h, omega only b, omega only b)
+in_row i j (suc count) p (inr h) = let (a, b, c) = in_row i (suc j) count p h in (a, omega only b, omega only c)
+
+to_row : (i j count b : ℕ) → j ≤ b → b < j + count → Has (i, b) (row i j count)
+to_row i j zero b low high = absurd (omega only (low, high))
+to_row i j (suc count) b low high = elim split [
+    | inl h ↦ inl (ap (λ k. (i, k)) h)
+    | inr h ↦ inr (to_row i (suc j) count b h (omega only high))
+  ]
+  where
+    split : (b ≡ j) ⊎ (suc j ≤ b)
+    split = omega only low
+
+in_rows : (D i rows : ℕ) (p : ℕ × ℕ) → Has p (rows_from D i rows) → (i ≤ p.0) × (p.0 < i + rows) × (p.1 < suc D - p.0)
+in_rows D i zero p h = absurd h
+in_rows D i (suc rows) p h = elim (has_joined p (row i 0 (suc D - i)) _ h) [
+    | inl k ↦ let (a, _, c) = in_row i 0 (suc D - i) p k in (omega only a, omega only a, omega only (a, c))
+    | inr k ↦ let (a, b, c) = in_rows D (suc i) rows p k in (omega only a, omega only b, c)
+  ]
+
+to_rows : (D i rows a b : ℕ) → i ≤ a → a < i + rows → b < suc D - a → Has (a, b) (rows_from D i rows)
+to_rows D i zero a b low high _ = absurd (omega only (low, high))
+to_rows D i (suc rows) a b low high under = elim split [
+    | inl h ↦ subst (λ k. Has (k, b) (rows_from D i (suc rows))) (sym h)
+        (has_left _ (row i 0 (suc D - i)) _ (to_row i 0 (suc D - i) b omega (omega only (h, under))))
+    | inr h ↦ has_right _ (row i 0 (suc D - i)) _ (to_rows D (suc i) rows a b h (omega only high) under)
+  ]
+  where
+    split : (a ≡ i) ⊎ (suc i ≤ a)
+    split = omega only low
+
+-- The triangle has exactly the pairs with i + j ≤ D.
+pub triangle_has : (D i j : ℕ) → (Has (i, j) (triangle D) → i + j ≤ D) × (i + j ≤ D → Has (i, j) (triangle D))
+triangle_has D i j =
+    ( λ h. let (_, b, c) = in_rows D 0 (suc D) (i, j) h in omega only (b, c)
+    , λ low. to_rows D 0 (suc D) i j omega (omega only low) (omega only low) )
+
+-- ---- The range of the first index
+
+-- The range `0..=D` gives only i ≤ D, and then D - i is the exact difference: nothing stops at 0.
+pub exact_difference : (D i : ℕ) → i ≤ D → D - i + i ≡ D
+exact_difference D i low = omega
+
+pub range_gives : (D i j : ℕ) → Has (i, j) (triangle D) → (i ≤ D) × (D - i + i ≡ D)
+range_gives D i j h =
+    let low : i ≤ D = let whole = (triangle_has D i j).0 h in omega only whole in
+    (low, exact_difference D i low)
+
+-- ---- The order
+
+row_ascends : (i j count : ℕ) → Ascends (row i j count)
+row_ascends i j zero = tt
+row_ascends i j (suc count) =
+    ( λ q h. let (a, b, _) = in_row i (suc j) count q h in inr (sym a, b)
+    , row_ascends i (suc j) count )
+
+joined_ascends : (a b : List (ℕ × ℕ)) → Ascends a → Ascends b → ((p q : ℕ × ℕ) → Has p a → Has q b → Before p q) → Ascends (a ++ b)
+joined_ascends [] b _ up _ = up
+joined_ascends (x ∷ a) b (first, rest) up across =
+    ( λ q h. elim (has_joined q a b h) [ | inl k ↦ first q k | inr k ↦ across x q (inl refl) k ]
+    , joined_ascends a b rest up (λ p q h k. across p q (inr h) k) )
+
+rows_ascend : (D i rows : ℕ) → Ascends (rows_from D i rows)
+rows_ascend D i zero = tt
+rows_ascend D i (suc rows) = joined_ascends (row i 0 (suc D - i)) _ (row_ascends i 0 (suc D - i)) (rows_ascend D (suc i) rows)
+    (λ p q h k. let (a, _, _) = in_row i 0 (suc D - i) p h in let (b, _, _) = in_rows D (suc i) rows q k in inl (omega only (a, b)))
+
+-- The order of `from_fn`: i ascends, and for each i, j ascends.
+pub triangle_ascends : (D : ℕ) → Ascends (triangle D)
+triangle_ascends D = rows_ascend D 0 (suc D)
+
+ascends_once : (ps : List (ℕ × ℕ)) → Ascends ps → Once ps
+ascends_once [] _ = tt
+ascends_once (p ∷ ps) (first, rest) = (λ h. never (first p h), ascends_once ps rest)
+  where
+    never : Before p p → ⊥
+    never (inl h) = omega only h
+    never (inr h) = let less = h.1 in omega only less
+
+pub triangle_once : (D : ℕ) → Once (triangle D)
+triangle_once D = ascends_once _ (triangle_ascends D)
+
+-- ---- The items of `iter`
+
+mod _ {V : Type 0} where
+  first_of : List (Option V) → Option V
+  first_of [] = none
+  first_of (x ∷ _) = x
+
+  rest_of : List (Option V) → List (Option V)
+  rest_of [] = []
+  rest_of (_ ∷ xs) = xs
+
+mod _ {V : Type 0} (part : ℕ × ℕ → Option V) where
+  item_value : (items : List ((ℕ × ℕ) × V)) → map (λ item. some item.1) items ≡ map part (map (λ item. item.0) items)
+      → (at : ℕ × ℕ) (v : V) → Has (at, v) items → Has at (map (λ item. item.0) items) × (part at ≡ some v)
+  unfolding first_of rest_of
+  item_value [] _ at v h = absurd h
+  item_value (item ∷ items) same at v (inl h) =
+      ( inl (ap (λ q. q.0) h)
+      , ap (λ q. part q.0) h ∙ sym (ap first_of same) ∙ ap (λ q. some q.1) (sym h) )
+  item_value (item ∷ items) same at v (inr h) =
+      let (a, b) = item_value items (ap rest_of same) at v h in (inr a, b)
+
+place_item : {V : Type 0} (items : List ((ℕ × ℕ) × V)) (at : ℕ × ℕ) → Has at (map (λ item. item.0) items) → (v : V) × Has (at, v) items
+place_item [] at h = absurd h
+place_item (item ∷ items) at (inl h) = (item.1, inl (ap (λ a. (a, item.1)) h))
+place_item (item ∷ items) at (inr h) = let (v, k) = place_item items at h in (v, inr k)
+
+mod _ {V : Type 0} (D : ℕ) (jet : SurfaceJet V) (items : List ((ℕ × ℕ) × V)) (walks : Walks D jet items) where
+  part : ℕ × ℕ → Option V
+  part at = partial jet at.0 at.1
+
+  -- Each item is a place of the triangle, with the value that `get` gives there.
+  pub item_is_get : (i j : ℕ) (v : V) → Has ((i, j), v) items
+      → (i + j ≤ D) × (partial jet i j ≡ some v) × ((result : Option V) → Reads D jet i j result → result ≡ some v)
+  unfolding part
+  item_is_get i j v h =
+      let (place, is) = item_value part items (walks.1 ∙ ap (map part) (sym walks.0)) (i, j) v h in
+      let low : i + j ≤ D = (triangle_has D i j).0 (subst (Has (i, j)) walks.0 place) in
+      (low, is, λ result reads. let (x, x_is, given) = reads.0 low in given ∙ sym x_is ∙ is)
+
+  -- And each place of the triangle has its item.
+  pub place_has_item : (i j : ℕ) → i + j ≤ D → (v : V) × Has ((i, j), v) items
+  place_has_item i j low = place_item items (i, j) (subst (Has (i, j)) (sym walks.0) ((triangle_has D i j).1 low))
+
+  -- The places of the items ascend, thus each place is there one time.
+  pub items_once : Ascends (map (λ item. item.0) items) × Once (map (λ item. item.0) items)
+  items_once = (subst Ascends (sym walks.0) (triangle_ascends D), subst Once (sym walks.0) (triangle_once D))
+
+-- ---- Numbers that fulfil the conditions
+
+pub triangle_two : triangle 2 ≡ (0, 0) ∷ (0, 1) ∷ (0, 2) ∷ (1, 0) ∷ (1, 1) ∷ (2, 0) ∷ []
+triangle_two = refl
+
+-- The jet with D = 2 whose partial (i, j) is 10 i + j. Its places with i + j > 2 have the number 99, and `iter` gives none of them.
+abbrev pub sample : SurfaceJet ℕ
+sample = record { point = 0; u = 10 ∷ 20 ∷ []; rest = (1 ∷ 2 ∷ []) ∷ (11 ∷ 99 ∷ []) ∷ [] }
+
+abbrev pub sample_items : List ((ℕ × ℕ) × ℕ)
+sample_items = ((0, 0), 0) ∷ ((0, 1), 1) ∷ ((0, 2), 2) ∷ ((1, 0), 10) ∷ ((1, 1), 11) ∷ ((2, 0), 20) ∷ []
+
+pub sample_walks : Walks 2 sample sample_items
+sample_walks = (refl, refl)
+
+pub sample_get : (1 + 1 ≤ 2) × (partial sample 1 1 ≡ some 11)
+sample_get = let (low, is, _) = item_is_get 2 sample sample_items sample_walks 1 1 11 (inr (inr (inr (inr (inl refl))))) in (low, is)

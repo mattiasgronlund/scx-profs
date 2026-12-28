@@ -1,15 +1,16 @@
--- When a test with a direction, a projection or an axis is safe. The points have exact rational coordinates.
--- `M` is a bound of all coordinates of the boxes and of the operation. The rounding of the tests depends on it.
+-- When a test with a direction, a projection or an axis is safe. The points have exact rational coordinates, and all lengths
+-- here are exact. The rounding of the tests is not in the conditions: the code adds its own margin.
 from Prim.Native.Nat use ◌^◌
 from Rattle.extents.types use Extent3d
 from Rattle.global_solve.specs.Safety use InBox, Spot
 from Rattle.global_solve.types use Operation
-from Rattle.vectors.specs use FiniteV, IsNearSquare, IsNearUnit
-from Rattle.vectors.specs.Formulas use cross
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌, abs as size_of
+from Rattle.vectors.specs use FiniteP, FiniteV, IsNearUnit
 from Rattle.vectors.types use Point3, Vec3
-from RattleFloats.Ieee use Float, inf
+from RattleFloats.Ieee use Float, inf, le
+from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, val
-from reals.Rational.Rat use nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
 from std.Bool use Bool, false
 from std.List use List, ◌∷◌
 from std.Logic use ◌⊎◌
@@ -25,12 +26,16 @@ Held x M = IsFinite x × Sized (val x) M
 abbrev pub HeldPoint : Point3 Float → ℚ → Type 0
 HeldPoint p M = Held p.x M × Held p.y M × Held p.z M
 
+abbrev pub FiniteBox : Extent3d → Type 0
+FiniteBox e = FiniteP e.min × FiniteP e.max
+
 abbrev pub HeldBox : Extent3d → ℚ → Type 0
 HeldBox e M = Held e.min.x M × Held e.min.y M × Held e.min.z M × Held e.max.x M × Held e.max.y M × Held e.max.z M
 
--- The bound is not too small and not too large for the squares.
+-- The size of the largest coordinate is not too small and not too large for the squares. The proofs use it, not the clause: the
+-- code keeps each pair of boxes with a larger coordinate.
 abbrev pub Room : ℚ → Type 0
-Room M = (1 // (2 ^ 400) ≤ M) × (M ≤ nat (2 ^ 200))
+Room M = (1 // (2 ^ 449) ≤ M) × (M ≤ nat (2 ^ 502))
 
 abbrev pub dots : Spot → Spot → ℚ
 dots a b = a.x * b.x + a.y * b.y + a.z * b.z
@@ -57,121 +62,135 @@ arrow_of v = record { x = val v.x; y = val v.y; z = val v.z }
 abbrev pub Within : Spot → ℚ → Type 0
 Within v s = (𝟘 ≤ s) × (dots v v ≤ s * s)
 
--- The part of `h` across the unit direction `n`.
-abbrev pub flat : Spot → Spot → Spot
-flat n h = less h (times (dots h n) n)
-
--- The part of `h` in the plane of two unit directions that are square to each other
-abbrev pub planed : (n x h : Spot) → Spot
-planed n x h = both (times (dots h n) n) (times (dots h x) x)
-
 -- The fields are finite, and the exact square of the length is within 2^-49 of 1.
 abbrev pub IsDirection : Vec3 Float → Type 0
 IsDirection n = FiniteV n × IsNearUnit n
 
--- The margin for the rounding
-abbrev pub slack : ℚ → ℚ
-slack M = 1 // (2 ^ 46) * M
+-- Each field has a size of at most 2^124.
+abbrev pub Modest : Vec3 Float → Type 0
+Modest n = Held n.x (nat (2 ^ 124)) × Held n.y (nat (2 ^ 124)) × Held n.z (nat (2 ^ 124))
 
--- The margin of the operations around an axis: they have more steps, and a direction that is not exactly a unit vector
--- makes their distances wrong by a part of the size.
-abbrev pub turned_slack : ℚ → ℚ
-turned_slack M = 1 // (2 ^ 45) * M
+-- The vector `h` is at most `w` from the line along `n`. The length of `n` has no effect.
+abbrev pub NearLine : (n h : Spot) → ℚ → Type 0
+NearLine n h w = (t : ℚ) × Within (less h (times t n)) w
 
--- The vector is not shorter than the number.
-abbrev pub Beyond : Spot → ℚ → Type 0
-Beyond v w = (s : ℚ) → Within v s → w ≤ s
+-- The part of `h` along `n` is at most `w`. The length of `n` has no effect.
+abbrev pub SameHeight : (n h : Spot) → ℚ → Type 0
+SameHeight n h w = dots h n * dots h n ≤ w * w * dots n n
 
--- The first vector is at most `w` longer than the second.
-abbrev pub Longer : Spot → Spot → ℚ → Type 0
-Longer v v' w = (s : ℚ) → Within v' s → Within v (s + w)
+-- The distances of two points from the axis along `n` through `o` agree within `w`: when `p` is within `s` of the axis, `q` is
+-- within `s + w` of it, and the reverse.
+abbrev pub AsFar : (n o p q : Spot) → ℚ → Type 0
+AsFar n o p q w =
+    ((s : ℚ) → NearLine n (less p o) s → NearLine n (less q o) (s + w)) × ((s : ℚ) → NearLine n (less q o) s → NearLine n (less p o) (s + w))
 
--- `far` is better than the best square, with the margin and the tolerance. Infinity is the square before the first solution.
-abbrev pub Improves : (tol best : Float) → (M far : ℚ) → Type 0
-Improves tol best M far =
-    (best ≡ inf false) ⊎ (IsFinite best × (held : ℚ) × (𝟘 ≤ held) × (held * held ≤ val best) × (far + slack M ≤ held + val tol))
+-- The signed length of `v` along `f` is at most `w`. With `x * abs x`, which goes up with `x`, no root is necessary.
+abbrev pub AlongAtMost : (f v : Spot) → ℚ → Type 0
+AlongAtMost f v w = dots v f * abs (dots v f) ≤ w * abs w * dots f f
 
-abbrev pub Exceeds : (tol best : Float) → (M far : ℚ) → Type 0
-Exceeds tol best M far = IsFinite best × (held : ℚ) × (𝟘 ≤ held) × (val best ≤ held * held) × (held + slack M ≤ far + val tol)
+-- The direction in the plane across the normal: the part of `d` across `n`, times the square of the length of `n`
+abbrev pub inward : (n d : Spot) → Spot
+inward n d = crossed n (crossed d n)
 
--- The square of `held` with the sign of `held` is not above the best one.
-abbrev pub SignedRoot : (best : Float) → (held : ℚ) → Type 0
-SignedRoot best held = ((𝟘 ≤ held) × (held * held ≤ val best)) ⊎ ((held ≤ 𝟘) × (neg (held * held) ≤ val best))
+-- The vector `h` goes out of the plane of the two directions by at most `w`.
+abbrev pub InPlane : (n d h : Spot) → ℚ → Type 0
+InPlane n d h w = let k : Spot = crossed d n in dots h k * dots h k ≤ w * w * dots k k
 
-abbrev pub ImprovesSigned : (tol best : Float) → (M along : ℚ) → Type 0
-ImprovesSigned tol best M along =
-    (best ≡ inf false) ⊎ (IsFinite best × (held : ℚ) × SignedRoot best held × (along + 2 // 1 * slack M ≤ held + val tol))
+-- The point `e + s (p - e)` of the line from the eye `e` through `p`
+abbrev pub seen : (e : Spot) → (s : ℚ) → (p : Spot) → Spot
+seen e s p = both e (times s (less p e))
 
--- The first test of the operations with a normal and a direction has a fixed limit of 1e-6 for the difference of two squares.
--- The rounding uses a part of it, which grows with the square of the size, and the distance from the plane uses a part.
--- For a pair in the plane, `M` can be 4600.
-abbrev pub FitsLimit : (M off : ℚ) → Type 0
-FitsLimit M off = nat 5000000 * (off * M) + 1 // 4600 * M * (1 // 4600 * M) ≤ 𝟙
+abbrev pub OnPlane : (o n p : Spot) → Type 0
+OnPlane o n p = dots (less p o) n ≡ 𝟘
 
--- The operation with a normal and a direction: the two are unit vectors, and the computed vector across them is one too.
--- The pair is at most `off` out of the plane of the normal and the direction.
-abbrev pub IsBeside : (n d : Vec3 Float) → (M off : ℚ) → (p q : Spot) → Type 0
-IsBeside n d M off p q =
-    IsDirection n × IsDirection d × IsDirection (cross d n) × FitsLimit M off
-    × Sized (dots (less q p) (crossed (arrow_of d) (arrow_of n))) off
+-- ---- The best value
 
--- The margin of two projections. These operations do not use the tolerance.
-abbrev pub wide_slack : ℚ → ℚ
-wide_slack M = 1 // (2 ^ 45) * M
+-- The best value is a square. The float `v` stands for its root: the rounded square of `v` is not above the best value. Each best
+-- value of 0 or more has such floats, and the largest one is the best choice. A caller has the best value from its own solver, as
+-- the square of the distance of the best solution, after at most two roundings. Thus the true distance can be larger than `v` by
+-- two units in the last place.
+abbrev pub rounded_up : ℚ → ℚ
+rounded_up v = v + 1 // (2 ^ 52) * abs v
 
-abbrev pub ImprovesPlain : (best : Float) → (M far : ℚ) → Type 0
-ImprovesPlain best M far =
-    (best ≡ inf false) ⊎ (IsFinite best × (held : ℚ) × (𝟘 ≤ held) × (held * held ≤ val best) × (far + wide_slack M ≤ held))
+-- The distance `far` is not worse than the best one by more than the tolerance. Infinity is the value before the first solution.
+abbrev pub Improves : (tol best : Float) → (far : ℚ) → Type 0
+Improves tol best far =
+    (best ≡ inf false) ⊎ ((v : Float) × IsFinite v × (𝟘 ≤ val v) × T (le (v ⊛ v) best) × (far ≤ rounded_up (val v) + val tol))
 
--- The projections of a pair that is out of the plane can be nearer to each other than the pair.
-abbrev pub ExceedsPlain : (best : Float) → (M off far : ℚ) → Type 0
-ExceedsPlain best M off far = IsFinite best × (held : ℚ) × (𝟘 ≤ held) × (val best ≤ held * held) × (held + wide_slack M + off ≤ far)
+-- The same for the largest distance: the best value is not above the square of `v`. The value before the first solution is 0.
+abbrev pub Exceeds : (tol best : Float) → (far : ℚ) → Type 0
+Exceeds tol best far = (v : Float) × IsFinite v × (𝟘 ≤ val v) × T (le best (v ⊛ v)) × (val v ≤ far + 1 // (2 ^ 52) * val v + val tol)
 
--- The operation that also finds the sign of the distance has two times the margin.
-abbrev pub ImprovesSignedPlain : (best : Float) → (M along : ℚ) → Type 0
-ImprovesSignedPlain best M along =
-    (best ≡ inf false) ⊎ (IsFinite best × (held : ℚ) × SignedRoot best held × (along + 2 // 1 * wide_slack M ≤ held))
+-- The best value of a signed distance is the square with the sign of the distance.
+abbrev pub ImprovesSigned : (tol best : Float) → (along : ℚ) → Type 0
+ImprovesSigned tol best along =
+    (best ≡ inf false) ⊎ ((v : Float) × IsFinite v × T (le (v ⊛ size_of v) best) × (along ≤ rounded_up (val v) + val tol))
 
+-- ---- The pairs that count
+
+-- The directions of `UnitVec3` are unit vectors within the rounding of `UnitVec3::new`, which makes them. The direction of
+-- `Rayfire` and the axis of `SignedPivotMinimize` are `Vec3`, and their documents ask for a unit vector: without it, the test can
+-- refuse a pair that counts (`proofs/Limits.antt`).
 -- What a pair of points is, when the test must keep the boxes. A ray starts at the lowest corner of the first box.
--- `Rayfire` has a promise only for a unit direction. The test compares the parameter of the ray, which counts lengths of the
--- direction, with the radius of the sphere and the tolerance, which are distances. With a shorter direction it can refuse
--- a box that holds the start of the ray: `proofs.Limits` has an example. The directed operations give the same answer for
--- each tolerance, thus their pairs must be better than the best one with no help of the tolerance.
-abbrev pub Counts : Operation → (tol best : Float) → (M : ℚ) → (start p q : Spot) → Type 0
-Counts (Operation.ProjectedIntersect n) tol _ M _ p q =
-    IsDirection n.field-0 × (w : ℚ) × Within (flat (arrow_of n.field-0) (less q p)) w × (w + slack M ≤ val tol)
-Counts (Operation.ProjectedMinimize n) tol best M _ p q =
-    IsDirection n × (w : ℚ) × Within (flat (arrow_of n) (less q p)) w × Improves tol best M w
-Counts (Operation.ProjectedMaximize n) tol best M _ p q =
-    IsDirection n × (w : ℚ) × Beyond (flat (arrow_of n) (less q p)) w × Exceeds tol best M w
-Counts (Operation.SignedPivotMinimize axis pivot) tol _ M _ p q =
-    IsDirection axis × HeldPoint pivot M
-    × (let v : Spot → Spot = λ s. flat (arrow_of axis) (less s (spot_of pivot)) in
-      (w : ℚ) × Longer (v p) (v q) w × Longer (v q) (v p) w × (w + turned_slack M ≤ val tol))
-Counts (Operation.Signed3dDirectedMinimize d) tol best M _ p q =
-    IsDirection d
-    × (w : ℚ) × Within (flat (arrow_of d) (less q p)) w × (w + slack M ≤ val tol)
-    × ImprovesSigned tol best M (dots (less q p) (arrow_of d))
-Counts (Operation.Rayfire d) tol best M start _ q =
-    let along : ℚ = dots (less q start) (arrow_of d) in
-    IsDirection d
-    × (w : ℚ) × Within (flat (arrow_of d) (less q start)) w × (w + slack M ≤ val tol) × (slack M ≤ along) × Improves tol best M along
-Counts (Operation.DirectedMinimize n d) _ best M _ p q =
-    (off : ℚ) × IsBeside n d M off p q × (w : ℚ) × Within (flat (arrow_of n) (less q p)) w × ImprovesPlain best M w
-Counts (Operation.DirectedMaximize n d) _ best M _ p q =
-    (off : ℚ) × IsBeside n d M off p q × (w : ℚ) × Beyond (flat (arrow_of n) (less q p)) w × ExceedsPlain best M off w
-Counts (Operation.SignedDirectedMinimize n d) _ best M _ p q =
-    (off : ℚ) × IsBeside n d M off p q × IsNearSquare n d × ImprovesSignedPlain best M (dots (less q p) (arrow_of d))
-Counts (Operation.RotatedProjectedIntersect o n x) tol _ M _ p q =
-    IsDirection n.field-0 × IsDirection x.field-0 × IsNearSquare n.field-0 x.field-0 × HeldPoint o M
-    × (w : ℚ) × Within (planed (arrow_of n.field-0) (arrow_of x.field-0) (less q p)) w × (w + turned_slack M ≤ val tol)
--- `PerspectiveIntersect` has no promise: its test refuses boxes with a common projected point. `proofs.Eye` has an example.
+abbrev pub Counts : Operation → (tol best : Float) → (start p q : Spot) → Type 0
+Counts (Operation.ProjectedIntersect n) tol _ _ p q =
+    IsDirection n.field-0 × NearLine (arrow_of n.field-0) (less q p) (val tol)
+-- The objective is the distance across the normal times the square of the length of the normal.
+Counts (Operation.ProjectedMinimize n) tol best _ p q =
+    let N : Spot = arrow_of n in
+    FiniteV n × (w : ℚ) × NearLine N (less q p) w × Improves tol best (dots N N * w)
+Counts (Operation.ProjectedMaximize n) tol best _ p q =
+    let N : Spot = arrow_of n in
+    FiniteV n × (w : ℚ) × ((s : ℚ) → NearLine N (less q p) s → w ≤ s) × Exceeds tol best (dots N N * w)
+-- The direction can have each length. With one that is too short or too long for the test, the code keeps the pair.
+Counts (Operation.Signed3dDirectedMinimize d) tol best _ p q =
+    let D : Spot = arrow_of d in
+    FiniteV d × NearLine D (less q p) (val tol)
+      × (w : ℚ) × AlongAtMost D (less q p) w × ImprovesSigned tol best w
+-- The point `q` is beside the ray by at most the tolerance, at the distance `along` from the start. It is not behind the start:
+-- the tolerance does not hold there, because the solution of the solver has a parameter of 0 or more.
+Counts (Operation.Rayfire d) tol best start _ q =
+    let D : Spot = arrow_of d in
+    IsDirection d × (along : ℚ) × (dots (less (less q start) (times along D)) D ≡ 𝟘) × (𝟘 ≤ along)
+      × Within (less (less q start) (times along D)) (val tol) × Improves tol best along
+-- The distances of the two points from the axis agree within the tolerance. With different distances, no turn about the axis
+-- brings one point onto the other one.
+Counts (Operation.SignedPivotMinimize n o) tol _ _ p q =
+    IsDirection n × FiniteP o × AsFar (arrow_of n) (spot_of o) p q (val tol)
+-- The two points are at the same height along the axis and at the same distance from it, each within the tolerance. Then a turn
+-- about the axis brings one point near the other one. The third field only places the picture: nothing here depends on it.
+Counts (Operation.RotatedProjectedIntersect o n _) tol _ _ p q =
+    IsDirection n.field-0 × FiniteP o × SameHeight (arrow_of n.field-0) (less q p) (val tol)
+      × AsFar (arrow_of n.field-0) (spot_of o) p q (val tol)
+-- The two points are in one plane of the normal and the direction, within the tolerance. The objective is the distance in that
+-- plane across the normal: with its sign, or without it. The two vectors can have each angle, and each length with fields of at most
+-- 2^124: with a very short one, or with two that are almost along one line, the code keeps each pair. A caller has unit vectors.
+Counts (Operation.DirectedMinimize n d) tol best _ p q =
+    let v : Spot = less q p in let f : Spot = inward (arrow_of n) (arrow_of d) in
+    Modest n × Modest d × InPlane (arrow_of n) (arrow_of d) v (val tol)
+      × (w : ℚ) × (𝟘 ≤ w) × (dots v f * dots v f ≤ w * w * dots f f) × Improves tol best w
+Counts (Operation.DirectedMaximize n d) tol best _ p q =
+    let v : Spot = less q p in let f : Spot = inward (arrow_of n) (arrow_of d) in
+    Modest n × Modest d × InPlane (arrow_of n) (arrow_of d) v (val tol)
+      × (w : ℚ) × (𝟘 ≤ w) × (w * w * dots f f ≤ dots v f * dots v f) × Exceeds tol best w
+Counts (Operation.SignedDirectedMinimize n d) tol best _ p q =
+    let v : Spot = less q p in
+    Modest n × Modest d × InPlane (arrow_of n) (arrow_of d) v (val tol)
+      × (w : ℚ) × AlongAtMost (inward (arrow_of n) (arrow_of d)) v w × ImprovesSigned tol best w
+-- The perspective images of the two points, on the plane of `o` and `n` and seen from the eye, agree within the tolerance. The
+-- numbers `s` and `t` tell where the lines from the eye through the points meet the plane. A point of the plane through the eye
+-- has no image. If the eye is in the plane of the images too, each point of the line is an image of it, and the code keeps the pair.
+Counts (Operation.PerspectiveIntersect o n eye) tol _ _ p q =
+    let N : Spot = arrow_of n.field-0 in let E : Spot = spot_of eye in
+    IsDirection n.field-0 × FiniteP o × FiniteP eye
+      × (s : ℚ) × (t : ℚ) × OnPlane (spot_of o) N (seen E s p) × OnPlane (spot_of o) N (seen E t q)
+      × Within (less (seen E t q) (seen E s p)) (val tol)
 -- The operations of `Safe` have their promises there.
-Counts _ _ _ _ _ _ _ = ⊥
+Counts _ _ _ _ _ _ = ⊥
 
--- `false` only if no pair of points of the first two boxes counts.
+-- `false` only if no pair of points of the first two boxes counts, for finite boxes and tolerances of each size.
 abbrev pub KeepsPairs : Operation → (tol best : Float) → List Extent3d → (answer : Bool) → Type 0
 KeepsPairs op tol best (a ∷ b ∷ _) answer =
-    answer ≡ false → (M : ℚ) → Room M → HeldBox a M → HeldBox b M → Held tol M
-    → (p q : Spot) → InBox a p → InBox b q → Counts op tol best M (spot_of a.min) p q → ⊥
+    answer ≡ false → FiniteBox a → FiniteBox b → IsFinite tol × (𝟘 ≤ val tol)
+    → (p q : Spot) → InBox a p → InBox b q → Counts op tol best (spot_of a.min) p q → ⊥
 KeepsPairs _ _ _ _ _ = Unit {0}

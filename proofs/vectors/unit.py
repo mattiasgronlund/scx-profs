@@ -46,6 +46,8 @@ UNIT = Unit(
         ("lib", "<UnitVec3 as Mul<f64>>::mul"): "vector3d",
         ("lib", "Vec3::is_finite"): "vector3d",
         ("lib", "Vec3::length_squared"): "vector3d",
+        ("lib", "Vec3::is_zero"): "vector3d",
+        ("lib", "Vec2::is_zero"): "vector2d",
         ("lib", "Vec3::length"): "vector3d",
         ("lib", "Vec3::normalized"): "vector3d",
         ("lib", "Vec3::normalized_overflowing"): "vector3d",
@@ -330,16 +332,9 @@ UNIT = Unit(
         ("lib", "<f64 as FloatTests>"): "impl FloatTests for f64 { fn is_finite(self) -> bool { self.abs() < f64::INFINITY } }",
     },
     helpers={
-        **{
-            ("lib", f"fn {v}::is_zero"): "it is the same as in Rust, and its parameter `tol` has the name of a module that the Rust file imports"
-            for v in ("Vec2", "Vec3")
-        },
         ("lib", "const AXIS_TOLERANCE"): "`UnitVec3::checked` uses it. It has the value `MaybeNan::new(8.0 * f64::EPSILON)`",
     },
     left_out={
-        "vector2d": ("fn Vec2::is_zero",),
-        "vector3d": ("fn Vec3::is_zero",),
-        "tol": tuple(f"<{n} as ScaledZero>" for n in ("Extent3d",)),
         "math": (
             "<ArcRefusal as core::fmt::Display>",
             "<ArcRefusal as std::error::Error>",

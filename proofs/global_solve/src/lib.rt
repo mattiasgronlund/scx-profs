@@ -9,7 +9,7 @@ use core::num::MaybeNan;
 
 use budget::{Budget, Stop};
 use errors::solve::{SolveError, SolveFailure};
-use extents::Extent3d;
+use extents::{Extent3d, SphereBound};
 use geom::plane::point_project_to_plane;
 use ranges::{FloatTests, is_zero};
 use solution::{
@@ -912,33 +912,24 @@ fn closest_t(p: Point3, v: Vec3, q: Point3) -> Real
 }
 
 #[total]
-fn unit_or_z(v: Vec3) -> Vec3
-    ensures { result ≡ specs.unit_else_z v }
-{
-    v.normalized().map_or(Vec3::Z, |u| *u)
-}
-
-#[total]
-fn max_projected_radius_sq(
+fn image_radius(
     center: Point3,
-    dirs: [Vec3; 2],
     radius: Real,
     view: (Point3, Vec3, Point3),
-) -> Real
-    ensures { result ≡ specs.widest center view (specs.offsets dirs radius) specs.nought }
+    pad: Real,
+) -> Option<Real>
+    ensures { result ≡ specs.image_radius view pad center radius }
 {
-    let [d1, d2] = dirs;
     let (plane_point, normal, eye) = view;
-    let mut max_sq = ZERO;
-    for offset in [d1 * radius, -d1 * radius, d2 * radius, -d2 * radius] {
-        // (solidcore WR-608: the vector form already adds its base to the offset)
-        let r = offset.perspective_project_to_plane(center, plane_point, normal, eye);
-        let r_sq = r.length_squared();
-        if r_sq > max_sq {
-            max_sq = r_sq;
-        }
+    let away = center - eye;
+    let depth = away.dot(normal).abs();
+    let radius = radius + pad;
+    let clear = depth - radius;
+    if !(clear > pad) {
+        return None;
     }
-    max_sq
+    let height = (plane_point - eye).dot(normal).abs() + pad;
+    Some((height * (radius / clear) + pad) * (away.length() / depth))
 }
 
 #[must_use]
@@ -962,6 +953,53 @@ pub fn may_contain(op: &Operation, boxes: &[Extent3d], tolerance: Real, best_sq:
         Operation::Maximize => farthest_may_beat(b0, b1, tol, best_sq),
         _ => may_contain_two(op, boxes, b0, b1, tol, best_sq),
     }
+}
+
+const RADIUS_PAD: Real = MaybeNan::new(16.0 * f64::EPSILON);
+
+const DIRECTED_PAD: Real = MaybeNan::new(256.0 * f64::EPSILON);
+
+const LINE_PAD: Real = MaybeNan::new(64.0 * f64::EPSILON);
+
+const AXIS_PAD: Real = MaybeNan::new(128.0 * f64::EPSILON);
+
+const LEAST_SIZE: Real = 1e-135;
+
+const LARGEST_SIZE: Real = 1e150;
+
+#[total]
+fn foot_parameter(p: Point3, v: Vec3, q: Point3) -> Option<Real>
+    ensures { result ≡ specs.foot_parameter p v q }
+{
+    if !(v.length_squared() < 1e200) {
+        return None;
+    }
+    geom::line::line_closest_point(p, v, q)
+}
+
+const LARGEST_VIEW: Real = 1e138;
+
+#[total]
+fn rounding_size(b: &Extent3d) -> Real
+    ensures { result ≡ specs.rounding_size b.now }
+{
+    b.max_dimension().max(LEAST_SIZE)
+}
+
+#[total]
+fn pair_size(b0: &Extent3d, b1: &Extent3d) -> Real
+    ensures { result ≡ specs.pair_size b0.now b1.now }
+{
+    rounding_size(b0).max(rounding_size(b1))
+}
+
+#[total]
+fn enclosing_sphere(b: &Extent3d) -> SphereBound
+    ensures { result ≡ specs.enclosing b.now }
+{
+    let mut s = b.sphere_bound();
+    s.radius += RADIUS_PAD * rounding_size(b);
+    s
 }
 
 #[inline]
@@ -1024,29 +1062,44 @@ fn may_contain_two(
         Operation::ProjectedMinimize { normal } | Operation::ProjectedMaximize { normal } => {
             projected_extreme(op.maximizes(), normal, b0, b1, tol, best_sq)
         }
-        Operation::ProjectedIntersect { .. }
-        | Operation::RotatedProjectedIntersect { .. }
-        | Operation::PerspectiveIntersect { .. } => projected_intersect(op, b0, b1, tol),
+        Operation::ProjectedIntersect { .. } | Operation::PerspectiveIntersect { .. } => {
+            projected_intersect(op, b0, b1, tol)
+        }
+        Operation::RotatedProjectedIntersect { point, axis, .. } => {
+            turned_intersect(point, *axis, b0, b1, tol)
+        }
         Operation::DirectedMinimize { normal, direction }
         | Operation::SignedDirectedMinimize { normal, direction }
         | Operation::DirectedMaximize { normal, direction } => {
-            directed(op, normal, direction, b0, b1, best_sq)
+            directed(op, normal, direction, b0, b1, tol, best_sq)
         }
         Operation::SignedPivotMinimize { axis, pivot } => {
             // the distances of the sphere centres from the pivot axis differ by more than
             // the radii: no pivot brings one sphere onto the other
-            let s1 = b0.sphere_bound();
-            let s2 = b1.sphere_bound();
+            let s1 = enclosing_sphere(b0);
+            let s2 = enclosing_sphere(b1);
             let v1 = axis.cross(s1.center - pivot).cross(axis);
             let v2 = axis.cross(s2.center - pivot).cross(axis);
+            let size = pair_size(b0, b1).max(pivot.max_dimension());
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            let tol = tol + AXIS_PAD * size;
             !((v1.length() - v2.length()).abs() - tol > s1.radius + s2.radius)
         }
         Operation::Rayfire { direction } => rayfire(direction, b0, b1, tol, best_sq),
         Operation::Signed3dDirectedMinimize { direction } => {
-            let s1 = b0.sphere_bound();
-            let s2 = b1.sphere_bound();
-            let t = closest_t(s1.center, direction, s2.center);
+            let s1 = enclosing_sphere(b0);
+            let s2 = enclosing_sphere(b1);
+            let size = pair_size(b0, b1);
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            let Some(t) = foot_parameter(s1.center, direction, s2.center) else {
+                return true;
+            };
             let closest = s1.center + t * direction;
+            let tol = tol + LINE_PAD * size.max(tol);
             // the spheres do not meet along the direction
             if closest.distance(s2.center) > s1.radius + s2.radius + tol {
                 return false;
@@ -1083,10 +1136,10 @@ fn projected_extreme(
     tol: Real,
     best_sq: Real,
 ) -> bool
-    ensures { result ≡ specs.projected_extreme maximizes normal tol best_sq (specs.sphere b0.now) (specs.sphere b1.now) }
+    ensures { result ≡ specs.projected_extreme maximizes normal tol best_sq b0.now b1.now }
 {
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     let scale = normal.dot(normal);
     if scale <= 0.0 || !scale.is_finite() {
         return true;
@@ -1095,7 +1148,13 @@ fn projected_extreme(
     let Some(projected) = point_project_to_plane(s2.center, s1.center, normal) else {
         return true;
     };
+    let size = pair_size(b0, b1);
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
     let centres = s1.center.distance(projected) * scale;
+    // the tolerance is in the objective's units, and so is the margin
+    let tol = tol + LINE_PAD * (size * scale).max(tol);
     let r1 = s1.radius * scale + tol;
     let r2 = s2.radius * scale;
     let bound = if maximizes {
@@ -1115,25 +1174,29 @@ fn projected_extreme(
 }
 
 #[total]
-fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: Real) -> bool
-    ensures { result ≡ specs.projected_intersect op.now tol (specs.sphere b0.now) (specs.sphere b1.now) }
+fn turned_intersect(point: Point3, axis: Vec3, b0: &Extent3d, b1: &Extent3d, tol: Real) -> bool
+    ensures { result ≡ specs.turned_intersect point axis tol b0.now b1.now }
 {
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
+    let size = pair_size(b0, b1).max(point.max_dimension());
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
+    let apart = (s2.center - s1.center).dot(axis).abs();
+    !(apart - s1.radius - s2.radius > tol + AXIS_PAD * size)
+}
+
+#[total]
+fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: Real) -> bool
+    ensures { result ≡ specs.projected_intersect op.now tol b0.now b1.now }
+{
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     // the tolerance goes on one radius
     let mut r1 = s1.radius + tol;
     let mut r2 = s2.radius;
     let (p1, p2) = match *op {
-        Operation::RotatedProjectedIntersect {
-            point,
-            axis,
-            x_axis,
-        } => (
-            s1.center
-                .rotate_project_point_to_plane(point, *axis, *x_axis),
-            s2.center
-                .rotate_project_point_to_plane(point, *axis, *x_axis),
-        ),
         Operation::PerspectiveIntersect {
             plane_point,
             normal,
@@ -1146,24 +1209,30 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: Real) 
             let p2 = s2
                 .center
                 .perspective_project_point_to_plane(plane_point, n, eye);
-            // a sphere projects to an ellipse: bound its largest radius
-            let dirs = |c: Point3| -> [Vec3; 2]
-                ensures { result ≡ specs.across eye.now n.now c }
-            {
-                let eye_vec = c - eye;
-                let d1 = unit_or_z(eye_vec.cross(n)); // across the eye vector and the normal
-                let d2 = unit_or_z(d1.cross(eye_vec)); // across the eye vector, in the normal's plane
-                [d1, d2]
-            };
-            r1 -= tol;
+            let size = pair_size(b0, b1)
+                .max(tol)
+                .max(plane_point.max_dimension())
+                .max(eye.max_dimension());
+            if !(size < LARGEST_VIEW) {
+                return true;
+            }
             let view = (plane_point, n, eye);
-            let max1 = max_projected_radius_sq(s1.center, dirs(s1.center), r1, view);
-            let max2 = max_projected_radius_sq(s2.center, dirs(s2.center), r2, view);
-            r1 = sqrt(max1) + tol;
-            r2 = sqrt(max2);
+            let pad = AXIS_PAD * size;
+            let image1 = image_radius(s1.center, s1.radius, view, pad);
+            let image2 = image_radius(s2.center, s2.radius, view, pad);
+            let (Some(image1), Some(image2)) = (image1, image2) else {
+                return true;
+            };
+            r1 = image1 + tol;
+            r2 = image2;
             (p1, p2)
         }
         Operation::ProjectedIntersect { normal } => {
+            let size = pair_size(b0, b1);
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            r1 += LINE_PAD * size;
             match point_project_to_plane(s2.center, s1.center, *normal) {
                 Some(p2) => (s1.center, p2),
                 None => return true,
@@ -1181,22 +1250,33 @@ fn directed(
     direction: Vec3,
     b0: &Extent3d,
     b1: &Extent3d,
+    tol: Real,
     best_sq: Real,
 ) -> bool
-    ensures { result ≡ specs.directed op.now normal direction best_sq (specs.sphere b0.now) (specs.sphere b1.now) }
+    ensures { result ≡ specs.directed op.now normal direction tol best_sq b0.now b1.now }
 {
     // a plane through one centre whose normal is across the direction: the other centre is
     // farther from it than the radii
     let plane_normal = direction.cross(normal);
-    let s1 = b0.sphere_bound();
-    let s2 = b1.sphere_bound();
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
     // a direction along the normal, or a normal too short, prunes nothing (upstream's NaN
     // projection fails every test below)
     let Some(proj) = point_project_to_plane(s2.center, s1.center, plane_normal) else {
         return true;
     };
-    let sum = s1.radius + s2.radius;
-    if proj.distance_squared(s2.center) > sum * sum + EFF_ZERO_SQRT {
+    // one over the sine of the angle between the direction and the normal: the rounding of
+    // the cross product turns the plane by up to this many roundings
+    let spread =
+        sqrt(direction.length_squared() * normal.length_squared() / plane_normal.length_squared());
+    let size = pair_size(b0, b1).max(tol);
+    // a spread below 0.5 is an underflow or an overflow, and the squares of a larger size can
+    // overflow
+    if !(spread > 0.5 && size < LARGEST_SIZE) {
+        return true;
+    }
+    let reach = s1.radius + s2.radius + tol + DIRECTED_PAD * size * spread;
+    if proj.distance_squared(s2.center) > reach * reach {
         return false;
     }
     // then onto the projection plane through the first centre
@@ -1211,15 +1291,15 @@ fn directed(
             } else {
                 v.length()
             };
-            let min = along - s1.radius - s2.radius;
+            let min = along - reach;
             !(min * min.abs() > best_sq)
         }
         Operation::DirectedMinimize { .. } => {
-            let min = proj.distance(s1.center) - s1.radius - s2.radius;
+            let min = proj.distance(s1.center) - reach;
             !(min > 0.0 && min * min > best_sq)
         }
         Operation::DirectedMaximize { .. } => {
-            let max = proj.distance(s1.center) + s1.radius + s2.radius;
+            let max = proj.distance(s1.center) + reach;
             !(max * max < best_sq)
         }
         _ => true,
@@ -1228,18 +1308,27 @@ fn directed(
 
 #[total]
 fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: Real, best_sq: Real) -> bool
-    ensures { result ≡ specs.rayfire direction tol best_sq b0.now.min b1.now }
+    ensures { result ≡ specs.rayfire direction tol best_sq b0.now b1.now }
 {
     let start = b0.min();
-    let s = b1.sphere_bound();
-    let t = closest_t(start, direction, s.center);
+    let s = enclosing_sphere(b1);
+    // the size includes the start, a corner of the first box
+    let size = pair_size(b0, b1);
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
+    let Some(t) = foot_parameter(start, direction, s.center) else {
+        return true;
+    };
     let closest = start + t * direction;
+    let margin = LINE_PAD * size;
+    let tol = tol + margin;
     // the sphere misses the line
     if closest.distance(s.center) > s.radius + tol {
         return false;
     }
     // the sphere is behind the start
-    if t + s.radius < 0.0 {
+    if t + s.radius + margin < 0.0 {
         return false;
     }
     // the sphere is farther along than the best
