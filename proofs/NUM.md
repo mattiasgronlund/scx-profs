@@ -130,7 +130,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
   period 2, gives no [2.5, 3]). Only tests call it.
 - `Extent1d::contains_periodic_value`: 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-boolean` and `scx-local` call it with angles, where this cannot
-  occur. For an interval longer than the period, the distance to the maximum can be below -period.
+  occur. For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
+  wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. No clause says what `contained: false` means, and the contract
+  of `are_disjoint_periodic` is only the formula of the code.
 - `ParamDomain::negated`: "exact" is false by a rounding (the end is a rounded sum). `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
   extreme periods. The report of the lane `ext1` has each case.
 - `Extent1d::snap_value` gives 5 for [0, 1], v = 5 and a tolerance that is negative or NaN, and with a tolerance above half of the length it can take the farther end.
