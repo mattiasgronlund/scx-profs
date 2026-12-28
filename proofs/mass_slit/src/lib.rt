@@ -11,7 +11,10 @@ use interval::Ivl;
 use mass_strip::past::Past;
 use mass_strip::{either_way, intersect, strays};
 
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from Rattle.interval.types use Ivl };
 ghost { from native.List use get_elem? };
+ghost { from std.List use List };
 ghost { from std.Bool use Bool };
 ghost { from std.Option use some };
 
@@ -454,5 +457,211 @@ pub mod slits {
         } else {
             Ivl::new(round_down(v.lo - pad), round_up(v.hi + pad))
         }
+    }
+}
+
+/// The value of one strip cell: `strip_value`. The calls that the repair does not change are functions of the traits `Lined` and `Memo`.
+pub mod strip {
+    use core::num::MaybeNan;
+
+    use interval::Ivl;
+
+    use mass_joins::middle;
+    use mass_strip::breaks::{Curve2, Spline, line_hits};
+    use mass_strip::past::seam::Flux;
+    use mass_strip::past::{Patch, PatchFail, Point2, crude_value, norm};
+    use mass_strip::strip::Lined;
+    use mass_strip::{Dir, intersect};
+
+    use super::slits::{Cut, Slits, overrun};
+    use super::{Real, ZERO, formula_value, past_value};
+
+    const ONE: Real = 1.0;
+
+    const STRIP_ORDER: usize = 4;
+
+    #[derive(Clone, Copy)]
+    pub struct Point3 {
+        x: Real,
+        y: Real,
+        z: Real,
+    }
+
+    /// What a use's strip closes onto.
+    #[derive(Clone, Copy)]
+    pub enum Target<E> {
+        Curve(E),
+        Point(Point3),
+    }
+
+    pub struct Strip<N, E> {
+        pcurve: Curve2<N>,
+        edge: Target<E>,
+        reach: Real,
+        sign: Real,
+    }
+
+    pub struct FaceData<Surface, N, E> {
+        face: Surface,
+        weight: Real,
+        slits: Slits,
+        strips: Vec<Strip<N, E>>,
+    }
+
+    pub struct Set<Surface, N, E> {
+        faces: Vec<FaceData<Surface, N, E>>,
+        flux: Flux,
+    }
+
+    pub struct Cell {
+        t0: Real,
+        t1: Real,
+        depth: u32,
+        value: Ivl,
+        rem: Real,
+        split_t: bool,
+    }
+
+    fn crosses<level l, Surface: Lined<l>>(s: &Surface, dir: Dir, x: Ivl) -> bool
+    where l >= 1, logic l,
+        ensures { result ≡ Surface-Lined.Crossed s.now dir x }
+    {
+        s.has_line(dir, x)
+    }
+
+    fn torn<level l, Surface: Lined<l>>(s: &Surface, dir: Dir, x: Ivl) -> bool
+    where l >= 1, logic l,
+        ensures { result ≡ Surface-Lined.Torn s.now dir x }
+    {
+        s.has_tear(dir, x)
+    }
+
+    /// The series of the curves, through the recent sets, and the bounds that `strip_value` makes of them.
+    pub trait Memo<level l, Surface, N, E>
+    where l >= 1, logic l,
+    {
+        ghost Series: { specs.Curve2 N → Ivl → ℕ → List (List Ivl) → Type 0 };
+        ghost Edges: { types.strip-Target E → Ivl → ℕ → List (List Ivl) → Type 0 };
+        ghost Knots: { types.strip-Target E → specs.Float → specs.Float → Bool };
+        ghost Largest: { Surface → types.slits-Slits → specs.Curve2 N → types.strip-Target E → Ivl → ℕ → Ivl × Ivl → Type 0 };
+        ghost Taylors: { Surface → specs.Curve2 N → types.strip-Target E → specs.Float × specs.Float → ℕ → specs.Patch → Ivl × Ivl × Ivl → Type 0 };
+        ghost Ruled: { Surface → specs.Curve2 N → types.strip-Target E → specs.Float × specs.Float → ℕ → specs.Point2 → specs.Flux → Ivl → Type 0 };
+
+        fn coeffs(&mut self, p: &Curve2<N>, t: Ivl, n: usize) -> Vec<[Ivl; 2]>
+            ensures { Series p.now t n result };
+
+        fn target(&mut self, target: &Target<E>, at: Ivl, n: usize) -> Vec<[Ivl; 3]>
+            ensures { Edges target.now at n result };
+
+        fn knot_inside(&self, target: &Target<E>, t0: Real, t1: Real) -> bool
+            ensures { result ≡ Knots target.now t0 t1 };
+
+        fn largest(&mut self, s: &Surface, slits: &Slits, path: &Curve2<N>, target: &Target<E>, t: Ivl, n: usize) -> Result<(Ivl, Ivl), PatchFail>
+            ensures { (it : _) → result ≡ Ok it → Largest s.now slits.now path.now target.now t n it };
+
+        fn taylor(&mut self, s: &Surface, path: &Curve2<N>, target: &Target<E>, ends: (Real, Real), n: usize, q: &Patch) -> Result<(Ivl, Ivl, Ivl), PatchFail>
+            ensures { (it : _) → result ≡ Ok it → Taylors s.now path.now target.now ends n q.now it };
+
+        fn ruled_part(&mut self, s: &Surface, path: &Curve2<N>, target: &Target<E>, ends: (Real, Real), n: usize, near: Point2, flux: Flux) -> Result<Ivl, PatchFail>
+            ensures { (it : _) → result ≡ Ok it → Ruled s.now path.now target.now ends n near flux it };
+
+        /// `∫ dt^i` over `[dl, dh]`, and `∫ |dt|^i`, for `i <= n`. `mass_sum` has the proof.
+        fn moments(&self, dl: Ivl, dh: Ivl, n: usize) -> (Vec<Ivl>, Vec<Ivl>)
+            ensures { specs.Sizes dl dh n result.1 };
+    }
+
+    /// [`Engine::strip`] without the charge; `coarse` when the pcurve or the edge has a join
+    /// inside the cell, where `D` is only continuous and its bound is the Lipschitz one.
+    #[partial]
+    pub fn strip_value<level l, Surface: Cut<l> + Lined<l>, N: Spline<l>, E, M: Memo<l, Surface, N, E>>(
+        set: &Set<Surface, N, E>,
+        memo: &mut M,
+        cell: &mut Cell,
+        at: (usize, usize),
+        coarse: bool,
+    ) -> Result<(), PatchFail>
+    where l >= 1, logic l,
+        ensures {
+            specs.HoldsStrip Surface-Evaluated.partials Surface-Evaluated.Parts Surface-Seamed.Lines Surface-Cut.Cuts Surface-Cut.Long Surface-Cut.net Surface-Seamed.domain Surface-Lined.Crossed Surface-Lined.Torn N-Spline.Degree N-Spline.Joins
+              M-Memo.Series M-Memo.Edges M-Memo.Knots M-Memo.Largest M-Memo.Taylors M-Memo.Ruled set.now at cell.old.t0 cell.old.t1 coarse cell.new.value
+        }
+        ensures none { get_elem? set.now.faces at.0 ≡ None → cell.new ≡ cell.old }
+        ensures no_strip { (f : _) → get_elem? set.now.faces at.0 ≡ Some f → get_elem? f.strips at.1 ≡ None → cell.new ≡ cell.old }
+        ensures ends { (cell.new.t0 ≡ cell.old.t0) × (cell.new.t1 ≡ cell.old.t1) × (cell.new.depth ≡ cell.old.depth) }
+    {
+        let (face, strip) = at;
+        let Some(f) = set.faces.get(face) else {
+            return Ok(());
+        };
+        let Some(st) = f.strips.get(strip) else {
+            return Ok(());
+        };
+        let (fc, w) = (&f.face, f.weight);
+        let (pc, target, reach, sense) = (&st.pcurve, &st.edge, st.reach, st.sign);
+        let (t0, t1) = (cell.t0, cell.t1);
+        let coarse = coarse
+            || (memo.knot_inside(target, t0, t1)
+                && !memo
+                    .target(target, Ivl::new(t0, t1), STRIP_ORDER)
+                    .iter()
+                    .all(|c| c.iter().all(|x| x.is_finite())));
+        let tm = middle(t0, t1);
+        let n = STRIP_ORDER;
+        cell.rem = ZERO;
+        cell.split_t = true;
+        let boxed = Ivl::new(t0, t1);
+        let c = memo.coeffs(pc, boxed, 1);
+        // Where the trim keeps to one side of a cut, `D` is to that side.
+        let [u, v] = f.slits.read(c.first().copied().unwrap_or([Ivl::whole(); 2]));
+        let s = fc;
+        let (dl, dh) = (Ivl::from(t0) - Ivl::from(tm), Ivl::from(t1) - Ivl::from(tm));
+        let (_, abs) = memo.moments(dl, dh, n);
+        let get = |k: usize| abs.get(k).copied().unwrap_or(Ivl::whole());
+        let cp = match target {
+            Target::Curve(_) => {
+                let j = memo.target(target, boxed, 1);
+                norm(j.get(1).copied().unwrap_or([Ivl::whole(); 3]))
+            }
+            Target::Point(_) => Ivl::from(ZERO),
+        };
+        let [du, dv] = c.get(1).copied().unwrap_or([Ivl::whole(); 2]);
+        let tears = torn(s, Dir::U, u) || torn(s, Dir::V, v);
+        let past = overrun(s, (u, v), (du, dv), &f.slits);
+        let step = match &past {
+            Some(p) => p.step,
+            None if [f.slits.slips, f.slits.open] == [[ZERO; 2]; 2] => Ivl::from(ZERO),
+            None => Ivl::whole(),
+        };
+        cell.value = Ivl::whole();
+        let turns = |dir: Dir, x: Ivl, d: Ivl| !(d.lo > ZERO || d.hi < ZERO) && crosses(s, dir, x);
+        let hits = if step.hi > ZERO && (turns(Dir::U, u, du) || turns(Dir::V, v, dv)) {
+            line_hits(pc, t0, t1)
+        } else {
+            ONE
+        };
+        let smooth = !(coarse || tears) && past.as_ref().is_some_and(|p| p.off.hi == ZERO);
+        if !smooth {
+            let (d0, d1) = memo.largest(s, &f.slits, pc, target, boxed, 1)?;
+            let gap = if tears || step.hi > ZERO {
+                d0 * get(0)
+            } else {
+                memo.largest(s, &f.slits, pc, target, Ivl::from(tm), 0)?.0 * get(0) + d1 * get(1)
+            };
+            cell.value = crude_value(step, reach, gap, cp, d0, d1, hits, w);
+        }
+        let Some(past) = past.filter(|_| !(coarse || tears)) else {
+            return Ok(());
+        };
+        let (gap, slope, most) = memo.taylor(s, pc, target, (t0, t1), n, &past.own)?;
+        let ruled = if cell.depth == 0 {
+            Ivl::whole()
+        } else {
+            let part = memo.ruled_part(s, pc, target, (t0, t1), n, past.own.near(), set.flux)?;
+            part * Ivl::from(-sense * w)
+        };
+        let value = formula_value(step, reach, gap, cp, slope, ruled, w);
+        let value = past_value(value, &past, reach, cp, slope, most, (t0, t1), hits, w);
+        cell.value = intersect(cell.value, value);
+        Ok(())
     }
 }
