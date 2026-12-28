@@ -1,0 +1,286 @@
+-- Lists of numbers that are inside a range and in order.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌-◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.alloc.specs.Lists use dedup_onto, repeats
+from Rattle.core.specs.Numbers.F64.Methods use total_cmp
+from Rattle.core.specs.Sequences.Slice use Gets, HasAt
+from Rattle.core.specs.Sequences.Sort use GoesBy, Sorts
+from RattleOwnership.References use RefValue
+from Rattle.mass_patch.specs.Cuts use CutsOf, cuts_true
+from Rattle.core.specs.Traits.Cmp use Greater, IsAtMost, IsSorted, Less, Ordering
+from Rattle.core.specs.Lemmas.Traits.Calls use each_call
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.types use Ivl
+from Rattle.mass_cuts.crate.proofs.Ranks use placed, total_order
+from Rattle.mass_cuts.specs.Lines use Climbs, Every, Inside, IsNumber, LinesAs, LinesIn, SoFar, WithinAs
+from Rattle.mass_cuts.types use Lines
+from Rattle.core.specs.Traits.Iterator use Drains, Mapping, Seeks, Steps
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.mass_rim.specs.Contracts use Tiled
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, is_nan, lt, nan
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?, length, length-append
+from reals.Rational.Rat use ℚ, ◌≤◌, ◌<◌ as ◌<q◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, cond, false, true
+from std.List use List, Perm, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌↔◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One number
+pub inside_finite : (lo hi x : Float) → Inside lo hi x → IsFinite x
+inside_finite lo hi (fin _ _ _) _ = tt
+inside_finite (fin _ _ _) hi (inf true) (l, _) = absurd l
+inside_finite (inf false) hi (inf true) (l, _) = absurd l
+inside_finite (inf true) hi (inf true) (l, _) = absurd l
+inside_finite (nan _ _ _) hi (inf true) (l, _) = absurd l
+inside_finite lo (fin _ _ _) (inf false) (_, h) = absurd h
+inside_finite lo (inf false) (inf false) (_, h) = absurd h
+inside_finite lo (inf true) (inf false) (_, h) = absurd h
+inside_finite lo (nan _ _ _) (inf false) (_, h) = absurd h
+inside_finite lo (fin _ _ _) (nan _ _ _) (_, h) = absurd h
+inside_finite lo (inf _) (nan _ _ _) (_, h) = absurd h
+inside_finite lo (nan _ _ _) (nan _ _ _) (_, h) = absurd h
+
+pub under : (x y : Float) → IsFinite x → IsFinite y → T (lt x y) → val x ≤ val y
+under x y X Y less = let l = (lt_iff x y X Y).0 less in lin l (reify atom) unfold follows in tt
+
+chain : (a b c : ℚ) → a ≤ b → b ≤ c → a ≤ c
+chain a b c h k = lin (h & k) (reify atom) unfold follows in tt
+
+-- A double inside the range
+abbrev pub Kept : (lo hi x : Float) → Type 0
+Kept lo hi x = T (fits binary64 x) × Inside lo hi x
+
+-- ---- Lists
+pub every_append : {P : Float → Type 0} (l m : List Float) → Every P l → Every P m → Every P (l ++ m)
+every_append [] m _ h = h
+every_append (x ∷ l) m (p, g) h = (p, every_append l m g h)
+
+pub every_map : {P Q : Float → Type 0} (l : List Float) → ((x : Float) → P x → Q x) → Every P l → Every Q l
+every_map [] f _ = tt
+every_map (x ∷ l) f (p, g) = (f x p, every_map l f g)
+
+pub every_at : {P : Float → Type 0} (l : List Float) → ((i : ℕ) (x : Float) → get_elem? l i ≡ some x → P x) → Every P l
+every_at [] h = tt
+every_at (x ∷ l) h = (h 0 x refl, every_at l λ i y at. h (suc i) y at)
+
+pub at_every : {P : Float → Type 0} (l : List Float) → Every P l → (i : ℕ) (x : Float) → get_elem? l i ≡ some x → P x
+at_every [] _ i x is = absurd (grind only is)
+at_every {P = P} (y ∷ l) (p, _) zero x is = subst P (some_inj.0 is) p
+at_every (y ∷ l) (_, g) (suc i) x is = at_every l g i x is
+
+climbs_back : (l : List Float) (k : Float) → Climbs l → Every (λ y. val y ≤ val k) l → Climbs (l ++ (k ∷ []))
+climbs_back [] k _ _ = (tt, tt)
+climbs_back (x ∷ l) k (up, more) (one, each) = (every_append l (k ∷ []) up (one, tt), climbs_back l k more each)
+
+one_on : (y : Float) (l : List Float) → length (y ∷ l) - 1 ≡ length l
+one_on y l = omega
+
+all_under : (lo hi : Float) (l : List Float) (k : Float) → Every (Inside lo hi) l → Climbs l → IsFinite k
+    → ((y : Float) → get_elem? l (length l - 1) ≡ some y → T (lt y k)) → Every (λ y. val y ≤ val k) l
+all_under lo hi [] k _ _ _ _ = tt
+all_under lo hi (x ∷ []) k (on, _) _ K last = (under x k (inside_finite lo hi x on) K (last x refl), tt)
+all_under lo hi (x ∷ y ∷ l) k (_, each) ((up, _), more) K last =
+    let last' : (z : Float) → get_elem? (y ∷ l) (length (y ∷ l) - 1) ≡ some z → T (lt z k) =
+      λ z at. last z (subst (λ n. get_elem? (x ∷ y ∷ l) n ≡ some z) (sym (one_on x (y ∷ l))) (subst (λ n. get_elem? (y ∷ l) n ≡ some z) (one_on y l) at)) in
+    let later = all_under lo hi (y ∷ l) k each more K last' in
+    (chain _ _ _ up later.0, later)
+
+-- The loop over the net's own knots takes `k`.
+pub climbs_push : (lo hi : Float) (l : List Float) (k : Float) → Every (Inside lo hi) l → Climbs l → Inside lo hi k
+    → ((y : Float) → get_elem? l (length l - 1) ≡ some y → T (lt y k)) → Every (Inside lo hi) (l ++ (k ∷ [])) × Climbs (l ++ (k ∷ []))
+climbs_push lo hi l k each up on last =
+    (every_append l (k ∷ []) each (on, tt), climbs_back l k up (all_under lo hi l k each up (inside_finite lo hi k on) last))
+
+-- ---- The sort
+sorted_pair : (lo hi x y : Float) → Kept lo hi x → Kept lo hi y → IsAtMost (total_cmp binary64) x y → ¬ ¬ (val x ≤ val y)
+sorted_pair lo hi x y (X, one) (Y, two) most over =
+    most (placed y x (inside_finite lo hi y two, Y) (inside_finite lo hi x one, X) over).1
+
+pub sorted_climbs : (lo hi : Float) (l : List Float) → Every (Kept lo hi) l → IsSorted (total_cmp binary64) l → Climbs l
+sorted_climbs lo hi [] _ _ = tt
+sorted_climbs lo hi (x ∷ l) (on, each) sorted =
+    ( every_at l (λ j y at. let two = at_every l each j y at in
+        ℚ_algebra.stable _ _ (sorted_pair lo hi x y on two (sorted 0 (suc j) x y omega refl at)))
+    , sorted_climbs lo hi l each (λ i j x y less one two. sorted (suc i) (suc j) x y (omega only less) one two) )
+
+-- ---- `dedup`
+pub glue : (now : List Float) (c : Float) (l : List Float) → (now ++ (c ∷ [])) ++ l ≡ now ++ (c ∷ l)
+glue [] c l = refl
+glue (x ∷ now) c l = ap (λ r. x ∷ r) (glue now c l)
+
+pub alone : (now : List Float) → now ++ [] ≡ now
+alone [] = refl
+alone (x ∷ now) = ap (λ r. x ∷ r) (alone now)
+
+every_less : {P : Float → Type 0} (l : List Float) (x : Float) (m : List Float) → Every P (l ++ (x ∷ m)) → Every P (l ++ m)
+every_less [] x m (_, h) = h
+every_less (y ∷ l) x m (p, h) = (p, every_less l x m h)
+
+climbs_less : (l : List Float) (x : Float) (m : List Float) → Climbs (l ++ (x ∷ m)) → Climbs (l ++ m)
+climbs_less [] x m (_, h) = h
+climbs_less (y ∷ l) x m (p, h) = (every_less l x m p, climbs_less l x m h)
+
+pub dedup_keeps : (P : Float → Type 0) (eq : Float → Float → Bool) (l now : List Float) → Every P (now ++ l) × Climbs (now ++ l)
+    → Every P (dedup_onto eq now l) × Climbs (dedup_onto eq now l)
+dedup_keeps P eq [] now h = subst (λ l. Every P l × Climbs l) (alone now) h
+dedup_keeps P eq (x ∷ l) now h = go (repeats eq x (get_elem? now (length now - 1))) (dedup_keeps P eq l)
+  where
+    go : (r : Bool) → ((now : List Float) → Every P (now ++ l) × Climbs (now ++ l) → Every P (dedup_onto eq now l) × Climbs (dedup_onto eq now l))
+        → Every P (dedup_onto eq (cond r now (now ++ (x ∷ []))) l) × Climbs (dedup_onto eq (cond r now (now ++ (x ∷ []))) l)
+    go true again = again now (every_less now x l h.0, climbs_less now x l h.1)
+    go false again = again (now ++ (x ∷ [])) (subst (λ l. Every P l × Climbs l) (sym (glue now x l)) h)
+
+dedup_every : (P : Float → Type 0) (eq : Float → Float → Bool) (l now : List Float) → Every P now → Every P l → Every P (dedup_onto eq now l)
+dedup_every P eq [] now h _ = h
+dedup_every P eq (x ∷ l) now h (p, more) = go (repeats eq x (get_elem? now (length now - 1))) (dedup_every P eq l)
+  where
+    go : (r : Bool) → ((now : List Float) → Every P now → Every P l → Every P (dedup_onto eq now l)) → Every P (dedup_onto eq (cond r now (now ++ (x ∷ []))) l)
+    go true again = again now h more
+    go false again = again (now ++ (x ∷ [])) (every_append now (x ∷ []) h (p, tt)) more
+
+-- ---- The pieces between the lines
+abbrev pub pieces : Float → List Float → List Ivl
+pieces a [] = []
+pieces a (b ∷ l) = record { lo = a; hi = b } ∷ pieces b l
+
+pub tiled : (lo hi a : Float) (l : List Float) → IsFinite a → IsFinite hi → val a ≤ val hi → Every (λ x. IsFinite x × (val x ≤ val hi)) l
+    → Every (λ x. val a ≤ val x) l → Climbs l → Tiled a hi (pieces a (l ++ (hi ∷ [])))
+tiled lo hi a [] A H up _ _ _ = (refl, (A, H, up), inl (refl, refl))
+tiled lo hi a (b ∷ l) A H up ((B, top), each) (first, _) (next, more) =
+    (refl, (A, B, first), inr (tiled lo hi b l B H top each next more))
+
+-- ---- The loops of `net_lines`
+pub so_far_new : (which : Lines) (lo hi : Float) (own : ℕ) (l : List Float) → own ≡ length l → LinesAs which lo hi l → SoFar which lo hi own l
+so_far_new Lines.Cells lo hi own l _ h = h
+so_far_new Lines.Breaks lo hi own l is h = (h.0, omega only is, λ _. h.1)
+so_far_new Lines.Inner lo hi own l is h = (h.0, omega only is, λ _. h.1)
+
+pub knot_step : (which : Lines) (lo hi k : Float) (l m : List Float) (r : Bool) → LinesAs which lo hi l → WithinAs which lo hi k r → r ≡ true
+    → ((y : Float) → get_elem? l (length l - 1) ≡ some y → T (lt y k)) → m ≡ l ++ (k ∷ []) → LinesAs which lo hi m
+knot_step Lines.Cells lo hi k l m r h on y _ is = subst (Every IsNumber) (sym is) (every_append l (k ∷ []) h (on y, tt))
+knot_step Lines.Breaks lo hi k l m r h on y last is = subst (LinesIn lo hi) (sym is) (climbs_push lo hi l k h.0 h.1 (on.0 y) last)
+knot_step Lines.Inner lo hi k l m r h on y last is = subst (LinesIn lo hi) (sym is) (climbs_push lo hi l k h.0 h.1 (on.0 y) last)
+
+-- `OnLine` is what one new number has.
+abbrev pub OnLine : Lines → (lo hi x : Float) → Type 0
+OnLine Lines.Cells lo hi x = IsNumber x
+OnLine _ lo hi x = Inside lo hi x
+
+pub on_line : (which : Lines) (lo hi x : Float) (r : Bool) → WithinAs which lo hi x r → r ≡ true → OnLine which lo hi x
+on_line Lines.Cells lo hi x r on y = on y
+on_line Lines.Breaks lo hi x r on y = on.0 y
+on_line Lines.Inner lo hi x r on y = on.0 y
+
+pub adds : (lo hi : Float) (own : ℕ) (l xs m : List Float) → Every (Inside lo hi) l × (own ≤ℕ length l) × (length l ≡ own → Climbs l) → Every (Inside lo hi) xs → m ≡ l ++ xs
+    → Every (Inside lo hi) m × (own ≤ℕ length m) × (length m ≡ own → Climbs m)
+adds lo hi own l xs m (each, longer, up) more is =
+    subst (λ m. Every (Inside lo hi) m × (own ≤ℕ length m) × (length m ≡ own → Climbs m)) (sym is)
+      ( every_append l xs each more
+      , omega only (longer, length-append l xs)
+      , go xs )
+  where
+    go : (xs : List Float) → length (l ++ xs) ≡ own → Climbs (l ++ xs)
+    go [] same = subst Climbs (sym (alone l)) (up (ap length (sym (alone l)) ∙ same))
+    go (x ∷ xs) same = absurd (omega only (longer, same, length-append l (x ∷ xs)))
+
+pub so_far_step : (which : Lines) (lo hi : Float) (own : ℕ) (l xs m : List Float) → SoFar which lo hi own l → Every (OnLine which lo hi) xs → m ≡ l ++ xs
+    → SoFar which lo hi own m
+so_far_step Lines.Cells lo hi own l xs m h more is = subst (Every IsNumber) (sym is) (every_append l xs h more)
+so_far_step Lines.Breaks lo hi own l xs m h more is = adds lo hi own l xs m h more is
+so_far_step Lines.Inner lo hi own l xs m h more is = adds lo hi own l xs m h more is
+
+-- ---- What a filter gives: each item has passed the test
+pub sought {ℓ} : {S F : Type 0} (inner : Steps {ℓ} S Float) (post : F → Float → Bool → F → Type ℓ) (P : Float → Type 0) (function : F)
+    → ((x : Float) (g : F) → post function x false g → g ≡ function)
+    → ((x : Float) (g : F) → post function x true g → (g ≡ function) × P x)
+    → (source : Mapping S F) (xs : List Float) → source.function ≡ function → Drains (Seeks inner post true) source xs → Every P xs
+sought inner post P function misses hits source [] _ _ = tt
+sought inner post P function misses hits source (x ∷ xs) same (next, (rest, f, _, runs, how), others) =
+    let still : f ≡ function =
+      runs_keep _ _ _ _ _ (λ _ f _. f ≡ function) same
+        (λ _ f _ x _ g _ held _ turned. misses x g (subst (λ f. post f x false g) held turned)) runs in
+    elim how [
+      | inl (_, ended) ↦ absurd (grind only (ended.lower.0))
+      | inr (y, _, (is, called)) ↦
+          let (keeps, holds) = hits y next.function (subst (λ f. post f y true next.function) still called) in
+          (subst P (sym (some_inj.0 is)) holds, sought inner post P function misses hits next xs keeps others) ]
+
+-- The answer of `is_none_or`
+pub last_less {ℓ} : {D : Type ℓ} {Post : RefValue Float → Type ℓ} (l : List Float) (o : Option (RefValue Float)) (y k : Float) (r : Bool)
+    → ((v : RefValue Float) → Post v → r ≡ lt v.now k)
+    → Gets (0 < length l) (λ it. HasAt l (length l - 1) it.now) o
+    → elim o [ some v ↦ Post v | none ↦ D ]
+    → r ≡ true → get_elem? l (length l - 1) ≡ some y → T (lt y k)
+last_less l (some v) y k r gives (_, at) called yes_ last =
+    subst T (sym (ap (λ x. lt x k) (some_inj.0 (sym last ∙ at)) ∙ sym (gives v called) ∙ yes_)) tt
+last_less [] none y k r gives _ _ _ last = absurd (grind only last)
+last_less (x ∷ l) none y k r gives empty _ _ _ = absurd (empty omega)
+
+pub cuts_each : (p b last lo hi : Float) (l : List Float) → CutsOf p b last lo hi l → Every (Inside lo hi) l
+cuts_each p b last lo hi l (inl (_, cuts)) = every_at l λ i x at.
+    let (k, _, on, is) = cuts_true p b last lo hi _ _ l cuts i x at in subst (Inside lo hi) (sym is) on
+cuts_each p b last lo hi l (inr (_, is)) = subst (Every (Inside lo hi)) (sym is) tt
+
+number_of : (lo hi x : Float) → Inside lo hi x → is_nan x ≡ false
+number_of lo hi x on = go x (inside_finite lo hi x on)
+  where
+    go : (x : Float) → IsFinite x → is_nan x ≡ false
+    go (fin _ _ _) _ = refl
+    go (inf _) bad = absurd bad
+    go (nan _ _ _) bad = absurd bad
+
+on_each : (which : Lines) (lo hi : Float) (l : List Float) → Every (Inside lo hi) l → Every (OnLine which lo hi) l
+on_each Lines.Cells lo hi l h = every_map l (number_of lo hi) h
+on_each Lines.Breaks lo hi l h = h
+on_each Lines.Inner lo hi l h = h
+
+-- The cuts are added.
+pub so_far_cuts : (which : Lines) (p b last lo hi : Float) (own : ℕ) (l xs cuts m : List Float) → SoFar which lo hi own l → CutsOf p b last lo hi cuts → xs ≡ cuts → m ≡ l ++ xs
+    → SoFar which lo hi own m
+so_far_cuts which p b last lo hi own l xs cuts m h made same is =
+    so_far_step which lo hi own l xs m h (on_each which lo hi xs (subst (Every (Inside lo hi)) (sym same) (cuts_each p b last lo hi cuts made))) is
+
+pub numbers_all : (which : Lines) (lo hi : Float) (own : ℕ) (l : List Float) → SoFar which lo hi own l
+    → (i : ℕ) (x : Float) → get_elem? l i ≡ some x → is_nan x ≡ false
+numbers_all Lines.Cells lo hi own l h i x at = at_every l h i x at
+numbers_all Lines.Breaks lo hi own l h i x at = number_of lo hi x (at_every l h.0 i x at)
+numbers_all Lines.Inner lo hi own l h i x at = number_of lo hi x (at_every l h.0 i x at)
+
+-- After the sort and `dedup`
+pub finished : (which : Lines) (lo hi : Float) (own : ℕ) (l sorted m : List Float) (eq : Float → Float → Bool) → SoFar which lo hi own l
+    → ((i : ℕ) (x : Float) → get_elem? sorted i ≡ some x → T (fits binary64 x))
+    → Sorts (total_cmp binary64) (record { old = l; new = sorted }) → m ≡ dedup_onto eq [] sorted → LinesAs which lo hi m
+finished which lo hi own l sorted m eq h double (rises, (source, from, _)) is = go which h
+  where
+    end : Every (Inside lo hi) l → LinesIn lo hi m
+    end each =
+        let here : Every (Kept lo hi) sorted = every_at sorted λ i x at. (double i x at, at_every l each (source i) x (from i x at)) in
+        subst (LinesIn lo hi) (sym is)
+          (dedup_keeps (Inside lo hi) eq sorted [] (every_map sorted (λ _ k. k.1) here, sorted_climbs lo hi sorted here rises))
+    go : (which : Lines) → SoFar which lo hi own l → LinesAs which lo hi m
+    go Lines.Cells h = subst (Every IsNumber) (sym is) (dedup_every IsNumber eq sorted [] tt
+        (every_at sorted λ i x at. at_every l h (source i) x (from i x at)))
+    go Lines.Breaks h = end h.0
+    go Lines.Inner h = end h.0
+
+-- Nothing was added.
+pub stayed : (which : Lines) (lo hi : Float) (own : ℕ) (l : List Float) → SoFar which lo hi own l → length l ≤ℕ own → LinesAs which lo hi l
+stayed Lines.Cells lo hi own l h _ = h
+stayed Lines.Breaks lo hi own l h few = (h.0, h.2 (omega only (few, h.1)))
+stayed Lines.Inner lo hi own l h few = (h.0, h.2 (omega only (few, h.1)))
+
+pub goes_total {ℓ} : {F : Type 0} (post : F → RefValue Float × RefValue Float → Ordering → F → Type ℓ) (f : F)
+    → ((a b : RefValue Float) (result : Ordering) (after : F) → post f (a, b) result after → (after ≡ f) × (result ≡ total_cmp binary64 a.now b.now))
+    → GoesBy {ℓ} post f (total_cmp binary64)
+goes_total post f gives =
+    (total_order, each_call post (λ g. g ≡ f) (λ two result. (result ≡ Less) ↔ (total_cmp binary64 two.0.now two.1.now ≡ Less))
+      (λ before (a, b) result after was gave.
+        let (still, is) = gives a b result after (subst (λ g. post g (a, b) result after) was gave) in
+        (still, (λ less. sym is ∙ less, λ less. is ∙ less))) refl)

@@ -14,8 +14,10 @@ SCX does not contain or build these proofs. It can name a revision of this repos
 
 There are also proofs for the crate `scx-algo`, and for the parts of `scx-num` that it calls. They are work in progress.
 [`proofs/ALGO.md`](proofs/ALGO.md) has their state, and the places where the Rust code does not do what its comment says.
-All of these proofs build. But the script agrees for only a part of their texts, and most of those Rust files are not
-in this repository. So these proofs say less about the Rust code than the proofs of `fmath`.
+[`proofs/NUM.md`](proofs/NUM.md) has the same for the rest of `scx-num`.
+All of these proofs build. The script compares them with an SCX branch that is not public, and most of those Rust files are
+not in this repository. SCX `main` got new texts that the proofs do not have yet, and the script now agrees for 55 of the 76
+units. `proofs/ALGO.md` has the causes. So these proofs say less about the Rust code than the proofs of `fmath`.
 
 The first proofs for the certified volumes of `scx-mass` are here too. [`proofs/MASS.md`](proofs/MASS.md) has their state. They do not prove
 a complete volume yet.
@@ -41,13 +43,13 @@ These promises also hold on wasm32, which has no fused multiply-add. The proofs 
 
 ## The Rust files
 
-The Rust files here are the version that the proofs are about. SCX does not have all of it: the changes go there
-in small pull requests. The files start from SCX commit `1fd30f20f30b7aa700b9adfb735ad2ae3d76e7bd`.
+The Rust files here are the version that the proofs are about. All of them are the files of SCX `main` at `9a0694406f`,
+but for three files in `fmath/`: `degrees.rs`, `inverse.rs` and `trig.rs`. These three have the proved text of the slow
+paths of the sine, the cosine, the tangent and the inverse functions. SCX PR #864 (`slow-trig`) and SCX PR #865
+(`slow-inverse`) bring this text to SCX. The two are open, and also SCX PR #866, which is about the products for wasm32.
 
-SCX `main` at `b135c540ef` has the parts `slow-roots` and `slow-last` of the table below. In `fmath/`, all files here are
-the files of that commit, but for these: `accurate.rs`, `degrees.rs`, `erf.rs`, `exp.rs`, `gamma.rs`, `hyper.rs`,
-`inverse.rs`, `log.rs`, `pow.rs`, `tables.rs` and `trig.rs`. They have the proved text of changes that SCX does not have
-yet. In the code of `accurate.rs`, only `erfc` and `ln_gamma` with their helpers differ.
+SCX `main` has all other parts of the tables below: `slow-roots` and `slow-last`, and from the PRs #862, #863, #868 and #870
+also `slow-log`, `slow-exp`, `erfc` and `gamma`.
 
 ## Run the checks
 
@@ -97,9 +99,12 @@ yet. In the code of `accurate.rs`, only `erfc` and `ln_gamma` with their helpers
    output of `--part` names them.
 
    The part `exact` is not about `fmath`, and this repository has no copy of `predicates.rs` and `expansion.rs`. Thus the
-   run without `--part` does not compare it, and it needs `--scx` with a checkout that has these files.
+   run without `--part` does not compare it, and it needs `--scx` with a checkout of the SCX branch that
+   [`proofs/ALGO.md`](proofs/ALGO.md) names, which is not public. SCX `main` has another text of these files, so the command
+   fails there. SCX PR #877 (a draft) has the text of `predicates.rs`.
 
-   The next SCX changes bring the slow paths in the proved form. Their parts compare all of the functions:
+   Later SCX changes bring the slow paths in the proved form. Their parts compare all of the functions. All of these parts but
+   `slow-trig` and `slow-inverse` agree with SCX `main` at `9a0694406f`:
 
    | Slow paths | `--part` | Tag |
    |---|---|---|

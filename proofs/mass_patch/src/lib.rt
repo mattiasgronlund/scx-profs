@@ -16,13 +16,7 @@ type Real = MaybeNan<f64>;
 
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
-const FOUR: Real = 4.0;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
-
-/// `scx_num::consts::EPS_REL`.
-const EPS_REL: Real = 1.0e-12;
-/// `f64::EPSILON`.
-const EPSILON: Real = MaybeNan::new(f64::EPSILON);
 
 /// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
@@ -51,31 +45,21 @@ pub enum PatchFail {
     Table,
 }
 
-/// `scx_num::domain::cut_rounding`.
-#[total]
-fn cut_rounding(period: Real, at: Real) -> Real
-    ensures { result ≡ specs.cut_rounding period at }
-{
-    EPS_REL * period + FOUR * EPSILON * at.abs()
+/// `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+trait Neighbour: Copy {
+    ghost Down: { Self → Self → Type 0 };
+
+    fn next_down(self) -> Self
+        ensures { Down self result };
 }
 
-/// `ParamDomain::up_to_cut`.
-#[total]
-fn up_to_cut(this: &ParamDomain, lo: Real, hi: Real) -> (Real, Real)
-    ensures { result ≡ specs.up_to_cut this.now lo hi }
-{
-    let ParamDomain::Periodic { period, base, .. } = *this else {
-        return (lo, hi);
-    };
-    let end = base + period;
-    let at = |cut: Real, past: Real, x: Real| {
-        if ZERO < past && past <= cut_rounding(period, cut) {
-            cut
-        } else {
-            x
-        }
-    };
-    (at(base, base - lo, lo), at(end, hi - end, hi))
+impl Neighbour for Real {
+    ghost Down = { specs.IsStepDown };
+
+    #[total]
+    fn next_down(self) -> Real {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
+    }
 }
 
 /// A closed net's parameter series moved by whole periods onto the net's own knots, with `near`.
@@ -83,29 +67,74 @@ fn up_to_cut(this: &ParamDomain, lo: Real, hi: Real) -> (Real, Real)
 pub fn own_copy<const L: usize>(d: ParamDomain, knots: &[Real], x: Ser<L>, near: Real) -> (Ser<L>, Real)
 where
     (): Capacity<L>,
-    requires { specs.ValidDomain d }
-    ensures { (result ≡ (x, near)) ⊎ specs.IsMoved d x.n x.c near result.0.n result.0.c result.1 }
+    ensures { specs.OwnCopy (specs.top L) d knots.now x.n x.c near result.0.n result.0.c result.1 }
 {
-    let ParamDomain::Periodic { period, base, .. } = d else {
+    let (ParamDomain::Periodic { period, base, .. }, Some(&last)) = (d, knots.last()) else {
         return (x, near);
     };
-    let m = ((near - base) / period).floor();
-    if base <= near && knots.last().is_some_and(|&end| near < end) {
+    if base <= near && near < last {
         return (x, near);
     }
-    if m == 0.0 || !m.is_finite() {
-        return (x, near);
+    let start = |m: Real| copy_start(period, [base, last], m);
+    let m = ((near - base) / period).floor();
+    let m = if near < start(m) {
+        m - 1.0
+    } else if start(m + 1.0) <= near {
+        m + 1.0
+    } else {
+        m
+    };
+    if !(start(m) <= near && near < start(m + 1.0)) {
+        // So far out that whole numbers of periods run together.
+        return (x + Ser::constant(Ivl::whole(), Ser::<L>::TOP()), base);
     }
     let shift = Ivl::from(m) * Ivl::from(period);
     let moved = x - Ser::constant(shift, Ser::<L>::TOP());
-    let c = moved.at(0, 0);
-    let (lo, hi) = up_to_cut(&d, c.lo, c.hi);
-    let end = base + period;
-    if base <= lo && hi <= end {
-        (moved, (near - m * period).clamp(base, end))
-    } else {
-        (x, near)
+    let at = m * period;
+    let i = knots.partition_point(|&k| k + at <= near);
+    let lo = i
+        .checked_sub(1)
+        .and_then(|i| knots.get(i))
+        .map_or(base, |&k| k);
+    let hi = knots.get(i).map_or(last, |&k| k).next_down();
+    (moved, (near - at).max(lo).min(hi.max(lo)))
+}
+
+/// Where the copy `m` periods from a closed net's own begins, its knots' ends `[base, last]`.
+#[total]
+pub fn copy_start(period: Real, ends: [Real; 2], m: Real) -> Real
+    ensures { elim ends [ base ∷ last ∷ [] ↦ result ≡ specs.copy_start period base last m | _ ↦ ⊤ ] }
+{
+    let [base, last] = ends;
+    if m == 1.0 { last } else { base + m * period }
+}
+
+/// The cuts of a closed direction ([`copy_start`]) strictly inside `(lo, hi)`, in order, however
+/// little it runs past them: `cuts_within` of `crates/scx-mass/src/breaks.rs`.
+#[partial]
+pub fn cuts_within(period: Real, ends: [Real; 2], range: (Real, Real)) -> Vec<Real>
+    ensures { elim ends [ base ∷ last ∷ [] ↦ specs.CutsOf period base last range.0 range.1 result | _ ↦ ⊤ ] }
+{
+    let (lo, hi) = range;
+    let [base, _] = ends;
+    // One more each way: the quotients round.
+    let (m0, m1) = (
+        ((lo - base) / period).floor() - 1.0,
+        ((hi - base) / period).ceil() + 1.0,
+    );
+    let mut out = Vec::new();
+    if !(m0.is_finite() && m1.is_finite() && period > 0.0) {
+        return out;
     }
+    let mut m = m0;
+    while m <= m1 {
+        let c = copy_start(period, ends, m);
+        if lo < c && c < hi {
+            out.push(c);
+        }
+        m += 1.0;
+    }
+    out
 }
 
 /// A polynomial in `d = x - m`: its coefficients, lowest first.

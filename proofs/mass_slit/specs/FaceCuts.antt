@@ -1,0 +1,96 @@
+-- `told`, `long` and `cuts`: whether the lines of a range are listed one by one, and how many cuts of a closed net are strictly inside a range.
+from RattleGenerated.Prelude use None, Option, Some
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌-◌, ◌/◌
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.mass_patch.specs.Copies use copy_start
+from Rattle.mass_patch.specs.Cuts use Cuts, CutsOf, Inside, Turn, Walks, cuts_complete, first_turn, last_turn
+from Rattle.mass_slit.specs.Met use axis_of, vector_of
+from Rattle.mass_strip.types use Dir, NurbsSurface, ParamAxis
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, binary64, eq, fin, inf, lt, nan, of_int, round, with_sign
+from RattleFloats.Proofs.Compare use eq_iff
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use round_gives
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.RoundRat use fl-nat
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, 𝟘
+from reals.Rational.RatLaws use nat_mono, ℚ_algebra, //_nonneg
+from reals.Solver.Order use abs_of_nonneg, ≤_refl
+from Rattle.mass_strip.specs.Base use zero_val
+from RattleIntegers.Integer use pos
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub size_ : Float → Float
+size_ = with_sign false
+
+-- Less than 64 periods, and less than `2^52` periods from the own copy
+abbrev pub is_told : (period base lo hi : Float) → Bool
+is_told p b lo hi = lt (lit 0) p && (lt ((hi - lo) / p) (lit 0x4050000000000000) && lt (greatest (size_ (lo - b)) (size_ (hi - b)) / p) (lit 0x4330000000000000))
+
+abbrev pub long_by : (range : Float × Float) → ParamDomain → Bool
+long_by range (ParamDomain.Periodic p b) = not (is_told p b range.0 range.1)
+long_by range _ = false
+
+abbrev pub is_long : (Domain : ParamAxis → ParamDomain) (dir : Dir) (range : Float × Float) → Bool
+is_long Domain dir range = long_by range (Domain (axis_of dir))
+
+-- The number of the items as a double
+abbrev pub count_of : ℕ → Float
+count_of n = forget_nan_bits (of_int binary64 (pos n))
+
+-- More than `2^53` items are not in a memory. The model has no limit for them.
+abbrev pub CountedAs : (n : ℕ) (r : Float) → Type 0
+CountedAs n r = ((n ≤ 2 ^ 53) × (r ≡ count_of n)) ⊎ ((2 ^ 53 < n) × (r ≡ inf false))
+
+-- A count that is equal to 0 is of no item.
+zero_count : (m : ℕ) → m ≤ 2 ^ 53 → eq (count_of m) (lit 0) ≡ true → m ≡ 0
+zero_count m few is =
+    let (finite, small) = round_gives binary64 false m 1 omega (inl (in_range (nat m) (subst (λ x. x Q.≤ nat (2 ^ 1020)) (sym (abs_of_nonneg ℚ_algebra (nat m) (//_nonneg m 1))) (nat_mono m _ omega)))) in
+    let value : val (round binary64 false m 1) ≡ nat m = small ∙ fl-nat binary64 m few in
+    let same : count_of m ≡ round binary64 false m 1 = same_bits _ finite in
+    let none : nat m ≡ 𝟘 = sym value ∙ (eq_iff (round binary64 false m 1) (lit 0) finite tt).0 (subst T (sym (subst (λ f. eq f (lit 0) ≡ true) same is)) tt) ∙ zero_val in
+    omega only ((//_le_iff m 1 0 1 omega omega).0 (subst (λ z. nat m Q.≤ z) none (≤_refl ℚ_algebra _)))
+  where
+    same_bits : (x : Float) → IsFinite x → forget_nan_bits x ≡ x
+    same_bits (fin _ _ _) _ = refl
+    same_bits (inf _) never = absurd never
+    same_bits (nan _ _ _) never = absurd never
+
+abbrev pub counts_by : (dir : Dir) (range : Float × Float) (r : Float) → ParamDomain → Option NurbsSurface → Type 0
+counts_by dir range r (ParamDomain.Periodic p b) (Some n) =
+    cond (is_told p b range.0 range.1) ((out : List Float) × CutsOf p b (vector_of dir n).last range.0 range.1 out × CountedAs (length out) r) (r ≡ inf false)
+counts_by dir range r _ _ = r ≡ lit 0
+
+-- `cuts`: the number of the cuts strictly inside the range, and no limit where the range is not told. A net that does not close has none.
+abbrev pub CountsCuts : (net : Option NurbsSurface) (Domain : ParamAxis → ParamDomain) (dir : Dir) (range : Float × Float) → Float → Type 0
+CountsCuts net Domain dir range r = counts_by dir range r (Domain (axis_of dir)) net
+
+-- THE LAW OF THE TEST `cuts(..) == 0.0`: it says that the range is told, and that no cut of the walk over the copies is strictly inside. So `Slits::of` takes a gap as shut only where no cut
+-- is inside the range of the face, and `Slits::at` only where the line is no cut.
+pub no_cut : (net : Option NurbsSurface) (Domain : ParamAxis → ParamDomain) (dir : Dir) (range : Float × Float) (r : Float) → CountsCuts net Domain dir range r → eq r (lit 0) ≡ true
+    → (p b : Float) → Domain (axis_of dir) ≡ ParamDomain.Periodic p b → (n : NurbsSurface) → net ≡ Some n
+    → (is_told p b range.0 range.1 ≡ true) × ((k : Float) → Walks p b range.0 range.1 → Turn (last_turn p b range.1) (first_turn p b range.0) k → ¬ Inside range.0 range.1 (copy_start p b (vector_of dir n).last k))
+no_cut net Domain dir range r counts none p b domain n is = go (is_told p b range.0 range.1) refl (subst₂ (counts_by dir range r) domain is counts)
+  where
+    some_ : (out : List Float) (i : ℕ) (c : Float) → HasAt out i c → length out ≡ 0 → ⊥
+    some_ [] i c at _ = absurd (grind only at)
+    some_ (_ ∷ _) i c at n = absurd (omega only n)
+    empty : (m : ℕ) → CountedAs m r → m ≡ 0
+    empty m (inr (_, far)) = absurd (grind only (subst (λ f. eq f (lit 0) ≡ true) far none))
+    empty m (inl (few, at)) = zero_count m few (subst (λ f. eq f (lit 0) ≡ true) at none)
+    go : (z : Bool) → is_told p b range.0 range.1 ≡ z → cond z ((out : List Float) × CutsOf p b (vector_of dir n).last range.0 range.1 out × CountedAs (length out) r) (r ≡ inf false)
+        → (is_told p b range.0 range.1 ≡ true) × ((k : Float) → Walks p b range.0 range.1 → Turn (last_turn p b range.1) (first_turn p b range.0) k → ¬ Inside range.0 range.1 (copy_start p b (vector_of dir n).last k))
+    go false _ far = absurd (grind only (subst (λ f. eq f (lit 0) ≡ true) far none))
+    go true told (out, cuts, count) = (told, λ k walks turn inside. elim cuts [
+        | inr (not_, _) ↦ not_ walks
+        | inl (_, list) ↦ let (i, at) = cuts_complete p b (vector_of dir n).last range.0 range.1 _ _ k out list turn inside in some_ out i _ at (empty (length out) count) ])

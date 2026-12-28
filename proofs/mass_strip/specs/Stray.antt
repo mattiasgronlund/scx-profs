@@ -1,0 +1,144 @@
+-- The whole stray of a strip cell, from the pieces of its path, and the interval that holds the strip to the surface.
+--
+-- The path goes past the lines to and fro. On each piece between two crossings `strip_law` gives the bound. At a crossing of a line whose
+-- two sides are apart the strip gets a triangle more. The triangles of one line come in pairs, and the first and the last can be alone.
+from Prim.Native.Nat use suc, zero, ℕ
+use Prim.Native.Nat as N
+from Rattle.interval.specs.Holding use Holds, HoldsQ
+from Rattle.interval.specs.Laws use AddsQ
+from Rattle.interval.specs.Reals use adds
+from Rattle.interval.types use Ivl
+from Rattle.mass_strip.specs.Holds use Half, HoldsStrays, HoldsWeighted, rate_of, stepped
+from Rattle.mass_strip.specs.Overrun use Moves, moves_size, vector_same
+from Rattle.mass_strip.specs.Slit use sway, sway_rate
+from Rattle.mass_strip.specs.Strip use flux, rate
+from Rattle.mass_strip.specs.Vectors use Size, Vector, cross_size, less, plus, size_more, size_part, size_plus, times
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as rational
+from RattleFloats.Value use IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use In, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from reals.Field.Size use ≤±-mul, ≤±_more
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, ℚ
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Order
+from reals.Solver.Order use neg-≤-abs, ≤-abs
+from std.Path use ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub sum : (ℕ → ℝ) → ℕ → ℝ
+sum f zero = 𝟘
+sum f (suc n) = sum f n + f n
+
+add : (x y a b : ℝ) → x ≤± a → y ≤± b → x + y ≤± a + b
+add x y a b (l, u) (l', u') = (lin (l & l') (reify atom) unfold follows in tt, lin (u & u') (reify atom) unfold follows in tt)
+
+both : (x y : ℝ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ x * y
+both x y p q = lin (p ✕ q) (reify atom) unfold follows in tt
+
+-- ---- The pieces of the path
+
+-- The path has `n` pieces, from `e k` to `e (k + 1)`. The stray of each is its length times `m` at most.
+pub pieces_law : (e x : ℕ → ℝ) (m : ℝ) (n : ℕ) → ((k : ℕ) → N.◌<◌ k n → x k ≤± (e (suc k) - e k) * m) → sum x n ≤± (e n - e 0) * m
+pieces_law e x m zero _ = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+pieces_law e x m (suc n) each =
+    let before = pieces_law e x m n λ k l. each k omega in
+    let here = each n omega in
+    (lin (before.0 & here.0) (reify atom) unfold follows in tt, lin (before.1 & here.1) (reify atom) unfold follows in tt)
+
+-- ---- The interval
+
+abbrev pub len_rate : (o t m u h l : ℚ) → ℚ
+len_rate o t m u h l = rate_of o t m u h Q.* l
+
+-- The difference of two weighted numbers
+pub weigh : (W v v0 : ℝ) (p w : ℚ) → W ≤± rat (abs w) → v - v0 ≤± rat p → W * v - W * v0 ≤± rat (p Q.* abs w)
+weigh W v v0 p w size near = subst₂ (λ x y. x ≤± y) (turned W v v0) (sym (rat-mul p (abs w))) (≤±-mul _ _ _ _ near size)
+  where
+    turned : (W v v0 : ℝ) → (v - v0) * W ≡ W * v - W * v0
+    turned W v v0 = ring (reify atom) unfold alike in tt
+
+abs₊ : (q : ℚ) → Q.𝟘 Q.≤ abs q
+abs₊ q = rational.lin (rational.◌&◌ (≤-abs ℚ_algebra q) (neg-≤-abs ℚ_algebra q)) (reify rational.atom) unfold rational.follows in tt
+
+-- `value` holds the weighted number `x0`, for example the flux of the strip to the formula of one patch. `pad` is what `strays` returns, `moved` what
+-- `either_way` returns, and `result` their sum. The result holds each number `x` that is not farther from `x0` than the stray `p`, weighted.
+pub held_near : (off turn step most run r len pad value moved result : Ivl) (hits w : Float) (o t g m u h l k p : ℚ)
+    → HoldsQ off o → HoldsQ turn t → HoldsQ step g → HoldsQ most m → HoldsQ run u → HoldsQ r h → HoldsQ len l → Half hits k → Q.𝟘 Q.≤ g → Q.𝟘 Q.≤ h Q.* (m Q.+ o)
+    → HoldsStrays off turn step most run r len hits pad → HoldsWeighted pad w moved → AddsQ value moved result → IsFinite w
+    → (x x0 : ℝ) → x - x0 ≤± rat (p Q.* abs (val w)) → p Q.≤ stepped o t g m u h l k → Holds value x0 → Holds result x
+held_near off turn step most run r len pad value moved result hits w o t g m u h l k p ho ht hg hm hu hr hl half up low strays weighted sums finite x x0 near high held =
+    let (q, kept, over) = strays o t g m u h l k ho ht hg hm hu hr hl half up low in
+    subst (Holds result) (split x x0) (adds value moved result sums _ _ held (weighted finite q kept _ (≤±_more _ _ _ near (rat_mono _ _ (wider p _ (trans _ _ _ high over))))))
+  where
+    split : (x x0 : ℝ) → x0 + (x - x0) ≡ x
+    split x x0 = ring (reify atom) unfold alike in tt
+    trans : (a b c : ℚ) → a Q.≤ b → b Q.≤ c → a Q.≤ c
+    trans a b c h k = rational.lin (rational.◌&◌ h k) (reify rational.atom) unfold rational.follows in tt
+    wider : (p q : ℚ) → p Q.≤ q → p Q.* abs (val w) Q.≤ q Q.* abs (val w)
+    wider p q h = rational.lin (rational.◌✕◌ (abs₊ (val w)) h) (reify rational.atom) unfold rational.follows in tt
+
+-- ---- The bound without a formula: each patch on its own part
+
+-- The flux of a strip to the surface, where `D` is the distance from the edge to the surface
+pub crude_near : (z0 r most edge slope : ℝ) (C C' D D' : Vector) (s : ℝ) → In 𝟘 𝟙 s → C.z - z0 ≤± r → C.z + D.z - z0 ≤± r
+    → Size C' edge → Size D' slope → Size D most → flux z0 C C' D D' s ≤± r * ((edge + slope) * most)
+crude_near z0 r most edge slope C C' D D' s m h k c d p =
+    ≤±-mul _ _ _ _ (height s C.z D.z z0 r m h k) (cross_size _ D _ most (size_plus _ _ _ _ c (size_part s D' slope m d)) p)
+  where
+    height : (s c d z r : ℝ) → In 𝟘 𝟙 s → c - z ≤± r → c + d - z ≤± r → c + s * d - z ≤± r
+    height s c d z r (l, u) (h, k) (h', k') =
+        ( lin (l ✕ h' & h & u ✕ h) (reify atom) unfold follows in tt
+        , lin (l ✕ k' & k & u ✕ k) (reify atom) unfold follows in tt )
+
+-- `D` is continuous, and on each piece `e k` to `e (k + 1)` it has the derivative of the patch there. `slope` is a bound on every patch
+-- over its own part alone. From the first place to the last one, `D` moves by `slope` times the length at most.
+pub own_parts_law : (e : ℕ → ℝ) (D : ℝ → Vector) (D' : ℕ → ℝ → Vector) (slope : ℝ) (n : ℕ) → 𝟘 ≤ slope
+    → ((k : ℕ) → N.◌<◌ k n → (e k ≤ e (suc k)) × Moves (e k) (e (suc k)) D (D' k)
+        × ((t : ℝ) → In (e k) (e (suc k)) t → Size (D' k t) slope))
+    → Size (less (D (e n)) (D (e 0))) (slope * (e n - e 0))
+own_parts_law e D D' slope zero s₊ _ = record
+  { sign = lin tt (reify atom) unfold follows in tt
+  ; size = none (D (e 0)).x (D (e 0)).y (D (e 0)).z (slope * (e 0 - e 0))
+  }
+  where
+    none : (x y z m : ℝ) → (x - x) * (x - x) + (y - y) * (y - y) + (z - z) * (z - z) ≤ m * m
+    none x y z m = lin (square m) (reify atom) unfold follows in tt
+own_parts_law e D D' slope (suc n) s₊ parts =
+    let (h, moves, b) = parts n omega in
+    let before = own_parts_law e D D' slope n s₊ λ k l. parts k omega in
+    subst (Size (less (D (e (suc n))) (D (e 0)))) (long slope (e 0) (e n) (e (suc n)))
+      (subst (λ v. Size v (slope * (e n - e 0) + slope * (e (suc n) - e n))) (chain (D (e 0)) (D (e n)) (D (e (suc n))))
+        (size_plus _ _ _ _ before (moves_size _ _ slope D (D' n) h s₊ moves b)))
+  where
+    chain : (a b c : Vector) → plus (less b a) (less c b) ≡ less c a
+    chain a b c = vector_same _ _ (go a.x b.x c.x) (go a.y b.y c.y) (go a.z b.z c.z)
+      where
+        go : (a b c : ℝ) → b - a + (c - b) ≡ c - a
+        go a b c = ring (reify atom) unfold alike in tt
+    long : (s a b c : ℝ) → s * (b - a) + s * (c - b) ≡ s * (c - a)
+    long s a b c = ring (reify atom) unfold alike in tt
+
+-- ---- The cell
+
+abbrev pub real : ℚ → ℝ
+real q = rat q
+
+made_mul : {a b : ℝ} {p q : ℚ} → a ≡ rat p → b ≡ rat q → a * b ≡ rat (p Q.* q)
+made_mul {p} {q} h k = ap₂ (λ x y. x * y) h k ∙ sym (rat-mul p q)
+
+made_add : {a b : ℝ} {p q : ℚ} → a ≡ rat p → b ≡ rat q → a + b ≡ rat (p Q.+ q)
+made_add {p} {q} h k = ap₂ (λ x y. x + y) h k ∙ sym (rat-add p q)
+
+pub rate_rat : (o t m u h l : ℚ) → rate (rat o) (rat t) (rat m) (rat u) (rat h) * rat l ≡ rat {R = ℝ} (len_rate o t m u h l)
+rate_rat o t m u h l =
+    made_mul (made_add (made_mul (made_mul refl refl) refl) (made_mul refl (made_add (made_mul refl refl) (made_mul refl (made_add refl refl))))) refl
+
+pub stepped_rat : (o t g m u h l k : ℚ)
+    → rate (rat o) (rat t) (rat m) (rat u) (rat h) * rat l + rat h * (rat m + rat o) * rat g * rat k ≡ rat {R = ℝ} (stepped o t g m u h l k)
+stepped_rat o t g m u h l k = made_add (rate_rat o t m u h l) (made_mul (made_mul (made_mul refl (made_add refl refl)) refl) refl)

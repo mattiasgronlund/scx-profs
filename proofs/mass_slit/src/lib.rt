@@ -1,0 +1,666 @@
+//! The strips and the seams of `crates/scx-mass/src/enclose.rs` for a face with a slit: a closed net whose two end rows are apart.
+//!
+//! The text is that of the SCX branch `mass-slit`. The functions that it does not change are those of `mass_strip`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use mass_strip::past::Past;
+use mass_strip::{either_way, intersect, strays};
+
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from Rattle.interval.types use Ivl };
+ghost { from native.List use get_elem? };
+ghost { from std.List use List };
+ghost { from std.Bool use Bool };
+ghost { from std.Option use some };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+
+/// The part of `strip_value` that bounds the strip to the formula of one patch, and meets the bound with the flux integrated.
+pub fn formula_value<level l>(step: Ivl, reach: Real, gap: Ivl, cp: Ivl, slope: Ivl, ruled: Ivl, w: Real) -> Ivl
+where l >= 1, logic l,
+    ensures { specs.HoldsFormula step reach gap cp slope ruled w result }
+{
+    let within = |x: Ivl| either_way(x, w);
+    // Between a line's float and its place a span is read past its end, up to `step` off the
+    // surface that `reach` holds.
+    let far = if step.hi > ZERO {
+        Ivl::from(reach) + step
+    } else {
+        Ivl::from(reach)
+    };
+    let bound = within(far * gap * (cp + slope));
+    if ruled.is_finite() {
+        intersect(bound, ruled)
+    } else {
+        bound
+    }
+}
+
+/// The part of `strip_value` that adds the pad: `value` is of the strip to the formula.
+pub fn past_value<level l>(value: Ivl, past: &Past, reach: Real, cp: Ivl, slope: Ivl, most: Ivl, ends: (Real, Real), hits: Real, w: Real) -> Ivl
+where l >= 1, logic l,
+    ensures { specs.HoldsPast value past.now.off past.now.turn past.now.step reach cp slope most ends.0 ends.1 hits w result }
+{
+    let (t0, t1) = ends;
+    let mut value = value;
+    // Both are of the strip to the formula, not to the surface. A cell that only ends on a
+    // line whose sides are apart is on the surface, but the next one may be read on the line's
+    // other side: the triangle between the two is counted in it.
+    if past.off.hi != ZERO || past.step.hi != ZERO {
+        let high = Ivl::from(reach) + past.off.hull(past.step);
+        let (r, run) = (high, cp + slope + past.turn);
+        let len = Ivl::from(t1) - Ivl::from(t0);
+        let off = strays(past.off, past.turn, (past.step, hits), most, run, r, len);
+        value = value + either_way(off, w);
+    }
+    value
+}
+
+/// The gap of a cut and the pads of the lines: `Slits`, and the functions that read it.
+pub mod slits {
+    pub mod corner;
+    pub mod cut;
+    pub mod face;
+    pub mod of;
+    pub mod outline;
+    pub mod reach;
+
+    use cut::{cuts, long};
+
+    use core::num::MaybeNan;
+
+    use interval::{Ivl, round_down, round_up};
+    use mass_series::{Capacity, Ser};
+    use mass_strip::{Dir, NurbsSurface, ParamAxis};
+    use mass_strip::past::seam::Seamed;
+    use mass_strip::grown;
+    use mass_strip::past::{Evaluated, Past, Patch, PatchFail, Point2, norm};
+
+    use super::{Real, ZERO};
+
+    const ONE: Real = 1.0;
+
+    const SMALL: usize = 21;
+    const TWO: Real = 2.0;
+    const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+    /// `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+    trait FloatSteps: Copy {
+        ghost Up: { Self → Self → Type 0 };
+        ghost Down: { Self → Self → Type 0 };
+        ghost Beside: { Self → Self → Type 0 };
+
+        fn next_up(self) -> Self
+            ensures { Up self result }
+            ensures held { Beside self result };
+
+        fn next_down(self) -> Self
+            ensures { Down self result }
+            ensures held { Beside self result };
+    }
+
+    impl FloatSteps for Real {
+        ghost Beside = { specs.Beside };
+        ghost Up = { specs.NextUp };
+        ghost Down = { specs.NextDown };
+
+        #[total]
+        fn next_up(self) -> Real {
+            MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+        }
+
+        #[total]
+        fn next_down(self) -> Real {
+            MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
+        }
+    }
+
+    /// How far apart the two sides of a line are where a face passes it.
+    #[derive(Clone, Copy)]
+    pub struct Slits {
+        /// How far the lines that the face reaches may lie from their places, along `u` and along `v`.
+        pub slips: [Real; 2],
+        /// How far a box of the surface may be from the side of a cut that a trim along it is read on.
+        pub beside: Real,
+        /// How far apart the two sides of a cut are at most, along `u` and along `v`.
+        pub open: [Real; 2],
+        /// The ranges of the face's loops along `u` and along `v`, their joins included.
+        pub range: Option<[Ivl; 2]>,
+    }
+
+    /// The one of `[along u, along v]` that is along `dir`.
+    fn of<T: Copy>(x: [T; 2], dir: Dir) -> T
+        ensures { get_elem? x (specs.place_of dir) ≡ some result }
+    {
+        match dir {
+            Dir::U => x[0],
+            Dir::V => x[1],
+        }
+    }
+
+    /// `x` a float further each way: what is strictly inside is in `x`, its ends included.
+    fn ends_too(x: Ivl) -> (Real, Real)
+        ensures { specs.NextDown x.lo result.0 × specs.NextUp x.hi result.1 }
+        ensures held { specs.Doubles x result }
+    {
+        (x.lo.next_down(), x.hi.next_up())
+    }
+
+    impl Slits {
+        /// The ranges `x` of a trim met with the face's own.
+        pub fn read(&self, x: [Ivl; 2]) -> [Ivl; 2]
+            ensures { specs.ReadAs self.now.range x result }
+        {
+            let Some([u, v]) = self.range else {
+                return x;
+            };
+            let one = |x: Ivl, of: Ivl| ensures { specs.ReadOne x of result } {
+                let end = if x.lo > of.hi { of.hi } else { of.lo };
+                let x = x.meet(of).unwrap_or_else(|| Ivl::from(end));
+                if x.lo == of.hi {
+                    Ivl::new(x.hi.next_down(), x.hi)
+                } else {
+                    x
+                }
+            };
+            [one(x[0], u), one(x[1], v)]
+        }
+
+        /// What the surface steps by at the lines that the box `[u] x [v]` meets, along `u` and along
+        /// `v`: a line on its end counts, as the surface there is read from either side. Exactly zero
+        /// where the two sides of each line meet.
+        #[partial]
+        pub fn met<level l, Surface: Cut<l>>(&self, s: &Surface, at: [Ivl; 2]) -> [Real; 2]
+        where l >= 1, logic l,
+            ensures { specs.MetAs (Surface-Evaluated.partials s.now) (Surface-Evaluated.Parts s.now) (Surface-Seamed.Lines s.now) (specs.CountsCuts (Surface-Cut.net s.now) (Surface-Seamed.domain s.now)) (specs.is_long (Surface-Seamed.domain s.now)) (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) self.now.slips self.now.open self.now.range at result }
+        {
+            let [u, v] = at;
+            [(Dir::U, u, v), (Dir::V, v, u)].map(|(dir, x, y): (Dir, Ivl, Ivl)| -> Real {
+                if of(self.slips, dir) == ZERO && of(self.open, dir) == ZERO {
+                    return 0.0;
+                }
+                let passed = Passed::over(s, dir, (x.lo, x.hi), of(self.slips, dir));
+                let gaps = passed.lines.iter().map(|&c| self.apart(s, dir, c, y));
+                let sum = gaps.fold(ZERO, |sum, g| if g == ZERO { sum } else { up(sum + g) });
+                if passed.times == ONE || sum == ZERO {
+                    sum
+                } else {
+                    up(sum * passed.times)
+                }
+            })
+        }
+
+        /// What the two sides of the line `c` across `dir` are apart at most over the other
+        /// parameter's range `y`: the gap of an open cut, and the way that each side's formula has
+        /// from the line's float to its place.
+        #[partial]
+        pub fn apart<level l, Surface: Cut<l>>(&self, s: &Surface, dir: Dir, c: Real, y: Ivl) -> Real
+        where l >= 1, logic l,
+            ensures { specs.ApartAs (Surface-Evaluated.partials s.now) (Surface-Evaluated.Parts s.now) (specs.pads_of self.now.slips) (specs.GapAs (specs.CountsCuts (Surface-Cut.net s.now) (Surface-Seamed.domain s.now)) (specs.is_long (Surface-Seamed.domain s.now)) self.now.open self.now.range dir c) dir c y result }
+        {
+            let (open, slip) = (self.at(s, dir, c), of(self.slips, dir));
+            if slip == ZERO {
+                return open;
+            }
+            let sides = Ivl::new(c.next_down(), c.next_up());
+            let turned = |x: Ivl, y: Ivl| ensures { result ≡ specs.turned dir.now x y } {
+                match dir {
+                    Dir::U => (x, y),
+                    Dir::V => (y, x),
+                }
+            };
+            let (u, v) = turned(sides, y);
+            let Some(parts) = patches(s, u, v) else {
+                return INFINITY;
+            };
+            let mut fast = Ivl::from(ZERO);
+            for q in &parts {
+                let (u, v) = turned(sides, turned(q.u, q.v).1);
+                let u = Ser::<SMALL>::var_t(padded(u, self.slips[0]), 1);
+                let v = Ser::var_s(padded(v, self.slips[1]), 1);
+                let Ok(p) = eval(s, &u, &v, q.near()) else {
+                    return INFINITY;
+                };
+                fast = fast.hull(norm(p.map(|c| match dir {
+                    Dir::U => c.at(1, 0),
+                    Dir::V => c.at(0, 1),
+                })));
+            }
+            (Ivl::from(TWO * slip) * fast + Ivl::from(open)).hi
+        }
+
+        /// The gap of the line `c` across `dir`: nothing where it is no open cut, or where the whole
+        /// face is on one side of it. In a face too many periods long to tell its lines ([`long`]) `c`
+        /// stands for the lines of all copies ([`Passed`]).
+        #[partial]
+        pub fn at<level l, Surface: Cut<l>>(&self, s: &Surface, dir: Dir, c: Real) -> Real
+        where l >= 1, logic l,
+            ensures { specs.GapAs (specs.CountsCuts (Surface-Cut.net s.now) (Surface-Seamed.domain s.now)) (specs.is_long (Surface-Seamed.domain s.now)) self.now.open self.now.range dir c result }
+        {
+            let open = of(self.open, dir);
+            let inside = (self.range.map(|r| of(r, dir)))
+                .is_none_or(|x| long(s, dir, ends_too(x)) || (x.lo < c && c < x.hi));
+            if open == ZERO || !inside || cuts(s, dir, ends_too(Ivl::from(c))) == ZERO {
+                ZERO
+            } else {
+                open
+            }
+        }
+    }
+
+    /// How far the surface over the box `[u] x [v]` stands from the formula of its middle's patch.
+    #[partial]
+    pub fn overrun<level l, Surface: Cut<l>>(s: &Surface, at: (Ivl, Ivl), by: (Ivl, Ivl), slits: &Slits) -> Option<Past>
+    where l >= 1, logic l,
+        ensures { (past : _) → result ≡ Some past → specs.OverrunAs (Surface-Evaluated.partials s.now) (Surface-Evaluated.Parts s.now) (Surface-Seamed.Lines s.now) (specs.CountsCuts (Surface-Cut.net s.now) (Surface-Seamed.domain s.now)) (specs.is_long (Surface-Seamed.domain s.now)) (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) slits.now.slips slits.now.open slits.now.range at.0 at.1 by.0 by.1 past.own past.off past.turn past.step }
+    {
+        let (u, v) = at;
+        let (du, dv) = by;
+        let parts = patches(s, u, v)?;
+        let apart = slits.met(s, [u, v]);
+        let holds = |x: Ivl, m: Real| x.lo <= m && m <= x.hi;
+        let own = *parts
+            .iter()
+            .find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()))?;
+        let zero = Ivl::from(ZERO);
+        let (mut off, mut turn) = (zero, zero);
+        // Exactly zero where the two sides of each line meet: `Ivl` rounds a sum out.
+        let step = if apart == [ZERO; 2] {
+            zero
+        } else {
+            Ivl::from(apart[0]) + Ivl::from(apart[1])
+        };
+        if parts.len() == 1 {
+            return Some(Past {
+                own,
+                off,
+                turn,
+                step,
+            });
+        }
+        for q in &parts {
+            let x = Ser::<SMALL>::var_t(padded(q.u, slits.slips[0]), 2);
+            let y = Ser::var_s(padded(q.v, slits.slips[1]), 2);
+            let there = eval(s, &x, &y, q.near()).ok()?;
+            // Whether `q` lies past a line, and how far past it reaches.
+            let past = |x: Ivl, of: Ivl| {
+                if x == of {
+                    (false, zero)
+                } else {
+                    (true, Ivl::from(x.hi) - Ivl::from(x.lo))
+                }
+            };
+            let ((on_u, run_u), (on_v, run_v)) = (past(q.u, own.u), past(q.v, own.v));
+            if !(on_u || on_v) {
+                continue;
+            }
+            let here = eval(s, &x, &y, own.near()).ok()?;
+            let jump = |i: usize, j: usize| requires { i + j ≤ 2 } ensures { specs.Longest (specs.OfPair there.now here.now i j) result } {
+                norm([0, 1, 2].map(|k: usize| match (there.get(k), here.get(k)) {
+                    (Some(a), Some(b)) => a.at(i, j) - b.at(i, j),
+                    _ => Ivl::whole(),
+                }))
+            };
+            let (across_u, across_v) = (jump(1, 0), jump(0, 1));
+            // On a line where the two sides meet, the partials along it are one.
+            let along = |met: bool, across: Ivl, run: Ivl| {
+                if met { jump(1, 1) * run } else { across }
+            };
+            let along_u = along(!on_u && apart[1] == ZERO, across_u, run_v);
+            let along_v = along(!on_v && apart[0] == ZERO, across_v, run_u);
+            off = grown(off, [across_u, across_v], [run_u, run_v]);
+            turn = grown(turn, [along_u, along_v], [mag(du), mag(dv)]);
+        }
+        off = off + step;
+        Some(Past {
+            own,
+            off,
+            turn,
+            step,
+        })
+    }
+
+    /// The magnitude bound of `x` as an interval.
+    fn mag(x: Ivl) -> Ivl
+        ensures { specs.Covers x result }
+    {
+        Ivl::from(x.mag())
+    }
+
+    fn up(x: Real) -> Real
+        ensures { specs.Above x result }
+        ensures number { specs.LostHigh x result }
+    {
+        Ivl::checked(x, x).hi
+    }
+
+    fn axis_of(dir: Dir) -> ParamAxis
+        ensures { result ≡ specs.axis_of dir }
+    {
+        match dir {
+            Dir::U => ParamAxis::U,
+            Dir::V => ParamAxis::V,
+        }
+    }
+
+    /// The lines across a direction that a range passes, its ends included.
+    #[derive(Drop)]
+    pub struct Passed {
+        /// The lines, or for a range whose lines are not all told ([`long`]) those of the net's own
+        /// copy, the cut at its end with them: on each copy the two sides of a line are these, moved.
+        lines: Vec<Real>,
+        /// The range, or the net's own copy.
+        over: (Real, Real),
+        /// How many copies the range meets at most: one where the lines are all told.
+        times: Real,
+    }
+
+    impl Passed {
+        /// Of a range whose lines may lie `slip` off their places.
+        #[partial]
+        fn over<level l, Surface: Cut<l>>(s: &Surface, dir: Dir, range: (Real, Real), slip: Real) -> Self
+        where l >= 1, logic l,
+            ensures few { specs.Few result.lines }
+            ensures passed { specs.PassedAs (Surface-Seamed.Lines s.now) (specs.is_long (Surface-Seamed.domain s.now)) (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) dir range slip result }
+        {
+            let (lo, hi) = range;
+            let (a, b) = ends_too(Ivl::new(lo, hi));
+            let axis = axis_of(dir);
+            let period = patch::copies(s, axis).period();
+            let (true, Some(n), Some(period)) = (long(s, dir, (a, b)), patch::net_of(s), period) else {
+                return Self {
+                    lines: rough(s, dir, a, b),
+                    over: (lo, hi),
+                    times: 1.0,
+                };
+            };
+            let (first, last) = n.knot_vector(axis).ends();
+            let length = Ivl::from(b) - Ivl::from(a) + Ivl::from(TWO * slip);
+            Self {
+                lines: rough(s, dir, first, last.next_up()),
+                over: (first, last),
+                times: (length / Ivl::from(period) + Ivl::from(TWO)).hi,
+            }
+        }
+    }
+
+    mod patch {
+        use mass_strip::past::seam::Seamed;
+        use mass_strip::{NurbsSurface, ParamAxis};
+        use ranges::ParamDomain;
+
+        use super::Cut;
+
+        pub fn copies<level l, Surface: Seamed<l>>(s: &Surface, axis: ParamAxis) -> ParamDomain
+        where l >= 1, logic l,
+            ensures { result ≡ Surface-Seamed.domain s.now axis }
+        {
+            s.domain_of(axis)
+        }
+
+        pub fn net_of<level l, Surface: Cut<l>>(s: &Surface) -> Option<&NurbsSurface>
+        where l >= 1, logic l,
+            ensures { elim result [ Some n ↦ Surface-Cut.net s.now ≡ Some n.now | None ↦ Surface-Cut.net s.now ≡ None ] }
+        {
+            s.net()
+        }
+    }
+
+    fn rough<level l, Surface: Seamed<l>>(s: &Surface, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+    where l >= 1, logic l,
+        ensures { Surface-Seamed.Lines s.now dir lo hi result }
+        ensures few { specs.Few result }
+        ensures doubles { specs.AllDoubles result }
+    {
+        s.lines(dir, lo, hi)
+    }
+
+    /// What `cuts` and `long` read of a surface: the net that stands for it. Its periods are `domain_of` of `Seamed`.
+    pub trait Cut<level l>: Seamed<l>
+    where l >= 1, logic l,
+    {
+        ghost net: { Self → Option specs.NurbsSurface };
+
+        fn net(&self) -> Option<&NurbsSurface>
+            ensures { elim result [ Some n ↦ net self.now ≡ Some n.now | None ↦ net self.now ≡ None ] };
+    }
+
+    fn patches<level l, Surface: Evaluated<l>>(s: &Surface, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+    where l >= 1, logic l,
+        ensures { elim result [ Some it ↦ Surface-Evaluated.Parts s.now u v it | None ↦ ⊤ ] }
+    {
+        s.parts(u, v)
+    }
+
+    fn eval<level l, Surface: Evaluated<l>>(s: &Surface, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
+    where l >= 1, logic l,
+        ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 1 → y.now.n ≡ 1 → (a b : specs.ℝ) → specs.HoldsSer 1 x.now.c (specs.plus_t a) → specs.HoldsSer 1 y.now.c (specs.plus_s b) → specs.HoldsFirst it (Surface-Evaluated.partials s.now near a b) }
+        ensures second { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (Surface-Evaluated.partials s.now near a b) }
+    {
+        s.formula(x, y, near)
+    }
+
+    /// `v` widened by `pad` both ways.
+    fn padded(v: Ivl, pad: Real) -> Ivl
+        ensures { specs.Pads v pad result }
+    {
+        if pad == ZERO {
+            v
+        } else {
+            Ivl::new(round_down(v.lo - pad), round_up(v.hi + pad))
+        }
+    }
+}
+
+/// The value of one strip cell: `strip_value`. The calls that the repair does not change are functions of the traits `Lined` and `Memo`.
+pub mod strip {
+    use core::num::MaybeNan;
+
+    use interval::Ivl;
+
+    use mass_joins::middle;
+    use mass_strip::breaks::{Curve2, Spline, line_hits};
+    use mass_strip::past::seam::Flux;
+    use mass_strip::past::{Patch, PatchFail, Point2, crude_value, norm};
+    use mass_strip::strip::Lined;
+    use mass_strip::{Dir, intersect};
+
+    use super::slits::{Cut, Slits, overrun};
+    use super::{Real, ZERO, formula_value, past_value};
+
+    const ONE: Real = 1.0;
+
+    const STRIP_ORDER: usize = 4;
+
+    #[derive(Clone, Copy)]
+    pub struct Point3 {
+        x: Real,
+        y: Real,
+        z: Real,
+    }
+
+    /// What a use's strip closes onto.
+    #[derive(Clone, Copy)]
+    pub enum Target<E> {
+        Curve(E),
+        Point(Point3),
+    }
+
+    pub struct Strip<N, E> {
+        pcurve: Curve2<N>,
+        edge: Target<E>,
+        reach: Real,
+        sign: Real,
+    }
+
+    pub struct FaceData<Surface, N, E> {
+        face: Surface,
+        weight: Real,
+        slits: Slits,
+        strips: Vec<Strip<N, E>>,
+    }
+
+    pub struct Set<Surface, N, E> {
+        faces: Vec<FaceData<Surface, N, E>>,
+        flux: Flux,
+    }
+
+    pub struct Cell {
+        t0: Real,
+        t1: Real,
+        depth: u32,
+        value: Ivl,
+        rem: Real,
+        split_t: bool,
+    }
+
+    fn crosses<level l, Surface: Lined<l>>(s: &Surface, dir: Dir, x: Ivl) -> bool
+    where l >= 1, logic l,
+        ensures { result ≡ Surface-Lined.Crossed s.now dir x }
+    {
+        s.has_line(dir, x)
+    }
+
+    fn torn<level l, Surface: Lined<l>>(s: &Surface, dir: Dir, x: Ivl) -> bool
+    where l >= 1, logic l,
+        ensures { result ≡ Surface-Lined.Torn s.now dir x }
+    {
+        s.has_tear(dir, x)
+    }
+
+    /// The series of the curves, through the recent sets, and the bounds that `strip_value` makes of them.
+    pub trait Memo<level l, Surface, N, E>
+    where l >= 1, logic l,
+    {
+        ghost Series: { specs.Curve2 N → Ivl → ℕ → List (List Ivl) → Type 0 };
+        ghost Edges: { types.strip-Target E → Ivl → ℕ → List (List Ivl) → Type 0 };
+        ghost Knots: { types.strip-Target E → specs.Float → specs.Float → Bool };
+        ghost Largest: { Surface → types.slits-Slits → specs.Curve2 N → types.strip-Target E → Ivl → ℕ → Ivl × Ivl → Type 0 };
+        ghost Taylors: { Surface → specs.Curve2 N → types.strip-Target E → specs.Float × specs.Float → ℕ → specs.Patch → Ivl × Ivl × Ivl → Type 0 };
+        ghost Ruled: { Surface → specs.Curve2 N → types.strip-Target E → specs.Float × specs.Float → ℕ → specs.Point2 → specs.Flux → Ivl → Type 0 };
+
+        fn coeffs(&mut self, p: &Curve2<N>, t: Ivl, n: usize) -> Vec<[Ivl; 2]>
+            ensures { Series p.now t n result };
+
+        fn target(&mut self, target: &Target<E>, at: Ivl, n: usize) -> Vec<[Ivl; 3]>
+            ensures { Edges target.now at n result };
+
+        fn knot_inside(&self, target: &Target<E>, t0: Real, t1: Real) -> bool
+            ensures { result ≡ Knots target.now t0 t1 };
+
+        fn largest(&mut self, s: &Surface, slits: &Slits, path: &Curve2<N>, target: &Target<E>, t: Ivl, n: usize) -> Result<(Ivl, Ivl), PatchFail>
+            ensures { (it : _) → result ≡ Ok it → Largest s.now slits.now path.now target.now t n it };
+
+        fn taylor(&mut self, s: &Surface, path: &Curve2<N>, target: &Target<E>, ends: (Real, Real), n: usize, q: &Patch) -> Result<(Ivl, Ivl, Ivl), PatchFail>
+            ensures { (it : _) → result ≡ Ok it → Taylors s.now path.now target.now ends n q.now it };
+
+        fn ruled_part(&mut self, s: &Surface, path: &Curve2<N>, target: &Target<E>, ends: (Real, Real), n: usize, near: Point2, flux: Flux) -> Result<Ivl, PatchFail>
+            ensures { (it : _) → result ≡ Ok it → Ruled s.now path.now target.now ends n near flux it };
+
+        /// `∫ dt^i` over `[dl, dh]`, and `∫ |dt|^i`, for `i <= n`. `mass_sum` has the proof.
+        fn moments(&self, dl: Ivl, dh: Ivl, n: usize) -> (Vec<Ivl>, Vec<Ivl>)
+            ensures { specs.Sizes dl dh n result.1 };
+    }
+
+    /// [`Engine::strip`] without the charge; `coarse` when the pcurve or the edge has a join
+    /// inside the cell, where `D` is only continuous and its bound is the Lipschitz one.
+    #[partial]
+    pub fn strip_value<level l, Surface: Cut<l> + Lined<l>, N: Spline<l>, E, M: Memo<l, Surface, N, E>>(
+        set: &Set<Surface, N, E>,
+        memo: &mut M,
+        cell: &mut Cell,
+        at: (usize, usize),
+        coarse: bool,
+    ) -> Result<(), PatchFail>
+    where l >= 1, logic l,
+        ensures {
+            specs.HoldsStrip Surface-Evaluated.partials Surface-Evaluated.Parts Surface-Seamed.Lines (λ s. specs.CountsCuts (Surface-Cut.net s) (Surface-Seamed.domain s)) (λ s. specs.is_long (Surface-Seamed.domain s)) Surface-Cut.net Surface-Seamed.domain Surface-Lined.Crossed Surface-Lined.Torn N-Spline.Degree N-Spline.Joins
+              M-Memo.Series M-Memo.Edges M-Memo.Knots M-Memo.Largest M-Memo.Taylors M-Memo.Ruled set.now at cell.old.t0 cell.old.t1 coarse cell.new.value
+        }
+        ensures none { get_elem? set.now.faces at.0 ≡ None → cell.new ≡ cell.old }
+        ensures no_strip { (f : _) → get_elem? set.now.faces at.0 ≡ Some f → get_elem? f.strips at.1 ≡ None → cell.new ≡ cell.old }
+        ensures ends { (cell.new.t0 ≡ cell.old.t0) × (cell.new.t1 ≡ cell.old.t1) × (cell.new.depth ≡ cell.old.depth) }
+    {
+        let (face, strip) = at;
+        let Some(f) = set.faces.get(face) else {
+            return Ok(());
+        };
+        let Some(st) = f.strips.get(strip) else {
+            return Ok(());
+        };
+        let (fc, w) = (&f.face, f.weight);
+        let (pc, target, reach, sense) = (&st.pcurve, &st.edge, st.reach, st.sign);
+        let (t0, t1) = (cell.t0, cell.t1);
+        let coarse = coarse
+            || (memo.knot_inside(target, t0, t1)
+                && !memo
+                    .target(target, Ivl::new(t0, t1), STRIP_ORDER)
+                    .iter()
+                    .all(|c| c.iter().all(|x| x.is_finite())));
+        let tm = middle(t0, t1);
+        let n = STRIP_ORDER;
+        cell.rem = ZERO;
+        cell.split_t = true;
+        let boxed = Ivl::new(t0, t1);
+        let c = memo.coeffs(pc, boxed, 1);
+        // Where the trim keeps to one side of a cut, `D` is to that side.
+        let [u, v] = f.slits.read(c.first().copied().unwrap_or([Ivl::whole(); 2]));
+        let s = fc;
+        let (dl, dh) = (Ivl::from(t0) - Ivl::from(tm), Ivl::from(t1) - Ivl::from(tm));
+        let (_, abs) = memo.moments(dl, dh, n);
+        let get = |k: usize| abs.get(k).copied().unwrap_or(Ivl::whole());
+        let cp = match target {
+            Target::Curve(_) => {
+                let j = memo.target(target, boxed, 1);
+                norm(j.get(1).copied().unwrap_or([Ivl::whole(); 3]))
+            }
+            Target::Point(_) => Ivl::from(ZERO),
+        };
+        let [du, dv] = c.get(1).copied().unwrap_or([Ivl::whole(); 2]);
+        let tears = torn(s, Dir::U, u) || torn(s, Dir::V, v);
+        let past = overrun(s, (u, v), (du, dv), &f.slits);
+        let step = match &past {
+            Some(p) => p.step,
+            None if [f.slits.slips, f.slits.open] == [[ZERO; 2]; 2] => Ivl::from(ZERO),
+            None => Ivl::whole(),
+        };
+        cell.value = Ivl::whole();
+        let turns = |dir: Dir, x: Ivl, d: Ivl| !(d.lo > ZERO || d.hi < ZERO) && crosses(s, dir, x);
+        let hits = if step.hi > ZERO && (turns(Dir::U, u, du) || turns(Dir::V, v, dv)) {
+            line_hits(pc, t0, t1)
+        } else {
+            ONE
+        };
+        let smooth = !(coarse || tears) && past.as_ref().is_some_and(|p| p.off.hi == ZERO);
+        if !smooth {
+            let (d0, d1) = memo.largest(s, &f.slits, pc, target, boxed, 1)?;
+            let gap = if tears || step.hi > ZERO {
+                d0 * get(0)
+            } else {
+                memo.largest(s, &f.slits, pc, target, Ivl::from(tm), 0)?.0 * get(0) + d1 * get(1)
+            };
+            cell.value = crude_value(step, reach, gap, cp, d0, d1, hits, w);
+        }
+        let Some(past) = past.filter(|_| !(coarse || tears)) else {
+            return Ok(());
+        };
+        let (gap, slope, most) = memo.taylor(s, pc, target, (t0, t1), n, &past.own)?;
+        let ruled = if cell.depth == 0 {
+            Ivl::whole()
+        } else {
+            let part = memo.ruled_part(s, pc, target, (t0, t1), n, past.own.near(), set.flux)?;
+            part * Ivl::from(-sense * w)
+        };
+        let value = formula_value(step, reach, gap, cp, slope, ruled, w);
+        let value = past_value(value, &past, reach, cp, slope, most, (t0, t1), hits, w);
+        cell.value = intersect(cell.value, value);
+        Ok(())
+    }
+}
