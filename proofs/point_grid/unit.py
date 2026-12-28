@@ -10,6 +10,7 @@ UNIT = Unit(
     rattle={"lib": "proofs/point_grid/src/lib.rt"},
     functions={
         ("lib", "PointGrid::new"): "point_grid",
+        ("lib", "PointGrid::near"): "point_grid",
         ("lib", "cell"): "point_grid",
     },
     imports={"point_grid": {"HashMap": "std::collections", "FixedState": "scx_num::hash", "Point3": "scx_num::vector3d"}},
@@ -26,13 +27,16 @@ UNIT = Unit(
     structs={("lib", "PointGrid"): "point_grid"},
     types={("lib", "Cube"): "point_grid"},
     partial=(("lib", "PointGrid::new"), ("lib", "PointGrid::near")),
-    different={
+    # A closure of a lazy iterator can have no `requires`, so the sums of `near` wrap in Rattle.
+    no_overflow={
         ("lib", "PointGrid::near"): (
-            "point_grid",
-            "Rust has the sums `x + k / 9 - 1`, `y + k / 3 % 3 - 1` and `z + k % 3 - 1` of `i64`. Rattle has `x.wrapping_add(k / 9).wrapping_sub(1)`"
-            " and so on, because a closure of a lazy iterator can have no `requires`. The rest of the two texts is the same."
-            " `no_overflow` in `specs/Sums.antt` proves for each cube that `cell` gives, and for each `k` below 27, that no sum there overflows",
-        )
+            "specs/Sums.antt",
+            "no_overflow",
+            ("x + k / 9 - 1", "y + k / 3 % 3 - 1", "z + k % 3 - 1"),
+            "for each cube that `cell` gives, and for each `k` below 27, the law gives that each of the three sums fits in an `i64`, first `x + k / 9`, and then this sum `- 1`;"
+            " `near` takes its cube from `cell`, and `k` from `0..27`",
+            "i64",
+        ),
     },
     complete=("point_grid",),
     not_proved=(
