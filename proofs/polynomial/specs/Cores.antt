@@ -1,0 +1,109 @@
+-- No root of a quartic is lost, also when the samples are only near the critical points.
+from Prim use ⊥
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.polynomial.specs.Assured use AreLow
+from Rattle.polynomial.specs.Complete use FallsOnce, HaveRoom, IsCloseTo, IsMid, IsWholeAbove, IsWholeBetween, allowance
+from Rattle.polynomial.specs.Contracts use zeros
+from Rattle.polynomial.specs.Exact use ArePairs, exact, size_at
+from Rattle.polynomial.specs.Kept use AreClear
+from Rattle.polynomial.specs.Model use derivative_hi, derivative_lo, has_extrema, nought
+from Rattle.polynomial.specs.Order use IsPlaced
+from Rattle.polynomial.specs.Promise use last_at, turn_at
+from Rattle.polynomial.specs.Slopes use exact_bend, exact_slope
+from Rattle.polynomial.specs.Sourced use AreSourced, IsSourced
+from Rattle.polynomial.types use Sample
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Value use fl, val
+from RattleIntegers.Integer use negsuc, pos
+from native.List use get_or
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌, ◌<◌
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- How far p can go from its value at x, at a place that is not further than e from x: the sizes of the later terms of the Taylor series
+abbrev pub drift : (hi lo : List Float) (x e : ℚ) → ℚ
+drift hi lo x e =
+    abs (exact_slope x hi lo) * e + abs (exact_bend x hi lo) * (e * e) + abs (turn_at x hi + turn_at x lo) * (e * e * e)
+      + abs (last_at x hi + last_at x lo) * (e * e * e * e)
+
+-- The core of a sample s: the places that are not further than e from it. Each place that rounds to the place of s is in the core. When the
+-- sign of s is not 0, p changes by at most half of its size at s in the core. When the sign is 0, p is at most 2^-90 S(s) in size there.
+abbrev pub IsCore : (hi lo : List Float) (s : Sample) (e : ℚ) → Type 0
+IsCore hi lo s e =
+    let x = val s.x in
+    (1 // 2 ^ 53 * abs x + 1 // 2 ^ 1075 ≤ e)
+      × (¬ (s.sign ≡ pos 0) → nat 2 * drift hi lo x e ≤ abs (exact x hi lo))
+      × (s.sign ≡ pos 0 → abs (exact x hi lo) + drift hi lo x e ≤ 1 // 2 ^ 90 * size_at x hi)
+
+-- The exact slope of p is not below 0 from u to v.
+abbrev pub GoesUp : (hi lo : List Float) (u v : ℚ) → Type 0
+GoesUp hi lo u v = (z : ℚ) → u ≤ z → z ≤ v → 𝟘 ≤ exact_slope z hi lo
+
+-- It is not above 0 from u to v.
+abbrev pub GoesDown : (hi lo : List Float) (u v : ℚ) → Type 0
+GoesDown hi lo u v = (z : ℚ) → u ≤ z → z ≤ v → exact_slope z hi lo ≤ 𝟘
+
+-- From the core of the sample s, that has the size e, to the right: the slope has one sign between two cores, and it is not below 0
+-- above the last one.
+unfoldable pub AreCoresFrom : (hi lo : List Float) (s : Sample) (e : ℚ) → List Sample → List ℚ → Type 0
+AreCoresFrom hi lo s e [] _ = (z : ℚ) → val s.x + e ≤ z → 𝟘 ≤ exact_slope z hi lo
+AreCoresFrom hi lo s e (_ ∷ _) [] = ⊥
+AreCoresFrom hi lo s e (next ∷ ss) (f ∷ es) =
+    IsCore hi lo next f × (GoesUp hi lo (val s.x + e) (val next.x - f) ⊎ GoesDown hi lo (val s.x + e) (val next.x - f))
+      × AreCoresFrom hi lo next f ss es
+
+-- Each critical point of p, where the slope changes its sign, is in the core of a sample. The number i of the list `cores` is the size of the
+-- core of the sample i. The samples are not the exact critical points: a core says how far they can be from them. The slope of a quartic is
+-- not above 0 below the first core.
+unfoldable pub AreCores : (hi lo : List Float) → List Sample → List ℚ → Type 0
+AreCores hi lo [] _ = ⊥
+AreCores hi lo (_ ∷ _) [] = ⊥
+AreCores hi lo (s ∷ ss) (e ∷ es) =
+    IsCore hi lo s e × ((z : ℚ) → z ≤ val s.x - e → exact_slope z hi lo ≤ 𝟘) × AreCoresFrom hi lo s e ss es
+
+-- The part of the line below the first sample of a quartic: p is above 0 far below. With the sign 1, no root is there. With the sign -1,
+-- one change of the sign is there.
+abbrev pub IsFourthBelow : (hi lo : List Float) (s : Sample) → Type 0
+IsFourthBelow hi lo s =
+    (s.sign ≡ negsuc 0 → FallsOnce hi lo (λ z. z ≤ val s.x)) × (s.sign ≡ pos 1 → (z : ℚ) → z ≤ val s.x → 𝟘 < exact z hi lo)
+
+unfoldable pub AreFourthFrom : (hi lo : List Float) (s : Sample) → List Sample → Type 0
+AreFourthFrom hi lo s [] = IsWholeAbove hi lo s
+AreFourthFrom hi lo s (next ∷ ss) = IsWholeBetween hi lo s next × AreFourthFrom hi lo next ss
+
+-- All parts of the line for a quartic. The searches of `IsSourced` are for the parts where the sign changes here.
+unfoldable pub AreFourth : (hi lo : List Float) → List Sample → Type 0
+AreFourth hi lo [] = ⊥
+AreFourth hi lo (s ∷ ss) = IsFourthBelow hi lo s × AreFourthFrom hi lo s ss
+
+-- `IsCloseTo` with the derivative of the order 4 too: the distance from w to z is not above the pseudo-zero radius of a quartic, for the size t.
+abbrev pub IsClosest : (hi lo : List Float) (w z t : ℚ) → Type 0
+IsClosest hi lo w z t =
+    let d = z - w in
+    IsCloseTo hi lo w z t × (abs ((last_at w hi + last_at w lo) * (d * d * d * d)) ≤ t)
+
+-- One of the roots is near a place z between u and v, as `IsWithin` says for a cubic.
+abbrev pub IsReachedIn : (hi lo roots : List Float) (u v : ℚ) → Type 0
+IsReachedIn hi lo roots u v =
+    (i : ℕ) × (r : Float) × HasAt roots i r × (w : ℚ) × (z : ℚ)
+      × (fl binary64 w ≡ val r) × IsMid u v z × IsClosest hi lo w z (allowance hi (val r))
+
+-- Each change of the sign of the exact p is near one of the roots. Thus each exact real root is: take u and v near to it, on its two sides.
+abbrev pub AllReached : (hi lo roots : List Float) → Type 0
+AllReached hi lo roots = (u v : ℚ) → exact u hi lo ≤ 𝟘 → 𝟘 ≤ exact v hi lo → IsReachedIn hi lo roots u v
+
+-- No root of a quartic with a positive leading coefficient is lost, when each critical point is in the core of a sample. The samples are those of
+-- the code: the classified roots of the derivative, and the roots come from them as `IsSourced` says. `AreCores` is a condition on the
+-- computed samples. No condition is on the slopes at the samples, as `IsJoined` has it. A sample can have the sign 0.
+abbrev pub QuarticWhole : (c roots : List Float) → Type 0
+QuarticWhole c roots =
+    let hi = derivative_hi c in
+    let lo = derivative_lo c in
+    ArePairs c (zeros 5) → 𝟘 < val (get_or c 4 nought)
+      → (turns critical : List Float) × IsPlaced hi lo turns × AreSourced hi lo (has_extrema hi lo) false turns critical
+          × (samples : List Sample) × IsSourced c (zeros 5) true true critical roots samples
+          × (AreClear c samples → (cores : List ℚ) → AreCores c (zeros 5) samples cores
+              → AreFourth c (zeros 5) samples × (HaveRoom c roots → AllReached c (zeros 5) roots))
