@@ -123,6 +123,5 @@ UNIT = Unit(
     not_proved=(
         "the contract of `path_directions`: that the calls after the 17 even steps start from the state of the closure after those steps",
         "`parallel` and `off_line`: a limit against the exact numbers for a vector that is not near unit",
-        "`midplane`: the number 1e-9 for the sine below which it does not use the line of the two planes; the contract gives the test",
     ),
 )
