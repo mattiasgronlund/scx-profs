@@ -1,0 +1,321 @@
+-- For a caller of `Chain::new` and of `effects`: the condition `IsFine` of the clauses `narrow`, `spread` and `slope` follows from
+-- the links, the measure and the values. The theorem is `is_fine`. `value_for` gives the limit of the width of the value.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌, ◌≤◌ as ◌≤ₙ◌
+from Rattle.affine.specs use first, second, third
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.types use Ivl
+from Rattle.placement_chain.specs.Contracts use AllFinite, IsChainOf, Paired, enclosed
+from Rattle.placement_chain.specs.Ending use IsWell
+from Rattle.placement_chain.specs.Existing use HasExact
+from Rattle.placement_chain.specs.Fine use IsFine, MeasureFine, ValueNarrow, width_limit
+from Rattle.placement_chain.specs.Frames use EachLink, FitsIn, IsPlaceable, IsSound
+from Rattle.placement_chain.specs.Sizes use AllFit, HasUsualAxis, IsInReach, LinkSized, MeasureFits, ReadyFits, Sized, SizedV, grown, near, reach
+from Rattle.placement_chain.specs.Usual use HasDirection, IsOnAxis, IsUsual, alone
+from Rattle.placement_chain.specs.Whole use all_whole
+from Rattle.placement_chain.specs.Widths use AllFine, Fine, IsRigidWithin, LinkFine, LinkSlim, Slim, SlimT, SlimV, axis_width, count, doubled, error_at, fixed_part, measure_width, size_at, turn_part
+from Rattle.placement_chain.types use Chain, Link, Measure, Ready
+from Rattle.trig.specs.Limits use sine_error
+from Rattle.vectors.specs use FiniteV
+from Rattle.vectors.specs.Lemmas.Limits use Within
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from native.List use length
+use reals.Solver.Order as Order
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_trans, ℚ_algebra
+from std.Bool use true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What a caller promises
+
+-- τ limits half the width of each prepared entry, and M limits the sizes. For each link:
+--   A fixed placement: no coordinate of the translation is above M, and one of these is true.
+--     The matrix has only the numbers 0, 1 and -1.
+--     The matrix is rigid within ε, and 2^-46 + 3 ε is at most τ.
+--     2^-46 + 9 / 2^29 = 1.7e-8 is at most τ. Then each placement that `Chain::new` accepts is sufficient.
+--   A shift: the axis is along x, y or z, or no coordinate is above 2^497. The input is at most M in size.
+--   A turn: the same for the axis. For the angle a, 2^-45 + 3 δ + (1 + |a|) / 2^47 is at most τ. δ is 8e-15, or 0 for an axis along x, y or z.
+abbrev pub LinkUsual : (τ M : ℚ) → List Float → Link → Type 0
+LinkUsual τ M values (Link.Fixed p) = Within M p.shift
+    × ((all_whole (first p) (second p) (third p) ≡ true)
+      ⊎ (((ε : ℚ) × (ε ≤ 1 // 1000) × (fixed_part ε ≤ τ) × IsRigidWithin ε (first p) (second p) (third p))
+      ⊎ (fixed_part (3 // (2 ^ 29)) ≤ τ)))
+LinkUsual τ M values (Link.Shift v i) = IsUsual v × ((a : Float) → HasAt values i a → abs (val a) ≤ M)
+LinkUsual τ M values (Link.Turn v i) = IsUsual v × ((a : Float) → HasAt values i a
+    → (turn_part axis_width (sine_error (abs (val a))) ≤ τ) ⊎ (IsOnAxis v × (turn_part 𝟘 (sine_error (abs (val a))) ≤ τ)))
+
+abbrev pub MeasureUsual : ℚ → Measure → Type 0
+MeasureUsual M (Measure.Along v) = HasDirection v
+MeasureUsual M Measure.Distance = Unit
+MeasureUsual M (Measure.AxisOffset end station start) = MeasureFits M (Measure.AxisOffset end station start)
+MeasureUsual M (Measure.Angle end start) = HasDirection end × HasDirection start
+
+-- For n links, 4^(n + 1) M is at most 2^480 for `Along`, and 4^(n + 1) * 3 M is at most 2^180 for the others. For M = 1000, this is true for
+-- at most 234 links and 83 links.
+abbrev pub HasPlace : ℕ → ℚ → Measure → Type 0
+HasPlace n M (Measure.Along _) = grown n * M ≤ nat (2 ^ 480)
+HasPlace n M _ = grown n * (nat 3 * M) ≤ near
+
+-- The limit W of `IsFine`
+abbrev pub size_for : ℚ → Measure → ℚ
+size_for M (Measure.AxisOffset _ _ _) = nat 3 * M
+size_for M _ = M
+
+-- τ = 2^-43 = 1.2e-13 is sufficient for each usual axis and for turns of at most 7 radians.
+pub record IsUsualCall (links : List Link) (inputs : ℕ) (m : Measure) (values : List Float) (τ M : ℚ) : Type 0 where
+  pub count : length values ≡ inputs
+  pub numbers : AllFinite values
+  pub some : 𝟙 ≤ M
+  pub low : 1 // (2 ^ 45) ≤ τ
+  pub high : τ ≤ 1 // 514
+  pub links_usual : EachLink (LinkUsual τ M values) links
+  pub measure_usual : MeasureUsual M m
+  pub has_place : HasPlace (length links) M m
+
+-- ---- The sizes
+
+pub point_s : (W : ℚ) (f : Float) → IsFinite f → abs (val f) ≤ W → Sized (alone f) W
+point_s W f F h =
+    ( (F, F, lin tt (reify atom) unfold follows in tt)
+    , lin (h & Order.neg-≤-abs ℚ_algebra (val f)) (reify atom) unfold follows in tt
+    , lin (h & Order.≤-abs ℚ_algebra (val f)) (reify atom) unfold follows in tt )
+
+abbrev pub points : List Float → List Ivl
+points values = map alone values
+
+-- A place below the length has a value, and the box has the interval with only this value there.
+pub value_at : (values : List Float) (i : ℕ) → i < length values → (v : Float) × HasAt values i v × HasAt (points values) i (alone v)
+value_at [] i below = absurd (omega only below)
+value_at (v ∷ values) zero _ = (v, refl, refl)
+value_at (v ∷ values) (suc i) below = value_at values i (omega only below)
+
+fits_one : (W : ℚ) (inputs : ℕ) (values : List Float) (l : Link) (r : Ready) → length values ≡ inputs → AllFinite values
+    → LinkSized inputs l r → HasUsualAxis l → FitsIn W values l → ReadyFits W (points values) r
+fits_one W inputs values (Link.Fixed p) (Ready.Fixed t b) count finite sized plain (hx, hy, hz) =
+    let (T, (X, Y, Z), b_is) = sized in
+    (T, subst (λ b. SizedV b W) (sym b_is) (point_s W _ X hx, point_s W _ Y hy, point_s W _ Z hz))
+fits_one W inputs values (Link.Shift v i) (Ready.Shift k j) count finite sized plain small =
+    let (K, j_is, below) = sized plain in
+    let (v, at, at_point) = value_at values i (subst (λ n. i < n) (sym count) below) in
+    (K, (alone v, subst (λ j. HasAt (points values) j (alone v)) (sym j_is) at_point, point_s W v (finite i v at) (small v at)))
+fits_one W inputs values (Link.Turn v i) (Ready.Turn k j) count finite sized plain _ =
+    let (K, j_is, below) = sized plain in
+    let (v, at, at_point) = value_at values i (subst (λ n. i < n) (sym count) below) in
+    (K, (alone v, subst (λ j. HasAt (points values) j (alone v)) (sym j_is) at_point, (finite i v at, finite i v at, lin tt (reify atom) unfold follows in tt)))
+fits_one W inputs values (Link.Fixed _) (Ready.Shift _ _) _ _ never _ _ = absurd never
+fits_one W inputs values (Link.Fixed _) (Ready.Turn _ _) _ _ never _ _ = absurd never
+fits_one W inputs values (Link.Shift _ _) (Ready.Fixed _ _) _ _ never _ _ = absurd never
+fits_one W inputs values (Link.Shift _ _) (Ready.Turn _ _) _ _ never _ _ = absurd never
+fits_one W inputs values (Link.Turn _ _) (Ready.Fixed _ _) _ _ never _ _ = absurd never
+fits_one W inputs values (Link.Turn _ _) (Ready.Shift _ _) _ _ never _ _ = absurd never
+
+-- The clause `plain` of `Chain::new` gives the premise `fits` of `HasReach`, for plain links, with one finite value for each
+-- input, and with translations and inputs of the shifts of at most W in size.
+pub plain_fits : (W : ℚ) (inputs : ℕ) (values : List Float) (links : List Link) (ready : List Ready) → length values ≡ inputs → AllFinite values
+    → Paired (LinkSized inputs) links ready → EachLink HasUsualAxis links → EachLink (FitsIn W values) links
+    → AllFit W (points values) ready
+plain_fits W inputs values [] [] _ _ _ _ _ = tt
+plain_fits W inputs values [] (_ ∷ _) _ _ never _ _ = absurd (never.lower)
+plain_fits W inputs values (_ ∷ _) [] _ _ never _ _ = absurd (never.lower)
+plain_fits W inputs values (l ∷ links) (r ∷ ready) count finite (one, more) (plain, plains) (fits, others) =
+    (fits_one W inputs values l r count finite one plain fits, plain_fits W inputs values links ready count finite more plains others)
+
+pub same_length : {P : Link → Ready → Type 0} (links : List Link) (ready : List Ready) → Paired P links ready → length ready ≡ length links
+same_length [] [] _ = refl
+same_length [] (_ ∷ _) never = absurd (never.lower)
+same_length (_ ∷ _) [] never = absurd (never.lower)
+same_length (_ ∷ links) (_ ∷ ready) (_, more) = ap suc (same_length links ready more)
+
+-- ---- The widths
+
+usual_axis : (τ M : ℚ) (values : List Float) (l : Link) → LinkUsual τ M values l → HasUsualAxis l
+usual_axis τ M values (Link.Fixed _) _ = tt
+usual_axis τ M values (Link.Shift _ _) h = h.0
+usual_axis τ M values (Link.Turn _ _) h = h.0
+
+fits_link : (τ M W : ℚ) (values : List Float) (l : Link) → M ≤ W → LinkUsual τ M values l → FitsIn W values l
+fits_link τ M W values (Link.Fixed _) up ((x, y, z), _) = (≤_trans _ _ _ x up, ≤_trans _ _ _ y up, ≤_trans _ _ _ z up)
+fits_link τ M W values (Link.Shift _ _) up h = λ a at. ≤_trans _ _ _ (h.1 a at) up
+fits_link τ M W values (Link.Turn _ _) up h = tt
+
+each_link : {P Q : Link → Type 0} → ((l : Link) → P l → Q l) → (links : List Link) → EachLink P links → EachLink Q links
+each_link f [] _ = tt
+each_link f (l ∷ links) (h, more) = (f l h, each_link f links more)
+
+more_v : (v : Vec3 Ivl) (w u : ℚ) → w ≤ u → SlimV v 𝟙 w → SlimV v 𝟙 u
+more_v v w u more ((X, x), (Y, y), (Z, z)) = ((X, ≤_trans _ _ _ x more), (Y, ≤_trans _ _ _ y more), (Z, ≤_trans _ _ _ z more))
+
+more_t : (t : _) (w u : ℚ) → w ≤ u → SlimT t 𝟙 w → SlimT t 𝟙 u
+more_t t w u more (x, y, z) = (more_v _ w u more x, more_v _ w u more y, more_v _ w u more z)
+
+point_w : (W w : ℚ) (f : Float) → IsFinite f → abs (val f) ≤ W → 𝟘 ≤ w → Slim (alone f) W w
+point_w W w f F h some = (point_s W f F h, lin some (reify atom) unfold follows in tt)
+
+mod _ (τ M W : ℚ) (inputs : ℕ) (values : List Float) (counted : length values ≡ inputs) (finite : AllFinite values)
+    (some : 𝟙 ≤ M) (up : M ≤ W) (low : 1 // (2 ^ 45) ≤ τ) where
+  twice : 𝟘 ≤ τ + τ
+  twice = lin low (reify atom) unfold follows in tt
+
+  part : 𝟘 ≤ τ * W
+  part =
+      let t : 𝟘 ≤ τ = lin low (reify atom) unfold follows in tt in
+      let w : 𝟘 ≤ W = lin (some & up) (reify atom) unfold follows in tt in
+      lin (t ✕ w) (reify atom) unfold follows in tt
+
+  fine_one : (l : Link) (r : Ready) → LinkUsual τ M values l → LinkSized inputs l r → LinkSlim l r → IsSound l → LinkFine τ W (points values) r
+  fine_one (Link.Fixed p) (Ready.Fixed t b) ((x, y, z), matrix) (_, (X, Y, Z), _) (whole, near, b_is) (_, rigid) =
+      let T : SlimT t 𝟙 (τ + τ) = elim matrix [
+          | inl is ↦ more_t t _ _ twice (whole is)
+          | inr (inl (ε, small, fine, close)) ↦ more_t t _ _ (lin fine (reify atom) unfold follows in tt) (near ε small close)
+          | inr (inr fine) ↦ more_t t _ _ (lin fine (reify atom) unfold follows in tt) (near _ (lin tt (reify atom) unfold follows in tt) rigid)
+          ] in
+      ( T
+      , subst (λ b. SlimV b W (τ * W)) (sym b_is)
+          (point_w W _ _ X (≤_trans _ _ _ x up) part, point_w W _ _ Y (≤_trans _ _ _ y up) part, point_w W _ _ Z (≤_trans _ _ _ z up) part) )
+  fine_one (Link.Shift v i) (Ready.Shift k j) (axis, small) sized (_, slim, _) _ =
+      let (_, j_is, below) = sized axis in
+      let (a, at, at_point) = value_at values i (subst (λ n. i < n) (sym counted) below) in
+      ( more_v k _ _ (lin low (reify atom) unfold follows in tt) (slim axis)
+      , (alone a, subst (λ j. HasAt (points values) j (alone a)) (sym j_is) at_point, point_w W _ a (finite i a at) (≤_trans _ _ _ (small a at) up) part) )
+  fine_one (Link.Turn v i) (Ready.Turn k j) (axis, small) sized (exact, slim, _) _ =
+      let (_, j_is, below) = sized axis in
+      let (a, at, at_point) = value_at values i (subst (λ n. i < n) (sym counted) below) in
+      let size : 𝟘 ≤ abs (val a) = Order.abs_nonneg ℚ_algebra (val a) in
+      let same : (abs (val a) ≤ abs (val a)) = lin tt (reify atom) unfold follows in tt in
+      let input : Slim (alone a) (abs (val a)) 𝟘 = point_w _ 𝟘 a (finite i a at) same (lin tt (reify atom) unfold follows in tt) in
+      let here = subst (λ j. HasAt (points values) j (alone a)) (sym j_is) at_point in
+      elim (small a at) [
+        | inl fine ↦ (abs (val a), axis_width, 𝟘, size, lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt, lin fine (reify atom) unfold follows in tt, slim axis, (alone a, here, input))
+        | inr (on, fine) ↦ (abs (val a), 𝟘, 𝟘, size, lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt, lin fine (reify atom) unfold follows in tt, exact on, (alone a, here, input))
+      ]
+  fine_one (Link.Fixed _) (Ready.Shift _ _) _ never _ _ = absurd never
+  fine_one (Link.Fixed _) (Ready.Turn _ _) _ never _ _ = absurd never
+  fine_one (Link.Shift _ _) (Ready.Fixed _ _) _ never _ _ = absurd never
+  fine_one (Link.Shift _ _) (Ready.Turn _ _) _ never _ _ = absurd never
+  fine_one (Link.Turn _ _) (Ready.Fixed _ _) _ never _ _ = absurd never
+  fine_one (Link.Turn _ _) (Ready.Shift _ _) _ never _ _ = absurd never
+
+  -- Each prepared link meets `LinkFine τ W`.
+  pub all_fine : (links : List Link) (ready : List Ready) → EachLink (LinkUsual τ M values) links → Paired (LinkSized inputs) links ready
+      → Paired LinkSlim links ready → EachLink IsSound links → AllFine τ W (points values) ready
+  all_fine [] [] _ _ _ _ = tt
+  all_fine [] (_ ∷ _) _ never _ _ = absurd (never.lower)
+  all_fine (_ ∷ _) [] _ never _ _ = absurd (never.lower)
+  all_fine (l ∷ links) (r ∷ ready) (u, us) (s, ss) (n, ns) (h, hs) = (fine_one l r u s n h, all_fine links ready us ss ns hs)
+
+-- ---- The theorem
+
+count_up : (n k : ℕ) → n ≤ₙ k → count n ≤ count k
+count_up zero zero _ = lin tt (reify atom) unfold follows in tt
+count_up zero (suc k) _ = lin (count_up zero k (omega)) (reify atom) unfold follows in tt
+count_up (suc n) zero never = absurd (omega only never)
+count_up (suc n) (suc k) h = lin (count_up n k (omega only h)) (reify atom) unfold follows in tt
+
+grown_up : (n : ℕ) → (𝟘 ≤ grown n) × (doubled n ≤ grown n)
+grown_up zero = (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)
+grown_up (suc n) = let (some, more) = grown_up n in (lin some (reify atom) unfold follows in tt, lin (some & more) (reify atom) unfold follows in tt)
+
+small_at : (n : ℕ) (W : ℚ) → 𝟙 ≤ W → grown n * W ≤ nat (2 ^ 480) → size_at W n ≤ nat (2 ^ 482)
+small_at n W some h =
+    let w : 𝟘 ≤ W = lin some (reify atom) unfold follows in tt in
+    lin ((grown_up n).1 ✕ w & h) (reify atom) unfold follows in tt
+
+-- The clauses of `Chain::new`, together
+abbrev pub IsMadeOf : List Link → ℕ → Chain → Type 1
+IsMadeOf links inputs c =
+    IsChainOf links inputs c × IsWell c × HasExact c × IsPlaceable c × Paired (LinkSized inputs) links c.ready × Paired LinkSlim links c.ready
+
+-- The condition with this τ, and with this W
+abbrev pub IsFineBy : (τ W : ℚ) → Chain → Measure → List Float → Type 1
+IsFineBy τ W c m values = (p : IsFine c m values) × (p.τ ≡ τ) × (p.W ≡ W)
+
+mod _ (links : List Link) (inputs : ℕ) (c : Chain) (values : List Float) (τ M : ℚ) (made : IsMadeOf links inputs c) where
+  long : length c.ready ≡ length links
+  long = same_length links c.ready made.4
+
+  sound : EachLink IsSound links
+  sound = subst (λ l. EachLink IsSound l) made.0.0 made.3.1
+
+  by_size : (m : Measure) (W : ℚ) → M ≤ W → IsUsualCall links inputs m values τ M → IsInReach c m values → grown (length links) * W ≤ nat (2 ^ 480)
+      → MeasureFine W m → IsFineBy τ W c m values
+  by_size m W up p there room measure =
+      let some : 𝟙 ≤ W = lin (p.some & up) (reify atom) unfold follows in tt in
+      let few = count_up (length links) 256 made.0.2 in
+      let least : 𝟘 ≤ τ = lin (p.low) (reify atom) unfold follows in tt in
+      ( record
+          { reach = there
+          ; W = W
+          ; τ = τ
+          ; fine = (p.low, lin (p.high) (reify atom) unfold follows in tt)
+          ; some = some
+          ; small = subst (λ n. size_at W n ≤ nat (2 ^ 482)) (sym long) (small_at (length links) W some room)
+          ; short = subst (λ n. nat 2 * (count n * τ) ≤ 𝟙) (sym long) (lin (few ✕ least & p.high) (reify atom) unfold follows in tt)
+          ; links_fine = all_fine τ M W inputs values p.count p.numbers p.some up p.low links c.ready p.links_usual made.4 made.5 sound
+          ; measure_fine = measure }
+      , refl, refl )
+
+  mod _ (m : Measure) (W : ℚ) (up : M ≤ W) (p : IsUsualCall links inputs m values τ M) where
+    counted : length values ≡ c.inputs
+    counted = p.count ∙ sym made.0.1
+
+    fits : AllFit W (points values) c.ready
+    fits = plain_fits W inputs values links c.ready p.count p.numbers made.4
+        (each_link (usual_axis τ M values) links p.links_usual) (each_link (λ l. fits_link τ M W values l up) links p.links_usual)
+
+  -- The condition `IsFine` for a chain of `Chain::new` and a usual call: τ is the τ of the call, and W is M, or 3 M for `AxisOffset`.
+  pub is_fine : (m : Measure) → IsUsualCall links inputs m values τ M → IsFineBy τ (size_for M m) c m values
+  is_fine (Measure.Along v) p =
+      let same : M ≤ M = lin tt (reify atom) unfold follows in tt in
+      by_size (Measure.Along v) M same p
+        (record
+          { well = made.1; has = made.2; count = counted (Measure.Along v) M same p; numbers = p.numbers
+          ; finite = p.measure_usual.0; has_length = p.measure_usual.1; usual = p.measure_usual.2
+          ; limit = M; some = p.some
+          ; small = subst (λ n. grown n * M ≤ reach) (sym long) (lin p.has_place (reify atom) unfold follows in tt)
+          ; fits = fits (Measure.Along v) M same p })
+        p.has_place tt
+  is_fine Measure.Distance p =
+      let same : M ≤ M = lin tt (reify atom) unfold follows in tt in
+      let three : M ≤ nat 3 * M = lin (p.some) (reify atom) unfold follows in tt in
+      by_size Measure.Distance M same p
+        (record
+          { well = made.1; has = made.2; count = counted Measure.Distance M same p; numbers = p.numbers
+          ; part = M; some = p.some; measure_fits = tt
+          ; small = subst (λ n. grown n * (nat 3 * M) ≤ near) (sym long) p.has_place
+          ; fits = fits Measure.Distance (nat 3 * M) three p })
+        (let some : 𝟘 ≤ M = lin (p.some) (reify atom) unfold follows in tt in
+          lin (p.has_place & (grown_up (length links)).0 ✕ some) (reify atom) unfold follows in tt) tt
+  is_fine (Measure.AxisOffset end station start) p =
+      let three : M ≤ nat 3 * M = lin (p.some) (reify atom) unfold follows in tt in
+      by_size (Measure.AxisOffset end station start) (nat 3 * M) three p
+        (record
+          { well = made.1; has = made.2; count = counted (Measure.AxisOffset end station start) (nat 3 * M) three p; numbers = p.numbers
+          ; part = M; some = p.some; measure_fits = p.measure_usual
+          ; small = subst (λ n. grown n * (nat 3 * M) ≤ near) (sym long) p.has_place
+          ; fits = fits (Measure.AxisOffset end station start) (nat 3 * M) three p })
+        (lin (p.has_place) (reify atom) unfold follows in tt)
+        (M, lin tt (reify atom) unfold follows in tt, p.measure_usual)
+  is_fine (Measure.Angle end start) p =
+      let same : M ≤ M = lin tt (reify atom) unfold follows in tt in
+      let three : M ≤ nat 3 * M = lin (p.some) (reify atom) unfold follows in tt in
+      by_size (Measure.Angle end start) M same p
+        (record
+          { well = made.1; has = made.2; count = counted (Measure.Angle end start) M same p; numbers = p.numbers
+          ; part = M; some = p.some; measure_fits = p.measure_usual
+          ; small = subst (λ n. grown n * (nat 3 * M) ≤ near) (sym long) p.has_place
+          ; fits = fits (Measure.Angle end start) (nat 3 * M) three p })
+        (let some : 𝟘 ≤ M = lin (p.some) (reify atom) unfold follows in tt in
+          lin (p.has_place & (grown_up (length links)).0 ✕ some) (reify atom) unfold follows in tt) tt
+
+  -- The limit of the width of the value, from the clause `narrow` of `effects`
+  pub value_for : (m : Measure) (value : Ivl) → IsUsualCall links inputs m values τ M → ValueNarrow c m values value
+      → val value.hi - val value.lo ≤ measure_width m τ (size_at (size_for M m) (length links)) (error_at τ (size_for M m) (length links))
+  value_for m value p narrow =
+      let (fine, t, w) = is_fine m p in
+      subst (λ n. val value.hi - val value.lo ≤ measure_width m τ (size_at (size_for M m) n) (error_at τ (size_for M m) n)) long
+        (subst (λ W. val value.hi - val value.lo ≤ measure_width m τ (size_at W (length c.ready)) (error_at τ W (length c.ready))) w
+          (subst (λ τ. val value.hi - val value.lo ≤ measure_width m τ (size_at fine.W (length c.ready)) (error_at τ fine.W (length c.ready))) t (narrow fine)))

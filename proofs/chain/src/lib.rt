@@ -11,6 +11,7 @@ use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use std::collections::VecDeque;
 
+use geom::sort_floats;
 use union_find;
 use vectors::{FloatTests, Point3, UnitVec3, Vec3};
 
@@ -95,6 +96,9 @@ pub fn tangent_chain_order(
     tolerance: impl Fn(Point3) -> Real + Drop + Unconditional,
 ) -> Result<Option<Vec<Step>>, Branches>
     ensures { specs.IsOrder (impl-Fn-Fn.post tolerance) curves.now cos i result }
+    // After the curve i, only the next step goes on from each step. Before i, only the step before goes on, against the order.
+    // The order does not see a curve that joins the chain at an inner point from the side of i. It can also be `Ok` there.
+    ensures alone { specs.IsAlone (impl-Fn-Fn.post tolerance) curves.now cos i result }
 {
     if i >= curves.len() {
         return Ok(None);
@@ -291,15 +295,17 @@ const LEAST_SHARE: Real = 1e-3;
 
 pub const MAX_SHORT: usize = 6;
 
-// The sum is that of the terms in the order that the sort gives. No contract says which order it is. In each order, the sum of
-// distances is near their exact sum: `near` gives the limit.
+// The sum is that of the terms in the order of `f64::total_cmp`. Thus it is the same for each order of the same terms, if no term
+// is a NaN: see `made` and `one_total`. The sum of distances is near their exact sum: `near` gives the limit.
 #[total]
 fn total(terms: &mut [Real]) -> Real
     ensures same { specs.Perm terms.old terms.new }
+    ensures sorts { specs.AreNumbers terms.old → specs.AreInOrder terms.new }
     ensures sums { result ≡ specs.sum_of terms.new }
+    ensures made { specs.IsSum terms.old result }
     ensures near { specs.SumsNear terms.old result }
 {
-    terms.sort_by(Real::total_cmp);
+    sort_floats(terms);
     terms.iter().fold(-0.0, |sum, x| sum + *x)
 }
 
@@ -499,8 +505,15 @@ impl Chain {
     // The path goes one time through each piece, and no gap is above the reach. No other path through
     // the pieces has a total that is as close. Where the ways are `Ambiguous` with at most six short
     // pieces, there are two different paths. No path has a total below that of the first, and the total
-    // of the second is as close. `IsUsual` has the premise on the reach, `IsWay` the paths that count.
-    // Two chains for two orders of the same pieces are the same path: see `same_answer`.
+    // of the second is as close. The exact sum of its gaps is above that of the first path by the
+    // roundings of the test at most. Thus the error does not occur where one path is clear (`IsClear`).
+    // With seven short pieces or more the error always occurs, also where one path is clear.
+    // `TooLong` occurs only where the exact sum of the lengths is above the largest double, but for the
+    // roundings of the sum. `IsUsual` has the premise on the reach, `IsWay` the paths that count.
+    // Where one order of the pieces gives a chain, each order gives one: see `each_order`. The two chains
+    // are the same path with the same length: see `same_answer` and `same_length`.
+    // Where each path belongs to its piece (`HasPaths`), the paths of the chain meet at the joints within the reach, but for the
+    // rounding: see `joined_paths`, and `joined_loop` for the joint that closes a loop. The two ends of an open path do not meet.
     #[total]
     pub fn of(pieces: &[Piece], reach: Real) -> Result<Self, NotOnePath>
         ensures { elim result [ | Ok chain ↦ specs.HasAll (length pieces.now) chain.links | Err _ ↦ Unit ] }
@@ -657,6 +670,24 @@ impl Chain {
         ensures short { specs.HasParts self.now → specs.AreShort paths.now self.now.links → specs.IsFraction result }
         // The same with a limit for the size of the coordinates.
         ensures within { specs.HasParts self.now → specs.IsModest paths.now self.now → specs.IsFraction result }
+        // The result is the place of a point on a line of a link: the float part of that line, the share and the lengths before it
+        // give the place. No point of any line of any link is nearer to `p` than this point, but for 2^-44 of `m`. All the points
+        // of each line count, not only its ends. The distances are exact numbers.
+        // `m` is each number from 2^-400 to 2^490 that no coordinate of `p` and of the points of the links is above in size.
+        // If no link has two points, there is no line: then this speaks of no point.
+        ensures nearest { specs.IsNearest paths.now p self.now result }
+        // For a chain of one straight piece, `point` at the result gives the nearest point of the piece, but for 2^-41 of `m`.
+        ensures back { specs.IsReturned paths.now p self.now result }
+        // For a chain of one link with a path of any number of points, `point` at the result gives the nearest point of the path, but for
+        // 2^-41 and 2^-47 for each point, of `m` and the way along the points.
+        ensures along { specs.IsReturnedAlong paths.now p self.now result }
+        // For a chain of any number of links, the same is true, but the limit also has 7/4 of the largest gap at a joint, for each link.
+        // The gap is that of one coordinate: a distance is up to the root of 3 times as large, and the root of 3 is below 7/4.
+        // A limit without the gaps is false: the point can be on the other side of a gap. On the x axis, take a piece from 0 to 3
+        // and a piece from 3.5 to 187.5. The place of (3, 0, 0) times 187 is above 3 by a rounding, and `point` gives (3.5, 0, 0).
+        // For a chain from `Chain::of`, `nearest_drawn` gives the same from what the caller knows: `point` at the result gives the nearest
+        // point of all the paths, but for a limit of the reach, the sizes, the count of pieces and the count of points.
+        ensures over { specs.IsReturnedOver paths.now p self.now result }
     {
         let (mut best, mut place, mut from): (Real, Real, Real) = (INFINITY, 0.0, 0.0);
         for &Link { step, length } in &self.links {

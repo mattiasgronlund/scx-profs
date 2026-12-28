@@ -8,6 +8,7 @@ from Rattle.extents.types use Extent3d, LineHit
 from Rattle.geom.types use plane-Plane as Plane
 use Rattle.polynomial.specs.Model as model
 from Rattle.pseudo_box.types use BoxBasis, Linear, Planar, PointSized, Projection, PseudoBox, SignedAxis, Sizer
+from Rattle.ranges.specs.Domains use epsilon
 use Rattle.ranges.specs.Formulas as line
 from Rattle.ranges.specs.Formulas use at, checked, given, grown, interval, within
 from Rattle.ranges.types use Extent1d, ExtentPointType, Hull1d
@@ -486,20 +487,6 @@ planes b =
       (pair no_flip (low_vector b) (normal1 b.basis) (side2 b) (side0 b) (side1 b))
       (pair no_flip (low_vector b) (normal2 b.basis) (side0 b) (side1 b) (side2 b))
 
-abbrev pub is_past : Plane → Point3 Float → Float → Bool
-is_past pl c d = le eff_zero (dot pl.normal.field-0 (to_vec c) - d)
-
--- The float test: the point is at least 1e-12 above the plane.
-abbrev pub outside : Plane → Point3 Float → Bool
-outside pl c = is_past pl c (dot (to_vec pl.point) pl.normal.field-0)
-
-abbrev pub all_outside : Plane → List (Point3 Float) → Bool
-all_outside pl cs = all (outside pl) cs
-
--- One of the planes has all points outside, by the float test.
-abbrev pub separated : List Plane → List (Point3 Float) → Bool
-separated pls cs = any (λ pl. all_outside pl cs) pls
-
 -- ---- The axes
 
 abbrev pub over_length : Vec3 Float → Vec3 Float
@@ -551,9 +538,49 @@ corners b =
     let c3 = moved c0 (side1 b) in
     c0 ∷ c1 ∷ c2 ∷ c3 ∷ moved c0 (side2 b) ∷ moved c1 (side2 b) ∷ moved c2 (side2 b) ∷ moved c3 (side2 b) ∷ []
 
--- A face plane of one box has all corners of the other box outside, by the float test.
+-- ---- Two boxes
+
+-- The rounded ends of t * (n · v) for `t` in the interval.
+abbrev pub ends : (n v : Vec3 Float) → Extent1d → Float × Float
+ends n v e =
+    let h = dot n v in
+    cond (lt (e.min * h) (e.max * h)) (e.min * h, e.max * h) (e.max * h, e.min * h)
+
+-- The rounded ends of n · x for the points `x` of the box.
+abbrev pub span_along : PseudoBox → Vec3 Float → Float × Float
+span_along b n =
+    let e0 = ends n (vector0 b.basis) (interval0 b) in
+    let e1 = ends n (vector1 b.basis) (interval1 b) in
+    let e2 = ends n (vector2 b.basis) (interval2 b) in
+    (e0.0 + e1.0 + e2.0, e0.1 + e1.1 + e2.1)
+
+abbrev pub reach : PseudoBox → Float
+reach b = largest_end (interval0 b) + largest_end (interval1 b) + largest_end (interval2 b)
+
+-- The rounded gap between the two spans. It is negative when the spans have a common part.
+abbrev pub gap_along : (a b : PseudoBox) → Vec3 Float → Float
+gap_along a b n = greatest ((span_along b n).0 - (span_along a n).1) ((span_along a n).0 - (span_along b n).1)
+
+-- The gap is finite, and it is at least the limit times the length of `n`.
+abbrev pub splits : (a b : PseudoBox) → Float → Vec3 Float → Bool
+splits a b limit n = lt (gap_along a b n) infinity && le (limit * root (length_squared n)) (gap_along a b n)
+
+abbrev pub vector_pairs : BoxBasis → List (Vec3 Float × Vec3 Float)
+vector_pairs b = (vector1 b, vector2 b) ∷ (vector2 b, vector0 b) ∷ (vector0 b, vector1 b) ∷ []
+
+abbrev pub face_splits : (a b : PseudoBox) → Float → Bool
+face_splits a b limit = any (λ q. splits a b limit (cross q.0 q.1)) (vector_pairs a.basis)
+
+abbrev pub thirty_two : Float
+thirty_two = lit 0x4040000000000000
+
+-- 1e-12, or 32 * 2^-52 times the sum of the two reaches when that is larger.
+abbrev pub disjoint_limit : (a b : PseudoBox) → Float
+disjoint_limit a b = greatest eff_zero (thirty_two * epsilon * (reach a + reach b))
+
+-- A face normal of one of the two boxes passes the test.
 abbrev pub disjoint : PseudoBox → PseudoBox → Bool
-disjoint a b = separated (planes a) (corners b) || separated (planes b) (corners a)
+disjoint a b = face_splits a b (disjoint_limit a b) || face_splits b a (disjoint_limit a b)
 
 abbrev pub both_disjoint : Option PseudoBox → Option PseudoBox → Bool
 both_disjoint (Some a) (Some b) = disjoint a b

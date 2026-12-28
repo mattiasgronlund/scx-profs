@@ -1,0 +1,90 @@
+-- The paths of the pieces of a chain: what a caller of `Chain::of` and `Chain::place` says of them, and what follows for the gaps at the joints.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+use Prim.Native.Nat as N
+from Rattle.chain.specs.Joins use Near
+from Rattle.chain.specs.Joined use AreJoined, AreNear, start_at, start_of, stop_at
+from Rattle.chain.specs.Nearest use IsBack, IsWithin
+from Rattle.chain.specs.OnPath use EachOf, way_along
+from Rattle.chain.specs.Places use neighbours, on_path, path_of, points_of, second
+from Rattle.chain.specs.Totals use exact_sum
+from Rattle.chain.types use Chain, Link, Piece
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, fits
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from native.List use get_elem?, length
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌//◌, ◌≤◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The path belongs to the piece: it has a point, its first point is the start of the piece, and its last point is the end of the piece. In
+-- each coordinate, the two points of an end differ by at most `d`. For a path with the ends themselves, `d` is 0.
+abbrev pub IsPathOf : (d : ℚ) → Piece → List (Point3 Float) → Type 0
+IsPathOf d p path =
+    (a : Point3 Float) × (b : Point3 Float) × (0 < length path) × (p.ends ≡ a ∷ b ∷ []) × AreNear d a (start_at a path) × AreNear d (stop_at b path) b
+
+-- Each piece has its path at its own number.
+abbrev pub HasPaths : (d : ℚ) → List Piece → List (List (Point3 Float)) → Type 0
+HasPaths d pieces paths = (i : ℕ) (p : Piece) → get_elem? pieces i ≡ some p → IsPathOf d p (path_of paths i)
+
+-- What a coordinate of two ends can differ by, where the float test of `Chain::of` puts them within the reach `r`: the reach, and the rounding
+-- of the test. The part 2^-480 is for a reach whose square is too small for a double.
+abbrev pub reach_gap : ℚ → ℚ
+reach_gap r = (𝟙 + 1 // (2 ^ 49)) * abs r + 1 // (2 ^ 480)
+
+-- The gap at a joint from the last point of one path to the first point of the next path
+abbrev pub joint_gap : (r d : ℚ) → ℚ
+joint_gap r d = reach_gap r + nat 2 * d
+
+-- The last point of the links, and `end` where there is no link
+abbrev pub stop_of : (end : Point3 Float) → List (List (Point3 Float)) → List Link → Point3 Float
+stop_of end paths [] = end
+stop_of end paths (l ∷ []) = stop_at end (points_of paths l.step)
+stop_of end paths (_ ∷ m ∷ later) = stop_of end paths (m ∷ later)
+
+-- The first point of the chain is within `d` of its first end, and the last point is within `d` of its second end.
+abbrev pub HasOuter : (d : ℚ) → List (List (Point3 Float)) → Chain → Type 0
+HasOuter d paths c =
+    (a : Point3 Float) × (b : Point3 Float) × (c.ends ≡ a ∷ b ∷ []) × AreNear d a (start_of a paths c.links) × AreNear d (stop_of b paths c.links) b
+
+-- The two ends of the chain meet within the reach: the chain is a loop.
+abbrev pub IsLoop : Float → Chain → Type 0
+IsLoop reach c = (a : Point3 Float) × (b : Point3 Float) × (c.ends ≡ a ∷ b ∷ []) × Near reach b a
+
+-- The gap at each joint of a loop is at most `g` in each coordinate. The last joint goes from the last point of the chain to its first point.
+abbrev pub IsRound : (g : ℚ) → List (List (Point3 Float)) → Chain → Type 0
+IsRound g paths c =
+    (a : Point3 Float) × (b : Point3 Float) × (c.ends ≡ a ∷ b ∷ []) × AreJoined g (start_of b paths c.links) paths c.links
+
+-- ---- The caller of `Chain::of`, `Chain::place` and `Chain::point`
+
+-- The path has up to `q` points, and no coordinate is above `m` in size. The way along the points is not above `k` times the length of the
+-- piece.
+abbrev pub IsDrawn : (m k : ℚ) (q : ℕ) → Piece → List (Point3 Float) → Type 0
+IsDrawn m k q p path = (N.◌≤◌ (length path) q) × EachOf (IsWithin m) path × (val (way_along path) ≤ k * val p.length)
+
+abbrev pub AreDrawn : (m k : ℚ) (q : ℕ) → List Piece → List (List (Point3 Float)) → Type 0
+AreDrawn m k q pieces paths = (i : ℕ) (p : Piece) → get_elem? pieces i ≡ some p → IsDrawn m k q p (path_of paths i)
+
+abbrev pub lengths_of : List Piece → List Float
+lengths_of = map (λ p. p.length)
+
+-- The limits of the sizes: the coordinates from 2^-400 to 2^490, up to 2^32 points, each length a double from 2^-399, and all the lengths
+-- together up to 2^500.
+abbrev pub IsSized : (m k : ℚ) (q : ℕ) → List Piece → Type 0
+IsSized m k q pieces =
+    (1 // (2 ^ 400) ≤ m) × (m ≤ nat (2 ^ 490)) × (𝟘 ≤ k) × (k ≤ nat (2 ^ 399)) × (N.◌≤◌ q (2 ^ 32))
+    × EachOf (λ p. T (fits binary64 p.length) × (1 // (2 ^ 399) ≤ val p.length)) pieces × (exact_sum (lengths_of pieces) ≤ nat (2 ^ 500))
+
+-- The limit for these pieces, with up to `q` points for each path and the gap `g` at a joint: the rounding, and 7/4 of the gap for each piece
+abbrev pub drawn_slack : (m k g : ℚ) (q : ℕ) → List Piece → ℚ
+drawn_slack m k g q pieces = nat (length pieces) * (nat q * (1 // (2 ^ 38) * (m + k * exact_sum (lengths_of pieces))) + 7 // 4 * g)
+
+-- What `Chain::point` gives for the part `r` of the length
+abbrev pub IsPointAt : List (List (Point3 Float)) → Chain → (r : Float) → Point3 Float → Type 0
+IsPointAt paths c r z = (end : Point3 Float) × (second c.ends ≡ some end) × (z ≡ on_path end paths r c)
+
+-- No point of any line of any path is nearer to `p` than `z`, but for the distance `e`.
+abbrev pub IsNearestOf : (e : ℚ) → List Piece → List (List (Point3 Float)) → (p z : Point3 Float) → Type 0
+IsNearestOf e pieces paths p z = (i : ℕ) → i < length pieces → EachOf (λ line. IsBack e p line.0 line.1 z) (neighbours (path_of paths i))

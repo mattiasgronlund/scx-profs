@@ -138,18 +138,18 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
-        "`Chain::new` and the measures: that a vector that is not along x, y or z has a direction when its length is from 1e-12"
-        " to 2^497. The module `Reaching` proves that the interval of such a length is finite and above 0 (`box_is_bounded`)."
-        " But the promise of `Vec3::<Ivl>::unit` for `None` does not have the bits of its interval (`Norms`, not `NormBits`)",
-        "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measures `Distance`,"
-        " `Angle` and `AxisOffset`. The clause `cause` gives the test of the computed reading that fails. The clause"
-        " `enough` gives a limit only for the measure `Along` with a direction along x, y or z. For the other three measures"
-        " no limit of the size can exclude `NoSlope`: a distance or an angle of 0 is a kink at each size",
-        "`effects`: the clause `enough` for a chain with a slanted axis, or with a fixed placement that has other numbers than"
-        " 0, 1 and -1. The clause has the premise `fits` on the prepared links. For links along x, y or z, `plain_reach` in"
-        " `proofs/Plain.antt` gives this premise from the clauses of `Chain::new`",
-        "`range` and `verdict`: the error `Stopped` occurs only when `stop` asks for it. The clause `cause` says that all"
-        " other tests pass and that the budget still has work. The flag of `stop` is a resource, and a call in a loop"
-        " gives no fact on it",
+        "`effects`, the error `TooLarge`: the clause `cause` refuses a wrong `TooLarge` only for the measures, links and"
+        " values of the clause `enough`: usual directions, and for `Along` each count of links and numbers up to 2^446. For the other"
+        " measures, 4^(n + 1) times the numbers must stay below 2^180, thus the contract accepts `TooLarge` for each value of a"
+        " chain with more than 88 links. The proof lets each size grow by the factor 4 for each link, and the gradient of"
+        " `AxisOffset` has products of four such sizes. A better limit needs the exact sizes of the point and of the direction",
+        "`effects`, the width of the effects where the exact result is too near a kink for the conditions `LongEnough`,"
+        " `OffsetEnough` and `AngleEnough` of the clause `spread`: the contract accepts effects that are finite and too wide, if"
+        " they hold the slopes of the exact result. The limit for `AxisOffset` grows as 2^n n^4 for n links. In measurements, the"
+        " effects are much narrower than this limit, thus the clause refuses few wide effects of a long chain",
+        "`effects`, the width of the value and of the effects for a chain that does not meet the condition `IsFine` of the"
+        " clauses `narrow`, `spread` and `slope`: the contract accepts each finite width. The condition limits the sizes and"
+        " the widths of the prepared links. `is_fine` in `specs/Callers.antt` gives it for a chain of `Chain::new`, for usual axes"
+        " and explicit limits of the sizes",
     ),
 )

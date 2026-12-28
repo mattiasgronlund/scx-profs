@@ -20,6 +20,11 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use affine::Affine;'
         " use vectors::{FloatTests, Point3, Vec3}; type Real = MaybeNan<f64>;",
     },
-    closures={("lib", "plane_snap_limit"): ("row = |v: Vec3| -> Option<Real>",)},
+    closures={
+        ("lib", "crossing"): (
+            "half = |a: Real, b: Real| -> (Real, Real, Real)", "along = |a: Real, b: Real| -> Real",
+        ),
+        ("lib", "plane_snap_limit"): ("row = |v: Vec3| -> Option<Real>",),
+    },
     complete=("mesh_edit",),
 )

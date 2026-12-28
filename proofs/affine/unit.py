@@ -3,7 +3,7 @@ from units import Unit
 
 MAP = (
     "translation", "from_axes", "about", "rotation", "represented", "x_axis", "y_axis", "z_axis", "translation_part",
-    "is_finite", "is_rigid", "apply", "apply_vec", "is_regular", "inverse", "transformed_box", "finite_box",
+    "is_finite", "is_rigid", "apply", "apply_vec", "is_regular", "inverse", "inverse_wide", "transformed_box", "finite_box",
 )
 FRAME = (
     "new", "from_axes", "origin", "x", "y", "z", "to_world", "dir_to_world", "to_local", "dir_to_local", "to_affine",
@@ -14,10 +14,14 @@ FRAME2 = ("new", "from_axis", "moved_to", "origin", "x", "y")
 # The functions of `Affine` that `crates/scx-algo/src/geom` does not call
 REST = (
     "reflection", "into_plane_frame", "uniform_scaling", "apply_line", "pivot_displacement",
-    "axis_lengths", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
+    "axis_lengths", "keeps_sizes", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
 
 )
+OPERATORS = ("Add", "Sub", "Mul", "Div")
 CERTIFIED = ("gamma", "Verdict::and", "Verdict::is_yes", "Bounded::at_most", "Bounded::above")
+# For `no_overflow`: the file and the name of the law, and the start of each reason
+RANGE = ("specs/WideSums.antt", "exponents_in_range")
+STEPS = "`Wide` is private, and only `Affine::inverse_wide` uses it. For each map with entries of the type `f64`, the law says that each sum there is between -2^20 and 2^20:"
 
 UNIT = Unit(
     name="affine",
@@ -28,7 +32,12 @@ UNIT = Unit(
     functions={
         **{("lib", f"Affine::{n}"): "math" for n in MAP},
         ("lib", "<Affine as Default>::default"): "math",
-        ("lib", "<Affine as core::ops::Mul>::mul"): "math",
+        ("lib", "<Affine as Mul>::mul"): "math",
+        ("lib", "is_plain"): "math",
+        ("lib", "rows_of_inverse"): "math",
+        ("lib", "Wide::new"): "math",
+        ("lib", "Wide::double_of_product"): "math",
+        **{("lib", f"<Wide as {t}>::{t.lower()}"): "math" for t in OPERATORS},
         **{("lib", f"Frame::{n}"): "frame" for n in FRAME},
         **{("lib", f"Frame2::{n}"): "frame" for n in FRAME2},
         ("lib", "FrameError::kind"): "frame",
@@ -47,7 +56,7 @@ UNIT = Unit(
         ("lib", "Frame::toward_y"): "frame",
     },
     imports={
-        "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}},
+        "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}, **{n: "core::ops" for n in OPERATORS}},
         "frame": {"fmt": "core", "ErrorKind": "crate::error", "Affine": "crate::math",
                   **{n: "crate::vector3d" for n in ("Point3", "UnitVec3", "Vec3")}},
         "certified": {},
@@ -66,16 +75,16 @@ UNIT = Unit(
         " { MaybeNan::new(f64::from_bits(fmath_powi::powi(f64::from_bits(x.to_bits()), n).to_bits())) }",
     },
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; mod certified; use certified::{ Bounded,'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{ Add, Div, Mul, Sub }; mod certified; use certified::{ Bounded,'
         " Verdict, gamma }; use dense::{ in_plain_range, unit_scale };"
         " use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
-        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use vectors::{ FloatTests, Point2,"
-        " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Sense {} impl FrameError {}"
+        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use square_vectors::square_and_even; use vectors::{ FloatTests, Point2,"
+        " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Wide {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
         " type Real = MaybeNan<f64>; impl Verdict {} impl Bounded {}",
     },
-    structs={("lib", "Affine"): "math", ("lib", "Frame"): "frame", ("lib", "Frame2"): "frame", ("rt_certified", "Bounded"): "certified"},
+    structs={("lib", "Affine"): "math", ("lib", "Wide"): "math", ("lib", "Frame"): "frame", ("lib", "Frame2"): "frame", ("rt_certified", "Bounded"): "certified"},
     enums={("lib", "FrameError"): "frame", ("lib", "FrameAxis"): "frame", ("lib", "Sense"): "frame", ("rt_certified", "Verdict"): "certified"},
     consts={("lib", "OP_MAPS"): "math", ("lib", "Affine::IDENTITY"): "math", ("lib", "Frame::WORLD"): "frame", ("lib", "Frame2::WORLD"): "frame",
             ("lib", "IMAGE_SQUARE"): "frame", ("lib", "FRAME_LEAN"): "frame"},
@@ -85,7 +94,8 @@ UNIT = Unit(
         ("lib", "InfiniteTest"): "trait InfiniteTest: Copy { fn is_infinite(self) -> bool; }",
         ("lib", "<f64 as InfiniteTest>"): "impl InfiniteTest for f64 { fn is_infinite(self) -> bool { self.abs() == INFINITY } }",
     },
-    impls={("lib", "<Affine as Default>"): ("math", ()), ("lib", "<Affine as core::ops::Mul>"): ("math", ()),
+    impls={("lib", "<Affine as Default>"): ("math", ()), ("lib", "<Affine as Mul>"): ("math", ()),
+           **{("lib", f"<Wide as {t}>"): ("math", ()) for t in OPERATORS},
            ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>"): ("math", ()), ("lib", "<[[f64; 4]; 4] as From<Affine>>"): ("math", ())},
     underived={("lib", "Sense"): ("Default",)},
     closures={("lib", "Frame::signed_axis_offsets"): ("component = |axis: UnitVec3| -> Option<Ivl>",),
@@ -99,20 +109,23 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`"),
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
-        ("lib", "const SIXTEEN"): "`Affine::keeps_sizes` uses it for `16.0`",
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "fn <Vec3 as AxisDirection>::canonical_axis_direction"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "trait AxisDirection"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
-        ("lib", "const TURN_ROUNDINGS"): "`Affine::keeps_sizes` uses it. It has the value `MaybeNan::new(4.0 * f64::EPSILON)`",
     },
-    partial=(
-        ("lib", "Affine::keeps_sizes"),
-    ),
     complete=("frame",),
+    # `exponents_in_range` has a predicate for each call of an operator of `Wide` on the way of `inverse_wide`: the sums of that call are in range.
+    # `rows_are` in the same file says that these calls are those of the formula `wide_rows`, and the contract of `inverse_wide` has that formula.
+    no_overflow={
+        ("lib", "Wide::new"): (*RANGE, ("e + k",), f"{STEPS} `NewIn` is this sum, for the entries, for 1.0, and in each operator"),
+        ("lib", "Wide::double_of_product"): (*RANGE, ("self.e + o.e",), f"{STEPS} `DoubleIn` is this sum, for the nine products of a cofactor with one over the determinant"),
+        ("lib", "<Wide as Add>::add"): (*RANGE, ("x.e - e",), f"{STEPS} `SumIn` has this difference for the two terms, for the sums of the determinant and for the cofactors (`Sub` calls `Add`)"),
+        ("lib", "<Wide as Mul>::mul"): (*RANGE, ("self.e + o.e",), f"{STEPS} `ProductIn` has this sum, for the products of the cofactors and of the determinant"),
+        ("lib", "<Wide as Div>::div"): (*RANGE, ("self.e - o.e",), f"{STEPS} `QuotientIn` has this difference, for the one division: one over the determinant"),
+    },
     not_proved=(
         "`math`: all items that are not of `Affine`",
         "the name of the operation in the errors of `Affine::rotation`",
@@ -123,5 +136,7 @@ UNIT = Unit(
         "`Affine::mul`: each entry has a rounding bound (`mul_near`, `specs/Bounded.antt`); there is no bound for `apply` of a product against two calls of `apply`",
         "`Frame::to_local` before `Frame::to_world`: only on exact numbers; the other order has a rounding bound (`there_and_back`)",
         "the bounds of `specs/Bounded.antt` are for entries of at most `1 + 2^-40` and for a limited size of the coordinates",
+        "`Affine::inverse`: the nine entries and the translation have an error limit for each result (`inverse_limit` and `shift_limit`, `specs/InverseLimit.antt`), but for a map that is nearly flat this limit can be larger than the entry; the verdict `Yes` of `is_regular` gives only that the exact determinant is more than `7/5 * 2^-53` of the sum of the sizes of its terms (`regular_far`, `specs/RegularMap.antt`), it does not give `6 * 2^-53` (`flat_below`, `specs/InverseExamples.antt`), and the largest constant that is true is not known",
+        "`Affine::inverse`: the comment says that the inverse keeps the bits of plain doubles where every number on the way is 0 or normal in them; this is false where a product goes down to 0 in plain doubles, and `same_rows` (`specs/WideSame.antt`) proves it where the exact result of each operation is 0 or normal",
     ),
 )

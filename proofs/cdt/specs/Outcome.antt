@@ -1,0 +1,195 @@
+-- What `Triangulation::new` and `Triangulation::new_cached` give, as one run: the order along the curve, the insertions
+-- in this order, and the segments in the order of their rows. `makes_one` in `proofs/` proves that one input has one run.
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.budget.types use Budget
+from Rattle.budget.types use Exhausted
+from Rattle.cdt.specs.Exact use Jams, Over, Paid, Presses, tipped
+from Rattle.cdt.specs.Mesh use Finite, point
+from Rattle.exact_signs.specs.Contracts use Finite2
+from Rattle.cdt.specs.Meshes use Pressed
+from Rattle.cdt.specs.Steps use Together, plain
+from Rattle.cdt.specs.Orders use AlongCurve
+from Rattle.cdt.specs.Regions use NoInside, Overflows, first
+from Rattle.cdt.specs.Searches use Cuts
+from Rattle.cdt.specs.ReplayRuns use Rounds, Row, blind, mute
+from Rattle.cdt.types use Cdt, CdtError, Lenient, Triangulation
+use Rattle.cdt.types as T
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use IsSorted, list_cmp, nat_cmp
+from Rattle.predicates.specs.Points use Point2
+from RattleGenerated.Prelude use ⊤
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List, Permᴰ, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The place of v in the order
+abbrev pub index : List ℕ → ℕ → ℕ
+index [] v = 0
+index (x ∷ order) v = cond (eqb x v) 0 (suc (index order v))
+
+-- The rows for the segments: the places of the two ends, the lesser one first. A segment with one end has no row.
+abbrev pub rows_of : List ℕ → List (List ℕ) → List (List ℕ)
+rows_of order [] = []
+rows_of order ((a ∷ b ∷ []) ∷ segments) =
+    cond (eqb a b) (rows_of order segments) ((min (index order a) (index order b) ∷ max (index order a) (index order b) ∷ []) ∷ rows_of order segments)
+rows_of order (_ ∷ segments) = rows_of order segments
+
+-- One segment for each row, one after the other
+abbrev pub Chains : Lenient → (order : List ℕ) → Cdt → (rows : List (List ℕ)) → Budget → Cdt → Budget → Type 0
+Chains lenient order g [] c h left = (h ≡ g) × (left ≡ c)
+Chains lenient order g (row ∷ rows) c h left =
+    (ra rb a b : ℕ) × (row ≡ ra ∷ rb ∷ []) × HasAt order ra a × HasAt order rb b
+    × (n : ℕ) × (s : Cdt) × (b' : Budget) × Presses n lenient g ((a, b) ∷ []) c s [] b' × Chains lenient order s rows b' h left
+
+abbrev pub Makes : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → Triangulation → Budget → Type 0
+Makes points segments lenient paid out left =
+    (order : List ℕ) × Permᴰ (count_from 0 (length points)) order × AlongCurve (map plain points) order
+    × (filled : Cdt) × (c : Budget) × Row blind mute (first points) order tt paid filled tt c
+    × (rows : List (List ℕ)) × Permᴰ (rows_of order segments) rows × IsSorted (list_cmp nat_cmp) rows
+    × Chains lenient order filled rows c out.t left × (out.lenient ≡ lenient)
+
+-- The run has no other result.
+abbrev pub Sole : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → Triangulation → Budget → Type 0
+Sole points segments lenient paid out left =
+    (out' : Triangulation) (left' : Budget) → Makes points segments lenient paid out' left' → (out' ≡ out) × (left' ≡ left)
+
+-- The same segments in the same order. Each one starts at the same end, or at the other end.
+abbrev pub Turned : List (List ℕ) → List (List ℕ) → Type 0
+Turned [] [] = ⊤
+Turned [] (_ ∷ _) = ⊥
+Turned (_ ∷ _) [] = ⊥
+Turned (x ∷ one) (y ∷ two) = ((x ≡ y) ⊎ ((a b : ℕ) × (x ≡ a ∷ b ∷ []) × (y ≡ b ∷ a ∷ []))) × Turned one two
+
+-- The same segments in some order, and each one from one end or from the other
+abbrev pub Redrawn : List (List ℕ) → List (List ℕ) → Type 0
+Redrawn one two = (mid : List (List ℕ)) × Permᴰ one mid × Turned mid two
+
+-- The run is a run for each other order of the segments, and for each other direction of a segment.
+abbrev pub Unordered : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → Triangulation → Budget → Type 0
+Unordered points segments lenient paid out left = (segments' : List (List ℕ)) → Redrawn segments segments' → Makes points segments' lenient paid out left
+
+-- ---- The walks of a run
+-- Each number of a point one time
+abbrev pub Reorders : List Point2 → List ℕ → Type 0
+Reorders points order = Permᴰ (count_from 0 (length points)) order
+
+-- No walk goes round while the points of `order` go in: at each point, the walk from `last` stops. A run of `Makes` is such a row, so no
+-- run contains the charge of a walk that goes round (`Tolls`).
+abbrev pub Unrounded : Cdt → (order : List ℕ) → Type 0
+Unrounded g order =
+    (done rest : List ℕ) (q : ℕ) → order ≡ done ++ q ∷ rest → (paid c : Budget) (s : Cdt) → Row blind mute g done tt paid s tt c
+    → Rounds s (point s.p q) s.last → ⊥
+
+-- ---- When there is a result
+-- The tests of the input: finite points that do not overflow the enclosing triangle, no two points at one place, and segments between points
+abbrev pub Enters : (points : List Point2) (segments : List (List ℕ)) → Type 0
+Enters points segments =
+    Finite points × (Overflows points → ⊥)
+    × ((i : ℕ) (s : List ℕ) → HasAt segments i s → (j v : ℕ) → HasAt s j v → v < length points)
+    × ((a b : ℕ) → Pressed (first points).p (length points) a b → ⊥)
+
+-- Each run to the end takes more than the limit.
+abbrev pub Overmakes : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → Type 0
+Overmakes points segments lenient paid = (out : Triangulation) (left : Budget) → Makes points segments lenient paid out left → Over left
+
+-- ---- Which error there is
+-- The segments go in one after the other, up to one that crosses a segment before it, in a call that is not lenient.
+abbrev pub Snags : Lenient → (order : List ℕ) → Cdt → (rows : List (List ℕ)) → (c left : Budget) → Type 0
+Snags lenient order g [] c left = ⊥
+Snags lenient order g (row ∷ rows) c left =
+    (ra rb a b : ℕ) × (row ≡ ra ∷ rb ∷ []) × HasAt order ra a × HasAt order rb b
+    × (Jams lenient g a b c left ⊎ ((n : ℕ) × (s : Cdt) × (b' : Budget) × Presses n lenient g ((a, b) ∷ []) c s [] b' × Snags lenient order s rows b' left))
+
+-- The run of the input up to the crossing
+abbrev pub Stuck : (points : List Point2) (segments : List (List ℕ)) → Lenient → (paid left : Budget) → Type 0
+Stuck points segments lenient paid left =
+    (order : List ℕ) × Permᴰ (count_from 0 (length points)) order × AlongCurve (map plain points) order
+    × (filled : Cdt) × (c : Budget) × Row blind mute (first points) order tt paid filled tt c
+    × (rows : List (List ℕ)) × Permᴰ (rows_of order segments) rows × IsSorted (list_cmp nat_cmp) rows
+    × Snags lenient order filled rows c left
+
+-- Without a point there is no error. `Crossing` comes from a run up to a crossing, and the budget is in its limit there. With another error no such run stays in the limit.
+abbrev pub Ended : (points : List Point2) (segments : List (List ℕ)) → Lenient → (paid after : Budget) → CdtError → Type 0
+Ended points segments lenient paid after e =
+    (points ≢ [])
+    × (((e ≡ T.Crossing) × Stuck points segments lenient paid after × Paid after)
+      ⊎ ((e ≢ T.Crossing) × ((left : Budget) → Stuck points segments lenient paid left → Over left)))
+
+-- The error for a good input. This names the input only, and `blames_one` in `specs/WitnessSame.antt` proves that there is one such error.
+abbrev pub Blames : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → CdtError → Type 0
+Blames points segments lenient paid e =
+    ((e ≡ T.Crossing) × (left : Budget) × Stuck points segments lenient paid left × Paid left)
+    ⊎ ((x : Exhausted) × (e ≡ T.Exhausted x) × (x.limit ≡ paid.limit) × ((left : Budget) → Stuck points segments lenient paid left → Over left))
+
+-- Each end of the segment is a point.
+abbrev pub Within : List Point2 → List ℕ → Type 0
+Within points s = (j v : ℕ) → HasAt s j v → v < length points
+
+-- The first two neighbours in the order that are at one place
+abbrev pub First_twins : List Point2 → CdtError → Type 0
+First_twins points e =
+    (order : List ℕ) × Permᴰ (count_from 0 (length points)) order × AlongCurve (map plain points) order
+    × (k i j : ℕ) × HasAt order k i × HasAt order (k + 1) j × Together (point (first points).p i) (point (first points).p j)
+    × ((m a b : ℕ) → m < k → HasAt order m a → HasAt order (m + 1) b → Together (point (first points).p a) (point (first points).p b) → ⊥)
+    × (e ≡ T.Duplicate (min i j) (max i j))
+
+-- The error of the tests of the input: the first test that refuses, and the first place that it refuses
+abbrev pub Unfit : (points : List Point2) (segments : List (List ℕ)) → CdtError → Type 0
+Unfit points segments e =
+    ((i : ℕ) × (q : Point2) × (e ≡ T.NotFinite i) × HasAt points i q × (Finite2 q → ⊥) × ((j : ℕ) (r : Point2) → j < i → HasAt points j r → Finite2 r))
+    ⊎ (Finite points
+      × (((i : ℕ) × (s : List ℕ) × (e ≡ T.NoSuchPoint i) × HasAt segments i s × (Within points s → ⊥)
+          × ((j : ℕ) (r : List ℕ) → j < i → HasAt segments j r → Within points r))
+        ⊎ (((i : ℕ) (s : List ℕ) → HasAt segments i s → Within points s)
+          × (((e ≡ T.TooFar) × Overflows points) ⊎ ((Overflows points → ⊥) × First_twins points e)))))
+
+-- The error of the input. `error_one` in `proofs/ErrorOnce.antt` proves that one input has one error.
+abbrev pub Errs : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → CdtError → Type 0
+Errs points segments lenient paid e = Unfit points segments e ⊎ (Enters points segments × Blames points segments lenient paid e)
+
+-- The budget after the error of a good input: the work of the run up to the crossing, or one unit above the limit
+abbrev pub Ceases : (points : List Point2) (segments : List (List ℕ)) → Lenient → (paid after : Budget) → CdtError → Type 0
+Ceases points segments lenient paid after e =
+    ((e ≡ T.Crossing) × Stuck points segments lenient paid after)
+    ⊎ ((x : Exhausted) × (e ≡ T.Exhausted x) × (after ≡ tipped paid))
+
+-- The budget that an input leaves after its error. The tests of the input charge nothing. `leaves_one` in `proofs/StuckOnce.antt` proves that
+-- one input with one error leaves one budget.
+abbrev pub Leaves : (points : List Point2) (segments : List (List ℕ)) → Lenient → (paid after : Budget) → CdtError → Type 0
+Leaves points segments lenient paid after e =
+    (Unfit points segments e × (after ≡ paid)) ⊎ (Enters points segments × Ceases points segments lenient paid after e)
+
+-- The input is good, and it has a run to the end that stays in the limit of the budget. This names the input only.
+-- Without a point there is no charge, so the limit is not tested.
+abbrev pub Completes : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → Type 0
+Completes points segments lenient paid =
+    Enters points segments × (out : Triangulation) × (left : Budget) × Makes points segments lenient paid out left × ((points ≡ []) ⊎ Paid left)
+
+-- ---- `triangulate` and `triangulate_as`
+-- The triangles come from the mesh of the run: the search marks its triangles, and the ones with the mark 1 are the result.
+abbrev pub Gives : (points : List Point2) (segments : List (List ℕ)) → Lenient → (paid left : Budget) → List (List ℕ) → Type 0
+Gives points segments lenient paid left out =
+    (whole : Triangulation) × Makes points segments lenient paid whole left × Cuts whole.t.n whole.t.tris whole.t.at lenient out
+
+-- The input gives no other triangles, and it leaves no other budget.
+abbrev pub Only : (points : List Point2) (segments : List (List ℕ)) → Lenient → (paid left : Budget) → List (List ℕ) → Type 0
+Only points segments lenient paid left out =
+    (out' : List (List ℕ)) (left' : Budget) → Gives points segments lenient paid left' out' → (out' ≡ out) × (left' ≡ left)
+
+-- The input is good, it has a run to the end that stays in the limit of the budget, and the mesh of the run has a region. This names the input only.
+abbrev pub Yields : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → Type 0
+Yields points segments lenient paid =
+    Enters points segments × (out : List (List ℕ)) × (left : Budget) × Gives points segments lenient paid left out × ((points ≡ []) ⊎ Paid left)
+
+-- The error of the input: there is no run to the end, and the error is the one of `Triangulation::new`. Or there is such a run, but the
+-- segments of its mesh close no region. That error is `Parity`, and only a call that is not lenient gives it.
+abbrev pub Denies : (points : List Point2) (segments : List (List ℕ)) → Lenient → Budget → CdtError → Type 0
+Denies points segments lenient paid e =
+    ((Completes points segments lenient paid → ⊥) × Errs points segments lenient paid e)
+    ⊎ (Enters points segments × (e ≡ T.Parity) × (lenient ≡ T.No)
+      × (whole : Triangulation) × (left : Budget) × Makes points segments lenient paid whole left × ((points ≡ []) ⊎ Paid left)
+      × NoInside whole.t.n whole.t.tris whole.t.at T.No T.Parity)

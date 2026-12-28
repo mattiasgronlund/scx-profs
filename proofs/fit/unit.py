@@ -9,7 +9,7 @@ UNIT = Unit(
     rattle={"lib": "proofs/fit/src/lib.rt"},
     functions={
         ("lib", n): "fit"
-        for n in ("best_fit_point", "scatter", "unit_or_z", )
+        for n in ("best_fit_point", "scatter", "enlarged", "unit_or_z")
     }
     | {("lib", n): "fit" for n in ("line_fit", "best_fit_line", "best_fit_plane",)},
     enums={("lib", "PointSetType"): "fit"},
@@ -41,16 +41,16 @@ UNIT = Unit(
     },
     complete=("fit",),
     not_proved=(
-        "That the rotations of the Jacobi solver are safe for the scatter matrix (`SolverGentle` in `specs/Best.antt`): the clauses `almost_best`,"
-        " the angle of the direction and `axes_kept` have it as a premise",
-        "How near the fitted line and plane are to the best ones when the solver makes its 50 sweeps and no sum above the diagonal is below 1e-12"
-        " (`NeverSettled`): the solver then does not sort its values, and `matrix` has no limit for the last sum",
-        "A useful limit for small point sets: two parts of `leftover` do not follow the size of the points. The part `17/8 * sum` is there"
-        " because the solver stops at the absolute limit 1e-12, and for points about 1e-7 apart the direction can be wrong. The part"
-        " `(i + 1) / 2^31` comes from the limit in `matrix`, and it is the larger one",
+        "How near the fitted line and plane are to the best ones for a set with a coordinate above 2^200, or of more than 2^32 points. The"
+        " promises have the case that no sum above the diagonal is below 1e-12 in the 50 sweeps of the solver (`NeverSettled`), but only for"
+        " such a set (`Large`). For each other set the solver settles, also when the code enlarges the scatter matrix (`always_settles` in"
+        " `lemmas/Fitted.antt`)",
+        "A limit that is only relative to the spread for a set that is far from the origin: the rounding of the centroid adds n (2^-52 n M)² to"
+        " the limits `leftover` and `fit_error`, for `n` points and the largest coordinate `M`. The limits also have an absolute part of about"
+        " 2^-897, thus they say nothing for a set of a size below about 2^-450",
         "The angle of the direction is a lemma from the contracts (`best_is_near` and `plane_is_near` in `specs/BestFits.antt`), and not a clause:"
-        " it has a real number for each part of a direction, and a clause of that type changes the levels in `align_321`. No proof says that an"
-        " exact best direction exists",
+        " it has a real number for each part of a direction, and a clause of that type changes the levels in `align_321`. It is proved that it is not"
+        " possible that there is no exact best direction (`line_exists` and `plane_exists` in `specs/Witness.antt`), but no proof gives that direction",
         "The limits hold for 2 to 2^32 points with finite coordinates: at most 2^480 for the centroid, the scatter matrix and the reported gaps"
         " (`specs/Distance.antt`, `specs/Gaps.antt`, `specs/LineLimits.antt`), and at most 2^200 for the best line, the best plane and the angle",
     ),

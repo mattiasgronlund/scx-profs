@@ -158,6 +158,7 @@ impl Extreme {
     pub fn gap<level l>(&self) -> Real
     where l >= 1, logic l,
         ensures { specs.IsGap self.now result }
+        ensures exact { result ≡ specs.gap_of self.now }
     {
         let Some(Reached { value, .. }) = &self.reached else {
             return INFINITY;
@@ -220,6 +221,8 @@ impl Turned {
         ensures { specs.HoldsTurning k sin cos result }
         // Each entry is from -1 to 1, for operands in this range that hold a unit vector and the sine and cosine of one angle.
         ensures sized { specs.TurnSized k sin cos result }
+        // Narrow operands give narrow entries.
+        ensures narrow { specs.TurnNarrow k sin cos result }
     {
         let one = Ivl::from(ONE);
         let versed = one - cos;
@@ -239,6 +242,10 @@ impl Turned {
         // A matrix with only 0, 1 and -1 stays as it is.
         ensures whole { specs.all_whole x y z ≡ true → result ≡ specs.columns_of x y z }
         ensures near { specs.all_whole x y z ≡ false → specs.HoldsNearest x y z result }
+        // Each entry is from -1 to 1 for a matrix near a rigid one.
+        ensures sized { specs.all_whole x y z ≡ false → specs.NearestSized x y z result }
+        // The entries are as narrow as the matrix is near a rigid one.
+        ensures narrow { specs.all_whole x y z ≡ false → specs.NearestNarrow x y z result }
     {
         let columns = [x, y, z].map(enclosed);
         let whole = |c: Real| c == 0.0 || c.abs() == 1.0;
@@ -269,6 +276,7 @@ impl Turned {
     where l >= 1, logic l,
         ensures { specs.HoldsSpun self.now v result }
         ensures sized { specs.SpinSized self.now v result }
+        ensures narrow { specs.SpinNarrow self.now v result }
     {
         self.x * v.x + self.y * v.y + self.z * v.z
     }
@@ -278,6 +286,7 @@ impl Turned {
     where l >= 1, logic l,
         ensures { specs.HoldsUnspun self.now v result }
         ensures sized { specs.SpinSized self.now v result }
+        ensures narrow { specs.UndoNarrow self.now v result }
     {
         Vec3::new(self.x.dot(v), self.y.dot(v), self.z.dot(v))
     }
@@ -369,7 +378,11 @@ where l >= 1, logic l,
     ensures long { elim result [ Some _ ↦ specs.has_unit v ≡ true | None ↦ Unit ] }
     // A vector along x, y or z with a length has a direction.
     ensures none { elim result [ Some _ ↦ Unit | None ↦ specs.HasNoAxis v ] }
+    // A finite vector with a length from 1e-12 to 2^497 has a direction.
+    ensures found { elim result [ Some _ ↦ Unit | None ↦ specs.HasLength v → ⊥ ] }
     ensures sized { elim result [ Some r ↦ specs.AxisSized v r | None ↦ Unit ] }
+    // Along x, y or z the entries are exact. For each other usual vector, an entry has a width of at most 8e-15.
+    ensures narrow { elim result [ Some r ↦ specs.AxisSlim v r | None ↦ Unit ] }
 {
     v.normalized()?;
     let along = |a: Real, b: Real, c: Real| a != 0.0 && b == 0.0 && c == 0.0;
@@ -384,6 +397,9 @@ where l >= 1, logic l,
 fn unit_or_any<level l>(v: Vec3<Ivl>) -> Vec3<Ivl>
 where l >= 1, logic l,
     ensures { specs.HoldsDirection v result }
+    ensures sized { specs.UnitSized v result }
+    // The unit vector of a narrow box that is not near the origin is narrow.
+    ensures narrow { specs.UnitNarrow v result }
 {
     let part = |x: Ivl, a: Ivl, b: Ivl| {
         let rest = a.square() + b.square();
@@ -407,6 +423,8 @@ where l >= 1, logic l,
 fn length<level k>(v: Vec3<Ivl>) -> Ivl
 where k >= 1, logic k,
     ensures { specs.HoldsLength v result }
+    ensures bits { specs.LengthBits v result }
+    ensures sized { specs.LengthSized v result }
 {
     let l = numbered(v.norm());
     Ivl::new(cmax(0.0, l.lo), l.hi)
@@ -417,6 +435,7 @@ fn triple<level l>(g: Vec3<Ivl>, axis: Vec3<Ivl>, v: Vec3<Ivl>) -> Ivl
 where l >= 1, logic l,
     ensures { specs.HoldsTriple g axis v result }
     ensures sized { specs.TripleSized g axis v result }
+    ensures narrow { specs.TripleNarrow g axis v result }
 {
     both(
         numbered(g.dot(axis.cross(v))),
@@ -428,6 +447,11 @@ where l >= 1, logic l,
 fn angle<level l>(sin: Ivl, cos: Ivl) -> Ivl
 where l >= 1, logic l,
     ensures { specs.HoldsAngle sin cos result }
+    // The ends are finite for all operands: `Trig::atan2` gives an angle from -4 to 4.
+    ensures sized { specs.AngleSized result }
+    // For a sine and a cosine of one angle, the result is at most 17/4 times as wide as the two operands together, plus 2^-45. There is
+    // no condition for an angle near 0 or near pi.
+    ensures narrow { specs.AngleNarrow sin cos result }
 {
     let half_turn = Ivl::new(PI, PI.next_up());
     let turned = if cos.hi < 0.0 {
@@ -445,6 +469,8 @@ impl Measure {
         ensures { elim result [ Ok q ↦ specs.Asks self.now q | Err _ ↦ Unit {1} ] }
         ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.MeasureFails self.now e ] }
         ensures sized { elim result [ Ok q ↦ specs.QuestionSized self.now q | Err _ ↦ Unit ] }
+        // The boxes of the question are narrow: the clause says how narrow for each measure.
+        ensures narrow { elim result [ Ok q ↦ specs.QuestionNarrow self.now q | Err _ ↦ Unit ] }
     {
         let unit = |v: Vec3| {
             if v.is_finite() {
@@ -522,6 +548,10 @@ impl Sight {
     where l >= 1, logic l,
         ensures { specs.Reads self.now end result }
         ensures sized { specs.SeenSized self.now end result }
+        // The value for a narrow point is narrow. For `Angle`, the point is a box that holds a unit vector.
+        ensures narrow { specs.SeenNarrow self.now end result }
+        // For `Distance` and `AxisOffset`, the gradient is narrow where the length is not near 0.
+        ensures straight { specs.SeenStraight self.now end result }
     {
         match *self {
             Self::Along { start, direction } => Seen {
@@ -578,6 +608,8 @@ impl Sight {
     where l >= 1, logic l,
         ensures { specs.SeesThrough self.now step.now result }
         ensures sized { specs.ThroughSized self.now step.now result }
+        // The direction of `Along`, the start of `Distance`, and the start and the direction of `AxisOffset` stay narrow.
+        ensures narrow { specs.ThroughNarrow self.now step.now result }
     {
         let direction = |v| step.turn.map_or(v, |turn| turn.undo(v));
         let place = |p| direction(step.shift.map_or(p, |shift| p - shift));
@@ -612,6 +644,9 @@ impl Seen {
     where l >= 1, logic l,
         ensures { specs.HoldsRate self.now axis end result }
         ensures sized { specs.RateSized self.now axis end result }
+        ensures narrow { specs.RateNarrow self.now axis end result }
+        ensures based { specs.BaseNarrow self.now axis end result }
+        ensures hinged { specs.HingeNarrow self.now axis result }
     {
         let mut effect = triple(self.gradient, axis, end);
         if let Some(Base { place, pull }) = self.base {
@@ -634,8 +669,10 @@ impl Ready {
         ensures stands { elim result [ Ok r ↦ specs.Stands link.now r | Err _ ↦ Unit {1} ] }
         // A fixed placement is finite and near rigid, and an axis has a unit vector.
         ensures sound { elim result [ Ok _ ↦ specs.IsSound link.now | Err _ ↦ Unit ] }
-        // With only 0, 1 and -1 in a fixed placement, or an axis along x, y or z, each entry is from -1 to 1.
-        ensures plain { elim result [ Ok r ↦ specs.PlainSized inputs link.now r | Err _ ↦ Unit ] }
+        // Each entry is from -1 to 1. An axis must be along x, y or z, or have no coordinate above 2^497.
+        ensures plain { elim result [ Ok r ↦ specs.LinkSized inputs link.now r | Err _ ↦ Unit ] }
+        // How wide each entry is
+        ensures slim { elim result [ Ok r ↦ specs.LinkSlim link.now r | Err _ ↦ Unit ] }
         // The first test that the link does not pass gives the error.
         ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.LinkFails inputs index link.now e ] }
     {
@@ -678,6 +715,8 @@ impl Ready {
     where l >= 1, logic l,
         ensures { specs.Steps self.now inputs.now after is_direction result × (result.after ≡ after) }
         ensures sized { specs.StepSized self.now inputs.now after result }
+        // A narrow link moves a narrow point to a narrow point.
+        ensures narrow { specs.StepNarrow self.now inputs.now after result }
     {
         let of = |input: usize| inputs.get(input).copied().unwrap_or(Ivl::whole());
         let (turn, shift, moved) = match *self {
@@ -720,7 +759,10 @@ impl Chain {
         // `placements` is near the exact frames for this chain.
         ensures placeable { elim result [ Ok c ↦ specs.IsPlaceable c | Err _ ↦ Unit ] }
         // The sizes of the prepared links, for the clause `enough` of `effects`: see `plain_reach` in `proofs/Plain.antt`.
-        ensures plain { elim result [ Ok c ↦ specs.Paired (specs.PlainSized inputs) links c.ready | Err _ ↦ Unit ] }
+        ensures plain { elim result [ Ok c ↦ specs.Paired (specs.LinkSized inputs) links c.ready | Err _ ↦ Unit ] }
+        // How wide the entries of the prepared links are, for the clauses `narrow`, `spread` and `slope` of `effects`. The
+        // theorem `is_fine` in `specs/Callers.antt` gives the premise of these clauses from the links of the caller.
+        ensures slim { elim result [ Ok c ↦ specs.Paired specs.LinkSlim links c.ready | Err _ ↦ Unit ] }
         // More than 256 links, more than 64 inputs, or the first link that does not pass a test of `Ready::new`
         ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NotMade links inputs e ] }
     {
@@ -854,11 +896,27 @@ impl Chain {
             ]
         }
         // The error is one of the measure, one of the values, or one of the reading. `TooLarge` occurs only when the value or
-        // an effect of the reading does not have finite ends in order. `NoSlope` occurs only when the finite value reaches a
-        // kink of the measure.
+        // an effect of the reading does not have finite ends in order. For the measures, links and values of `enough`, no
+        // reading is such, thus `TooLarge` does not occur: `too_large_refuses` in `proofs/Refuted.antt`. For the others, the
+        // clause does not refuse a wrong `TooLarge`. `NoSlope` occurs only when the finite value reaches a kink of the
+        // measure: `slope` says how near to the kink the exact result is.
         ensures cause { elim result [ Ok _ ↦ Unit {1} | Err e ↦ specs.NoEffects self.now measure values.now e ] }
-        // For the measure `Along` with a direction along x, y or z, modest links and modest values, there is no error.
-        ensures enough { specs.IsInReach self.now measure values.now → elim result [ Ok _ ↦ Unit | Err _ ↦ ⊥ ] }
+        // For the measure `Along` with a usual direction, modest links and modest values, there is no error: `each_length` in
+        // `proofs/Plain.antt` permits all 256 links. For `Distance`, `Angle` and `AxisOffset` with usual directions and modest
+        // numbers, `NoSlope` is the only possible error. Here, the limit of the numbers permits at most 88 links.
+        ensures enough { specs.IsInReach self.now measure values.now → elim result [ Ok _ ↦ Unit | Err e ↦ specs.CanFail measure e ] }
+        // The width of the value. For n links, translations, inputs of shifts and numbers of the measure of the size W, and
+        // turns with an error of at most τ, it is at most a factor times n * 2^n * W * τ: `width_limit` in `specs/Fine.antt`
+        // gives the numbers. For `Angle`, there is no condition for an angle near 0 or near pi.
+        ensures narrow { elim result [ Ok it ↦ specs.ValueNarrow self.now measure values.now it.value | Err _ ↦ Unit {1} ] }
+        // The width of each effect, for the same links, sizes and turns. For `Along`, it is at most
+        // 135 (n + 1)^2 * 2^(n + 2) * W * τ. For the other measures, it also depends on the exact result, which must not be
+        // near a kink: `EffectsNarrow` in `specs/Fine.antt` gives the conditions and the limits. For `AxisOffset`, the
+        // limit grows as 2^n * n^4. In measurements, the effects are much narrower.
+        ensures spread { elim result [ Ok it ↦ specs.EffectsNarrow self.now measure values.now it.by_input | Err _ ↦ Unit {1} ] }
+        // Thus `NoSlope` is wrong where the exact result is farther from each kink than this limit. The kink is 0, and for `Angle`
+        // also pi.
+        ensures slope { elim result [ Ok _ ↦ Unit {1} | Err e ↦ specs.KinkNear self.now measure values.now e ] }
     {
         let question = measure.question()?;
         let Reading { value, by_input } = self.read(&question, &self.points(values)?);
@@ -910,11 +968,11 @@ impl Chain {
             ]
         }
         // Why the search stopped
-        ensures ends { elim result [ Ok it ↦ specs.RangeEnds self.now gap budget.new it | Err _ ↦ Unit {0} ] }
+        ensures ends { elim result [ Ok it ↦ specs.RangeEnds self.now measure inputs.now gap budget.new it | Err _ ↦ Unit {1} ] }
         // The error is one of the measure, the first range that fails, the gap or `Stopped`. `Stopped` occurs only when all
-        // these tests pass and the budget still has work, thus the budget is never its cause. No clause says that the
-        // caller asked for the stop.
-        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoRange self.now measure inputs.now gap budget.new e ] }
+        // these tests pass and the budget still has work, thus the budget is never its cause. It occurs only if some thread
+        // calls `stop.set()`: `asked` is the last value of the flag.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoRange self.now measure inputs.now gap budget.new stop.now e ] }
     {
         let question = measure.question()?;
         self.check_ranges(inputs)?;
@@ -969,11 +1027,11 @@ impl Chain {
             ]
         }
         // Why the search stopped. This says which limit gives `Undecided`.
-        ensures ends { elim result [ Ok it ↦ specs.VerdictEnds self.now measure limits gap budget.new it | Err _ ↦ Unit {1} ] }
+        ensures ends { elim result [ Ok it ↦ specs.VerdictEnds self.now measure inputs.now limits gap budget.new it | Err _ ↦ Unit {1} ] }
         // The error is one of the measure, the first range that fails, the limits, the gap or `Stopped`. `Stopped` occurs
-        // only when all these tests pass and the budget still has work, thus the budget is never its cause. No clause says
-        // that the caller asked for the stop.
-        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoVerdict self.now measure inputs.now limits gap budget.new e ] }
+        // only when all these tests pass and the budget still has work, thus the budget is never its cause. It occurs only
+        // if some thread calls `stop.set()`: `asked` is the last value of the flag.
+        ensures cause { elim result [ Ok _ ↦ Unit | Err e ↦ specs.NoVerdict self.now measure inputs.now limits gap budget.new stop.now e ] }
     {
         let question = measure.question()?;
         self.check_ranges(inputs)?;
@@ -1048,6 +1106,15 @@ impl Chain {
     where l >= 1, logic l,
         ensures { specs.ReadsWell self.now question.now inputs.now result }
         ensures sized { specs.ReadingSized self.now question.now inputs.now result }
+        // Narrow links and a narrow question give a narrow value.
+        ensures narrow { specs.ReadingNarrow self.now question.now inputs.now result }
+        // For `Along`, the effects are also narrow.
+        ensures gathers { specs.ReadingGathers self.now question.now inputs.now result }
+        // For `Distance` and `AxisOffset`, this is true where the exact result is not near 0.
+        ensures spans { specs.ReadingSpans self.now question.now inputs.now result }
+        ensures offsets { specs.ReadingOffsets self.now question.now inputs.now result }
+        // For `Angle`, this is true where the sine of the exact angle is not near 0.
+        ensures angles { specs.ReadingAngles self.now question.now inputs.now result }
     {
         let mut end = question.followed;
         // Rust: `.map(..).collect()` with the same body. In Rattle, `collect` does not say what is in `end` after it.

@@ -1,0 +1,79 @@
+-- The joins that a cell reads, and the runs between them.
+from Prim.Native.Nat use ℕ
+from Rattle.mass_cuts.specs.Missed use Rising
+from Rattle.mass_joins.specs.Joins use Each, InOrder, Join, JoinsOf, KnotsWell, inner
+from Rattle.mass_joins.specs.Moved use CurveWell, NoTrueCorner, ShiftWell, chart_knots, moved_of
+from Rattle.mass_cuts.specs.Lines use Inside
+from Rattle.mass_joins.types use cells-Cell, cells-Curve2, cells-Set, cells-FaceData, cells-Kind, cells-OnChart, cells-Path, cells-Piece, cells-Strip, cells-Trace
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Value use IsFinite
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The knots and the degree of a trim, if it has knots. Those of a curve on a chart are the moved ones, rounded.
+abbrev pub knots_of : cells-Curve2 → Option (List Float × ℕ)
+knots_of (cells-Curve2.Nurbs n) = some (n.knots, n.degree)
+knots_of (cells-Curve2.OnChart o) = chart_knots o
+knots_of cells-Curve2.Smooth = none
+
+abbrev pub ListsKnots : Option (List Float × ℕ) → (lo hi : Float) → List Join → Type 0
+ListsKnots none lo hi l = l ≡ []
+ListsKnots (some (knots, p)) lo hi l = Rising knots → JoinsOf knots p lo hi l
+
+abbrev pub TrimJoins : cells-Curve2 → (lo hi : Float) → List Join → Type 0
+TrimJoins c lo hi l = ListsKnots (knots_of c) lo hi l
+
+-- What `sure_joins` gives. For a pcurve at a moved parameter its joins are only places where a cell is split: they are in order and in the
+-- range, and each has the smoothness of a knot. `loose` tells where the true corners can be.
+abbrev pub SureJoins : cells-Curve2 → (lo hi : Float) → List Join → Type 0
+SureJoins c lo hi l = elim (moved_of c) [
+  | none ↦ TrimJoins c lo hi l
+  | some (kv, m) ↦ KnotsWell kv → ShiftWell m → IsFinite lo → IsFinite hi → InOrder l × Each (λ j. Inside lo hi j.0) l ]
+
+-- What the constructors of `KnotVector` and of `ParamShift` make sure of, for a pcurve
+abbrev pub TrimWell : cells-Curve2 → Type 0
+TrimWell c = CurveWell c × elim (knots_of c) [ none ↦ Unit {0} | some (knots, _) ↦ Rising knots ]
+
+abbrev pub PieceJoins : cells-Piece → List Join → Type 0
+PieceJoins p l = elim p.path [ cells-Path.Curve c ↦ SureJoins c.now p.lo p.hi l | cells-Path.Segment ↦ l ≡ [] ]
+
+-- The order of a run is that of the cell, and then no true corner of a moved trim that is less than `n` times smooth is inside. Or it is 0:
+-- then `specs/Corners.antt` tells what is sufficient.
+abbrev pub OrderIn : cells-Trace → cells-Piece → (from to : Float) (n r : ℕ) → Type 0
+OrderIn trace p from to n r = (r ≡ 0) ⊎ ((r ≡ n) × elim trace [
+  | cells-Trace.Chord ↦ Unit {0}
+  | cells-Trace.Trim ↦ elim p.path [ cells-Path.Curve c ↦ (CurveWell c.now → IsFinite from → IsFinite to → NoTrueCorner c.now from to n) | cells-Path.Segment ↦ Unit {0} ] ])
+
+-- The places of the joins of a smoothness below `n`
+abbrev pub cuts_of : (n : ℕ) → List Join → List Float
+cuts_of n [] = []
+cuts_of n (j ∷ l) = cond (ltb j.1 n) (j.0 ∷ cuts_of n l) (cuts_of n l)
+
+abbrev pub inside_only : (a b : Float) → List Float → List Float
+inside_only a b [] = []
+inside_only a b (c ∷ l) = cond (lt a c && lt c b) (c ∷ inside_only a b l) (inside_only a b l)
+
+-- From `a` to `b`, with a stop at each cut
+abbrev pub runs_from : (a : Float) → List Float → (b : Float) → List (Float × Float)
+runs_from a [] b = (a, b) ∷ []
+runs_from a (c ∷ l) b = (a, c) ∷ runs_from c l b
+
+abbrev pub runs_of : List Join → (n : ℕ) → (cell : Float × Float) → (rest : Option (Float × Float)) → List (Float × Float)
+runs_of l n (t0, t1) none = runs_from t0 (cuts_of n l) t1
+runs_of l n _ (some (a, b)) = runs_from a (inside_only a b (cuts_of n l)) b
+
+-- The list that `build` keeps for the piece or the strip of a cell
+abbrev pub list_at : cells-Set → cells-Kind → Option (List Join)
+list_at e k = elim k [
+  | cells-Kind.Span face piece _ ↦ elim (get_elem? e.faces face) [ none ↦ none | some f ↦ get_elem? f.piece_joins piece ]
+  | cells-Kind.Column face piece ↦ elim (get_elem? e.faces face) [ none ↦ none | some f ↦ get_elem? f.piece_joins piece ]
+  | cells-Kind.Strip face strip ↦ elim (get_elem? e.faces face) [ none ↦ none | some f ↦ get_elem? f.strip_joins strip ] ]
+
+abbrev pub CellJoins : cells-Set → cells-Kind → (t0 t1 : Float) → List Join → Type 0
+CellJoins e k t0 t1 r = elim (list_at e k) [ none ↦ r ≡ [] | some l ↦ IsFinite t0 → IsFinite t1 → InOrder l → r ≡ inner t0 t1 l ]

@@ -1,0 +1,336 @@
+-- No entry of a finite float scatter matrix is far larger than its trace. The coordinates have no limit here.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, suc, zero as nil, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌✕ᶠ◌, ◌+◌ as ◌⊞◌, ◌-◌ as ◌⊟◌
+from Rattle.fit.specs.Distance use sum_xx, sum_xy, sum_xz, sum_yy, sum_yz, sum_zz
+from Rattle.fit.specs.Enlarging use Balanced
+from Rattle.fit.specs.Formulas use Sums, no_sums, scatter_of, sums_from, trace_of
+from Rattle.fit.specs.Lemmas.Powers use one_value
+from Rattle.fit.specs.Lemmas.Signs use Unsigned, diagonal_is, square_unsigned, sum_unsigned, sums_unsigned, trace_unsigned
+from Rattle.fit.specs.Lemmas.Totals use Each, added, count, count_low, count_more, count_none, each_both
+from Rattle.matrix.specs use AllFinite
+from Rattle.matrix.specs.Entries use cell
+from Rattle.matrix.types use Matrix
+from Rattle.vectors.specs use one, zero
+from Rattle.vectors.specs.Lemmas.Finite use finite_product, finite_sum, made_gives
+from Rattle.vectors.specs.Lemmas.Near use product, small
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, fin, finite, fits, inf, lt, nan
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, add-fits, in_range, mul-fits
+from RattleFloats.Proofs.FloatOps use add_made, add_val, lt_iff, mul_made, mul_val
+from RattleFloats.Proofs.Held use Held, fl_nearest
+from RattleFloats.Proofs.Rounding use fl-neg, fl_error, fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from native.List use get_or, length
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, nat_mono, ≤_dec, ℚ_algebra
+use reals.Solver.Order as Order
+from std.Bool use false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub finite_is : (x : Float) → finite x ≡ true → IsFinite x
+finite_is (fin _ _ _) _ = tt
+finite_is (inf _) h = absurd (false≢true h)
+finite_is (nan _ _ _) h = absurd (false≢true h)
+
+pub unsigned_low : (x : Float) → Unsigned x → 𝟘 ≤ val x
+unfolding val
+unsigned_low (fin true _ _) h = absurd (grind only (h))
+unsigned_low (fin false m e) _ = //_nonneg _ _
+unsigned_low (inf _) _ = lin tt (reify atom) unfold follows in tt
+unsigned_low (nan _ _ _) _ = lin tt (reify atom) unfold follows in tt
+
+-- A finite result gives its value, and both arguments are finite.
+pub sum_value : (x y : Float) → IsFinite (x ⊞ y) → (IsFinite x × IsFinite y) × (val (x ⊞ y) ≡ fl binary64 (val x + val y))
+sum_value x y h =
+    let (X, Y) = finite_sum x y h in ((X, Y), (made_gives _ _ (add_made binary64 x y X Y) (inr h)).1)
+
+pub product_value : (x y : Float) → IsFinite (x ✕ᶠ y) → (IsFinite x × IsFinite y) × (val (x ✕ᶠ y) ≡ fl binary64 (val x * val y))
+product_value x y h =
+    let (X, Y) = finite_product x y h in ((X, Y), (made_gives _ _ (mul_made binary64 x y X Y) (inr h)).1)
+
+-- A sum of two numbers that are not negative is at least each of them.
+pub sum_above : (x y : Float) → T (fits binary64 x) → T (fits binary64 y) → 𝟘 ≤ val x → 𝟘 ≤ val y → IsFinite (x ⊞ y)
+    → (IsFinite x × IsFinite y) × (val x ≤ val (x ⊞ y)) × (val y ≤ val (x ⊞ y))
+sum_above x y x_fits y_fits x0 y0 h =
+    let ((X, Y), is) = sum_value x y h in
+    let up = fl_mono binary64 (val x) (val x + val y) (lin y0 (reify atom) unfold follows in tt) in
+    let down = fl_mono binary64 (val y) (val x + val y) (lin x0 (reify atom) unfold follows in tt) in
+    ((X, Y), lin (up & is & Held-val x (X, x_fits)) (reify atom) unfold follows in tt, lin (down & is & Held-val y (Y, y_fits)) (reify atom) unfold follows in tt)
+
+-- A sum of terms that are not negative only grows.
+climb : (f : Point3 Float → Float) → ((p : Point3 Float) → Unsigned (f p) × T (fits binary64 (f p))) → (points : List (Point3 Float)) (s : Float)
+    → Unsigned s → T (fits binary64 s) → IsFinite (added f s points)
+    → (val s ≤ val (added f s points)) × Each (λ p. IsFinite (f p) × (val (f p) ≤ val (added f s points))) points
+climb f terms [] s _ _ _ = (lin tt (reify atom) unfold follows in tt, tt)
+climb f terms (p ∷ rest) s plain held h =
+    let (q, q_fits) = terms p in
+    let (up, each) = climb f terms rest (s ⊞ f p) (sum_unsigned s (f p) plain q) (add-fits binary64 s (f p)) h in
+    let S = started f rest (s ⊞ f p) h in
+    let ((_, P), a, b) = sum_above s (f p) held q_fits (unsigned_low s plain) (unsigned_low (f p) q) S in
+    (lin (a & up) (reify atom) unfold follows in tt, ((P, lin (b & up) (reify atom) unfold follows in tt), each))
+  where
+    started : (f : Point3 Float → Float) (points : List (Point3 Float)) (s : Float) → IsFinite (added f s points) → IsFinite s
+    started f [] s h = h
+    started f (p ∷ rest) s h = (finite_sum s (f p) (started f rest (s ⊞ f p) h)).0
+
+-- A term moves a sum by at most twice its size.
+moves : (u t : ℚ) → Held binary64 u → abs (fl binary64 (u + t)) ≤ abs u + nat 2 * abs t
+moves u t held =
+    let same : u - (u + t) ≡ neg t = ring (reify atom) unfold follows in tt in
+    let (a, b) = small _ _ (fl_nearest binary64 (u + t) u held) in
+    let size : abs (u - (u + t)) ≡ abs t = ap abs same ∙ Order.abs-neg ℚ_algebra t in
+    let (u1, u2) = small _ _ (Order.≤_refl ℚ_algebra (abs u)) in
+    let (t1, t2) = small _ _ (Order.≤_refl ℚ_algebra (abs t)) in
+    Order.abs-≤ ℚ_algebra _ _ (lin (a & size & u1 & t1) (reify atom) unfold follows in tt) (lin (b & size & u2 & t2) (reify atom) unfold follows in tt)
+
+bounded : (f : Point3 Float → Float) → ((p : Point3 Float) → T (fits binary64 (f p))) → (K : ℚ) (points : List (Point3 Float)) (s : Float)
+    → T (fits binary64 s) → IsFinite (added f s points) → Each (λ p. abs (val (f p)) ≤ K) points
+    → IsFinite s × (abs (val (added f s points)) ≤ abs (val s) + nat 2 * (count points * K))
+bounded f fit K [] s held h _ = (h, lin (multiple (nat 2 * K) count_none) (reify atom) unfold follows in tt)
+bounded f fit K (p ∷ rest) s held h (now, later) =
+    let (S', far) = bounded f fit K rest (s ⊞ f p) (add-fits binary64 s (f p)) h later in
+    let ((S, _), is) = sum_value s (f p) S' in
+    (S, lin (far & ap abs is & moves (val s) (val (f p)) (Held-val s (S, held)) & now & multiple (nat 2 * K) (count_more p rest)) (reify atom) unfold follows in tt)
+
+-- |a b| is at most the larger one of a² and b². The rounding keeps this order.
+pub cross : (a b : Float) → IsFinite (a ✕ᶠ a) → IsFinite (b ✕ᶠ b) → IsFinite (a ✕ᶠ b) → abs (val (a ✕ᶠ b)) ≤ val (a ✕ᶠ a) + val (b ✕ᶠ b)
+cross a b A B C =
+    let x = val a in
+    let y = val b in
+    let (_, aa) = product_value a a A in
+    let (_, bb) = product_value b b B in
+    let (_, ab) = product_value a b C in
+    let a0 = unsigned_low (a ✕ᶠ a) (square_unsigned a) in
+    let b0 = unsigned_low (b ✕ᶠ b) (square_unsigned b) in
+    let d = Order.square_nonneg ℚ_algebra (x - y) in
+    let s = Order.square_nonneg ℚ_algebra (x + y) in
+    let minus = fl-neg binary64 (x * y) in
+    elim (≤_dec (x * x) (y * y)) [
+      | inl h ↦
+          let up = fl_mono binary64 (x * y) (y * y) (lin (h & d) (reify atom) unfold follows in tt) in
+          let down = fl_mono binary64 (neg (x * y)) (y * y) (lin (h & s) (reify atom) unfold follows in tt) in
+          Order.abs-≤ ℚ_algebra _ _ (lin (up & ab & bb & a0) (reify atom) unfold follows in tt) (lin (down & minus & ab & bb & a0) (reify atom) unfold follows in tt)
+      | inr h ↦
+          let up = fl_mono binary64 (x * y) (x * x) (lin (h & d) (reify atom) unfold follows in tt) in
+          let down = fl_mono binary64 (neg (x * y)) (x * x) (lin (h & s) (reify atom) unfold follows in tt) in
+          Order.abs-≤ ℚ_algebra _ _ (lin (up & ab & aa & b0) (reify atom) unfold follows in tt) (lin (down & minus & ab & aa & b0) (reify atom) unfold follows in tt)
+    ]
+
+-- A property of the six sums is one of the nine entries.
+pub nine_all : (P : Float → Type 0) (a b c d e f : Float) → P a → P b → P c → P d → P e → P f → (k : ℕ) → N.◌<◌ k 9
+    → P (get_or (a ∷ b ∷ c ∷ b ∷ d ∷ e ∷ c ∷ e ∷ f ∷ []) k zero)
+nine_all P a b c d e f ha hb hc hd he hf nil _ = ha
+nine_all P a b c d e f ha hb hc hd he hf (suc nil) _ = hb
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc nil)) _ = hc
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc (suc nil))) _ = hb
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc (suc (suc nil)))) _ = hd
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc nil))))) _ = he
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc nil)))))) _ = hc
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc (suc nil))))))) _ = he
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc (suc (suc nil)))))))) _ = hf
+nine_all P a b c d e f ha hb hc hd he hf (suc (suc (suc (suc (suc (suc (suc (suc (suc k))))))))) less = absurd (omega only less)
+
+-- The sums of the squares of one coordinate
+pub square_sum : (f : Point3 Float → Float) (points : List (Point3 Float)) → IsFinite (added (λ p. f p ✕ᶠ f p) zero points)
+    → Each (λ p. IsFinite (f p ✕ᶠ f p) × (val (f p ✕ᶠ f p) ≤ val (added (λ p. f p ✕ᶠ f p) zero points))) points
+unfolding fits
+square_sum f points h = (climb (λ p. f p ✕ᶠ f p) (λ p. (square_unsigned (f p), mul-fits binary64 (f p) (f p))) points zero refl tt h).1
+
+pub terms_finite : (f : Point3 Float → Float) (points : List (Point3 Float)) (s : Float) → IsFinite (added f s points) → IsFinite s × Each (λ p. IsFinite (f p)) points
+terms_finite f [] s h = (h, tt)
+terms_finite f (p ∷ rest) s h =
+    let (now, later) = terms_finite f rest (s ⊞ f p) h in
+    let (S, P) = finite_sum s (f p) now in (S, (P, later))
+
+nothing : abs (val zero) ≤ 𝟘
+unfolding val
+nothing = Order.abs-≤ ℚ_algebra _ _ (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt)
+
+cross_sum : (f g : Point3 Float → Float) (points : List (Point3 Float)) (K : ℚ) → IsFinite (added (λ p. f p ✕ᶠ f p) zero points)
+    → IsFinite (added (λ p. g p ✕ᶠ g p) zero points) → IsFinite (added (λ p. f p ✕ᶠ g p) zero points)
+    → val (added (λ p. f p ✕ᶠ f p) zero points) + val (added (λ p. g p ✕ᶠ g p) zero points) ≤ K
+    → abs (val (added (λ p. f p ✕ᶠ g p) zero points)) ≤ nat 2 * (count points * K)
+unfolding fits
+cross_sum f g points K F G C most =
+    let both = each_both {T = λ p. IsFinite (f p ✕ᶠ f p) × IsFinite (g p ✕ᶠ g p) × (val (f p ✕ᶠ f p) + val (g p ✕ᶠ g p) ≤ K)}
+          (λ p (A, a) (B, b). (A, B, lin (a & b & most) (reify atom) unfold follows in tt)) points (square_sum f points F) (square_sum g points G) in
+    let each = each_both {T = λ p. abs (val (f p ✕ᶠ g p)) ≤ K} (λ p (A, B, few) now. few_enough p A B now few) points both (terms_finite (λ p. f p ✕ᶠ g p) points zero C).1 in
+    let (_, far) = bounded (λ p. f p ✕ᶠ g p) (λ p. mul-fits binary64 (f p) (g p)) K points zero tt C each in
+    lin (far & nothing) (reify atom) unfold follows in tt
+  where
+    few_enough : (p : Point3 Float) → IsFinite (f p ✕ᶠ f p) → IsFinite (g p ✕ᶠ g p) → IsFinite (f p ✕ᶠ g p) → val (f p ✕ᶠ f p) + val (g p ✕ᶠ g p) ≤ K
+        → abs (val (f p ✕ᶠ g p)) ≤ K
+    few_enough p A B C few = lin (cross (f p) (g p) A B C & few) (reify atom) unfold follows in tt
+
+sum_fits : (f : Point3 Float → Float) → ((p : Point3 Float) → T (fits binary64 (f p))) → (points : List (Point3 Float)) (s : Float) → T (fits binary64 s)
+    → T (fits binary64 (added f s points))
+sum_fits f fit [] s h = h
+sum_fits f fit (p ∷ rest) s h = sum_fits f fit rest (s ⊞ f p) (add-fits binary64 s (f p))
+
+-- A number below 1 that has no sign is finite.
+pub below_one : (x : Float) → Unsigned x → lt x one ≡ true → IsFinite x
+below_one (fin _ _ _) _ _ = tt
+below_one (inf true) h _ = absurd (grind only (h))
+below_one (inf false) _ h = absurd (grind_qf only h)
+below_one (nan _ _ _) _ h = absurd (grind_qf only h)
+
+count_below : (points : List (Point3 Float)) → N.◌<◌ (length points) (2 ^ 64) → count points ≤ nat (2 ^ 64)
+unfolding count
+count_below points few = nat_mono (length points) (2 ^ 64) (omega only few)
+
+-- One entry: a sum of squares, or a sum of products
+abbrev Fair : ℚ → Float → Type 0
+Fair t x = Good x × (abs (val x) ≤ nat (2 ^ 66) * t)
+
+fair_square : (x : Float) (t : ℚ) → Good x → 𝟘 ≤ val x → val x ≤ t → Fair t x
+fair_square x t X low high =
+    (X, Order.abs-≤ ℚ_algebra _ _ (lin (low & high) (reify atom) unfold follows in tt) (lin (low & high) (reify atom) unfold follows in tt))
+
+-- The diagonal of a scatter matrix is not negative.
+pub diagonal_low : (points : List (Point3 Float)) (c : Point3 Float) (m : Matrix) → scatter_of points c m
+    → (𝟘 ≤ val (cell m 0 0)) × (𝟘 ≤ val (cell m 1 1)) × (𝟘 ≤ val (cell m 2 2))
+diagonal_low points c m made =
+    let (a, b, d) = diagonal_is points c m made in
+    let (x, y, z) = sums_unsigned c no_sums points (refl, refl, refl) in
+    (subst (λ v. 𝟘 ≤ val v) (sym a) (unsigned_low _ x), subst (λ v. 𝟘 ≤ val v) (sym b) (unsigned_low _ y), subst (λ v. 𝟘 ≤ val v) (sym d) (unsigned_low _ z))
+
+-- A number with a square of at most 1 is finite and at most 2.
+tame : (x : Float) → IsFinite (x ✕ᶠ x) → val (x ✕ᶠ x) ≤ 𝟙 → IsFinite x × (abs (val x) ≤ nat 2)
+tame x h low =
+    let ((X, _), is) = product_value x x h in
+    let s0 = Order.square_nonneg ℚ_algebra (val x) in
+    let size = Order.abs_of_nonneg ℚ_algebra (val x * val x) s0 in
+    let (a, b) = fl_error binary64 (val x * val x) in
+    let most : val x * val x ≤ nat 4 = lin (a & b & is & low & size & s0) (reify atom) unfold follows in tt in
+    (X, Order.≤_of_squares ℚ_algebra (abs (val x)) (nat 2) (lin tt (reify atom) unfold follows in tt)
+      (lin (most & size & sym (Order.abs-mul ℚ_algebra (val x) (val x))) (reify atom) unfold follows in tt))
+
+-- A product of two such numbers
+tame_product : (a b : Float) → IsFinite (a ✕ᶠ a) × (val (a ✕ᶠ a) ≤ 𝟙) → IsFinite (b ✕ᶠ b) × (val (b ✕ᶠ b) ≤ 𝟙) → IsFinite (a ✕ᶠ b) × (abs (val (a ✕ᶠ b)) ≤ nat 2)
+tame_product a b (AA, a1) (BB, b1) =
+    let (A, a2) = tame a AA a1 in
+    let (B, b2) = tame b BB b1 in
+    let far = product (val a) (val b) (nat 2) (nat 2) a2 b2 (lin tt (reify atom) unfold follows in tt) in
+    let (C, _) = mul_val binary64 a b A B (in_range _ (lin far (reify atom) unfold follows in tt)) in
+    (C, lin (cross a b AA BB C & a1 & b1) (reify atom) unfold follows in tt)
+
+-- A sum of terms of at most 2 is finite, when there are not too many of them.
+sum_finite : (f : Point3 Float → Float) → ((p : Point3 Float) → T (fits binary64 (f p))) → (points : List (Point3 Float)) (s : Float)
+    → T (fits binary64 s) → IsFinite s → Each (λ p. IsFinite (f p) × (abs (val (f p)) ≤ nat 2)) points
+    → abs (val s) + nat 4 * count points ≤ nat (2 ^ 67) → IsFinite (added f s points)
+sum_finite f fit [] s held S _ _ = S
+sum_finite f fit (p ∷ rest) s held S ((P, now), later) room =
+    let n0 = count_low rest in
+    let more = count_more p rest in
+    let (s1, s2) = small _ _ (Order.≤_refl ℚ_algebra (abs (val s))) in
+    let (p1, p2) = small _ _ now in
+    let few : abs (val s + val (f p)) ≤ nat (2 ^ 1020) =
+      Order.abs-≤ ℚ_algebra _ _ (lin (room & more & n0 & s1 & s2 & p1 & p2) (reify atom) unfold follows in tt) (lin (room & more & n0 & s1 & s2 & p1 & p2) (reify atom) unfold follows in tt) in
+    let (R, is) = add_val binary64 s (f p) S P (in_range _ few) in
+    sum_finite f fit rest (s ⊞ f p) (add-fits binary64 s (f p)) R later
+      (lin (room & more & ap abs is & moves (val s) (val (f p)) (Held-val s (S, held)) & now) (reify atom) unfold follows in tt)
+
+-- The sum of the products of two coordinates is finite when the two sums of squares are at most 1.
+products_finite : (f g : Point3 Float → Float) (points : List (Point3 Float)) → N.◌<◌ (length points) (2 ^ 64)
+    → IsFinite (added (λ p. f p ✕ᶠ f p) zero points) → IsFinite (added (λ p. g p ✕ᶠ g p) zero points)
+    → val (added (λ p. f p ✕ᶠ f p) zero points) ≤ 𝟙 → val (added (λ p. g p ✕ᶠ g p) zero points) ≤ 𝟙 → IsFinite (added (λ p. f p ✕ᶠ g p) zero points)
+unfolding fits
+products_finite f g points few F G f1 g1 =
+    let terms = each_both {T = λ p. IsFinite (f p ✕ᶠ g p) × (abs (val (f p ✕ᶠ g p)) ≤ nat 2)}
+          (λ p (A, a) (B, b). tame_product (f p) (g p) (A, lin (a & f1) (reify atom) unfold follows in tt) (B, lin (b & g1) (reify atom) unfold follows in tt))
+          points (square_sum f points F) (square_sum g points G) in
+    sum_finite (λ p. f p ✕ᶠ g p) (λ p. mul-fits binary64 (f p) (g p)) points zero tt tt terms (lin (nothing & count_below points few) (reify atom) unfold follows in tt)
+
+-- The three entries that are not on the diagonal are finite.
+abbrev Others : Sums → Type 0
+Others s = IsFinite s.xy × IsFinite s.xz × IsFinite s.yz
+
+balanced_when : (points : List (Point3 Float)) (c : Point3 Float) (m : Matrix) → scatter_of points c m → N.◌<◌ (length points) (2 ^ 64)
+    → IsFinite (trace_of m)
+    → (let s = sums_from c no_sums points in let t = val (trace_of m) in
+        (IsFinite s.xx × (val s.xx ≤ t)) → (IsFinite s.yy × (val s.yy ≤ t)) → (IsFinite s.zz × (val s.zz ≤ t)) → Others s)
+    → Balanced m
+unfolding fits
+balanced_when points c m made few whole others =
+    let s = sums_from c no_sums points in
+    let f : Point3 Float → Float = λ p. p.x ⊟ c.x in
+    let g : Point3 Float → Float = λ p. p.y ⊟ c.y in
+    let h : Point3 Float → Float = λ p. p.z ⊟ c.z in
+    let t = val (trace_of m) in
+    let (_, _, is) = made in
+    let (d0, d1, d2) = diagonal_is points c m made in
+    let clear : Unsigned s.xx × Unsigned s.yy × Unsigned s.zz = sums_unsigned c no_sums points (refl, refl, refl) in
+    let held : (a b : Point3 Float → Float) (x : Float) → x ≡ added (λ p. a p ✕ᶠ b p) zero points → T (fits binary64 x) = λ a b x x_is.
+      subst (λ y. T (fits binary64 y)) (sym x_is) (sum_fits (λ p. a p ✕ᶠ b p) (λ p. mul-fits binary64 (a p) (b p)) points zero tt) in
+    let hx = held f f s.xx (sum_xx c points no_sums) in
+    let hy = held g g s.yy (sum_yy c points no_sums) in
+    let hz = held h h s.zz (sum_zz c points no_sums) in
+    let x0 = unsigned_low s.xx clear.0 in
+    let y0 = unsigned_low s.yy clear.1 in
+    let z0 = unsigned_low s.zz clear.2 in
+    let t_is : trace_of m ≡ (s.xx ⊞ s.yy) ⊞ s.zz = ap₂ ◌⊞◌ (ap₂ ◌⊞◌ d0 d1) d2 in
+    let end = subst IsFinite t_is whole in
+    let two = finite_sum (s.xx ⊞ s.yy) s.zz end in
+    let two0 = unsigned_low (s.xx ⊞ s.yy) (sum_unsigned s.xx s.yy clear.0 clear.1) in
+    let (_, a, b) = sum_above (s.xx ⊞ s.yy) s.zz (add-fits binary64 s.xx s.yy) hz two0 z0 end in
+    let (_, p, q) = sum_above s.xx s.yy hx hy x0 y0 two.0 in
+    let te = ap val t_is in
+    let n0 = count_low points in
+    let n1 = count_below points few in
+    let t0 : 𝟘 ≤ t = lin (z0 & b & te) (reify atom) unfold follows in tt in
+    let square : (a : Point3 Float → Float) (x : Float) → x ≡ added (λ p. a p ✕ᶠ a p) zero points → IsFinite x → IsFinite (added (λ p. a p ✕ᶠ a p) zero points) =
+      λ a x x_is X. subst IsFinite x_is X in
+    let mixed : (a b : Point3 Float → Float) (x y z : Float) → (x_is : x ≡ added (λ p. a p ✕ᶠ a p) zero points) → (y_is : y ≡ added (λ p. b p ✕ᶠ b p) zero points)
+          → (z_is : z ≡ added (λ p. a p ✕ᶠ b p) zero points) → IsFinite x → IsFinite y → IsFinite z → val x ≤ t → val y ≤ t → Fair t z =
+      λ a b x y z x_is y_is z_is X Y Z x1 y1.
+        let far = cross_sum a b points (nat 2 * t) (square a x x_is X) (square b y y_is Y) (subst IsFinite z_is Z)
+              (lin (x1 & y1 & ap val x_is & ap val y_is) (reify atom) unfold follows in tt) in
+        ((Z, held a b z z_is), lin (far & ap (λ u. abs (val u)) z_is & n1 ✕ t0) (reify atom) unfold follows in tt) in
+    let x1 : val s.xx ≤ t = lin (p & a & te) (reify atom) unfold follows in tt in
+    let y1 : val s.yy ≤ t = lin (q & a & te) (reify atom) unfold follows in tt in
+    let z1 : val s.zz ≤ t = lin (b & te) (reify atom) unfold follows in tt in
+    let ((X, Y), _) = sum_value s.xx s.yy two.0 in
+    let Z = two.1 in
+    let (XY, XZ, YZ) = others (X, x1) (Y, y1) (Z, z1) in
+    let xy = mixed f g s.xx s.yy s.xy (sum_xx c points no_sums) (sum_yy c points no_sums) (sum_xy c points no_sums) X Y XY x1 y1 in
+    let xz = mixed f h s.xx s.zz s.xz (sum_xx c points no_sums) (sum_zz c points no_sums) (sum_xz c points no_sums) X Z XZ x1 z1 in
+    let yz = mixed g h s.yy s.zz s.yz (sum_yy c points no_sums) (sum_zz c points no_sums) (sum_yz c points no_sums) Y Z YZ y1 z1 in
+    (subst (λ (l : List Float). (k : ℕ) → N.◌<◌ k (length l) → Fair t (get_or l k zero)) (sym is)
+        (nine_all (Fair t) s.xx s.xy s.xz s.yy s.yz s.zz (fair_square s.xx t (X, hx) x0 x1) xy xz (fair_square s.yy t (Y, hy) y0 y1) yz (fair_square s.zz t (Z, hz) z0 z1)),
+      lin (x0 & ap val d0) (reify atom) unfold follows in tt, lin (y0 & ap val d1) (reify atom) unfold follows in tt, lin (z0 & ap val d2) (reify atom) unfold follows in tt)
+
+pub balanced : (points : List (Point3 Float)) (c : Point3 Float) (m : Matrix) → scatter_of points c m → AllFinite m → N.◌<◌ (length points) (2 ^ 64)
+    → IsFinite (trace_of m) → Balanced m
+balanced points c m made fine few whole = balanced_when points c m made few whole (λ _ _ _.
+    let s = sums_from c no_sums points in
+    let (_, _, is) = made in
+    let at : (i : ℕ) → N.◌<◌ i 9 → IsFinite (get_or (s.xx ∷ s.xy ∷ s.xz ∷ s.xy ∷ s.yy ∷ s.yz ∷ s.xz ∷ s.yz ∷ s.zz ∷ []) i zero) = λ i low.
+      finite_is _ (ap (λ l. finite (get_or l i zero)) (sym is) ∙ fine i (subst (λ (l : List Float). N.◌<◌ i (length l)) (sym is) low)) in
+    (at 1 omega, at 2 omega, at 5 omega))
+
+-- A trace below 1 is sufficient: then each entry is finite. This holds for each input.
+pub balanced_small : (points : List (Point3 Float)) (c : Point3 Float) (m : Matrix) → scatter_of points c m → N.◌<◌ (length points) (2 ^ 64)
+    → lt (trace_of m) one ≡ true → Balanced m
+balanced_small points c m made few less =
+    let f : Point3 Float → Float = λ p. p.x ⊟ c.x in
+    let g : Point3 Float → Float = λ p. p.y ⊟ c.y in
+    let h : Point3 Float → Float = λ p. p.z ⊟ c.z in
+    let s = sums_from c no_sums points in
+    let clear = trace_unsigned points c m made in
+    let whole = below_one (trace_of m) clear less in
+    let (O, o_is) = one_value in
+    let low : val (trace_of m) ≤ 𝟙 = lin (o_is & (lt_iff (trace_of m) one whole O).0 (T_of_true _ less)) (reify atom) unfold follows in tt in
+    let pair : (a b : Point3 Float → Float) (x y z : Float) → x ≡ added (λ p. a p ✕ᶠ a p) zero points → y ≡ added (λ p. b p ✕ᶠ b p) zero points
+          → z ≡ added (λ p. a p ✕ᶠ b p) zero points → IsFinite x × (val x ≤ val (trace_of m)) → IsFinite y × (val y ≤ val (trace_of m)) → IsFinite z =
+      λ a b x y z x_is y_is z_is (X, x1) (Y, y1). subst IsFinite (sym z_is) (products_finite a b points few (subst IsFinite x_is X) (subst IsFinite y_is Y)
+        (lin (x1 & low & ap val x_is) (reify atom) unfold follows in tt) (lin (y1 & low & ap val y_is) (reify atom) unfold follows in tt)) in
+    balanced_when points c m made few whole (λ X Y Z.
+      (pair f g s.xx s.yy s.xy (sum_xx c points no_sums) (sum_yy c points no_sums) (sum_xy c points no_sums) X Y,
+        pair f h s.xx s.zz s.xz (sum_xx c points no_sums) (sum_zz c points no_sums) (sum_xz c points no_sums) X Z,
+        pair g h s.yy s.zz s.yz (sum_yy c points no_sums) (sum_zz c points no_sums) (sum_yz c points no_sums) Y Z))

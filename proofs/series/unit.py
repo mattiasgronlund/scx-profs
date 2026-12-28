@@ -82,4 +82,8 @@ UNIT = Unit(
         ("lib", "STORE_E"): "series",
     },
     complete=("series",),
+    not_proved=(
+        "`InvSqrtSeries::update`: that calls by rising degree give the coefficients of `Ser::inv_sqrt` bit for bit is proved for `f64` only (`calls_on_doubles`)."
+        " It is open on `Ivl`: there, `calls_enclose` says that both hold one real series with y * y * x = 1",
+    ),
 )
