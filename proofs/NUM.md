@@ -124,9 +124,10 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `Extent1d::contains_periodic_value`: on `main`, it can hold a value that is outside, because it counts the rounded length of `[min, min + period]`. For [1023.1, 1023.6],
   the period 1, the tolerance 1e-9 and the value -998976.3999999432, the result is `contained: true`, but the value is 5.7e-8 outside. The same repair corrects it (`contained_place`,
   `contained_comes`). `scx-boolean` and `scx-local` call it with angles, where this cannot occur. `scx-blend` and `scx-surface` call it through `Extent2d::contains_periodic_point`.
-  `contained: false` for a value that does come into the interval stays, also with the repair (`missed_examples`): a period below 0 ([0, 1], 2.5, period -1), a tolerance above the period
-  ([0, 0], 2.5, period 1, tolerance 1.5), a value that one period does not change (1e17 with the period 2 is not in [0, 1], but the exact 0 is), a value at the rounded end
-  ([0, 0.25], 1.1, period 1, tolerance 0.1), and a tolerance so small that `min - tol` rounds to `min` (`ends_refused`). For other values, what `contained: false` means is open.
+  `answer_true` and `answer_false` give the two answers on exact numbers, with an error of 11 units of 2^-53 at the size of the ends and the tolerance, plus 6 * 2^-1075.
+  `answer_false` is for a period of at least 1.6e-11 and of at least two times the tolerance, for sizes of at most 2^43 periods, and for a value of at most 2^998.
+  `contained: false` for a value that does come into the interval stays (`missed_examples`) for a period below 0, a tolerance above half of the period, a value that one period does not change,
+  and a period below 1e-12. For a period near the largest double, see `large_missed`.
   For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
   wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. The contract of `are_disjoint_periodic` is only the formula of the code.
 - `ParamDomain::negated`: "exact" is false by a rounding (the end is a rounded sum). `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
@@ -298,11 +299,11 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 
 ## Open parts
 
-- `NurbsSurface::parts` of `scx-nurbs-surface` (crate `nurbs_parts`, with `KnotVector` in `knots`): proved for intervals, for the text of a repair that is not in SCX `main` yet. A piece holds
-  the place of `home` for each double of the range (`range_held`), and each exact copy that is in a part of `wrapped`. On `main`, this is false in three ways: on a span shorter than the
-  rounding of `home`, for a range from the last knot, and for a range that ends between the last knot and the rounded `a + p`. Limits of the proof for a range below a period that is moved: a period
-  from 2^-1000 to 2^946, and |a| at most 2^996, or an explicit margin. Open: exact copies at the cut (one can be lost: `copy_lost`). `Net::get`, `origin`, `point_piece` and `piece_less` are proved
-  (`PieceOf`). `point_over`, which joins the pieces, is in work.
+- `NurbsSurface::parts`, `point_over` and `point_less` of `scx-nurbs-surface` (crates `nurbs_parts`, `nurbs_parts_jets`, `basis_over` and `knots`): proved for intervals, `Jet2` and `D1<Ivl>`, with no
+  limit of size, for the text of SCX #2340. A piece holds the place of `home` for each double of the range, and each exact copy that is not within a rounding of an end of the domain
+  (`parts_hold` in `Final.antt`; `copy_lost` is a lost copy at an end). `point_over` holds the surface at these places, or it is the whole line (`point_over_doubles`, `point_over_reals`). On `main` before
+  #2340, `parts` can miss a place in three ways: on a span shorter than the rounding of `home`, for a range from the last knot, and for a range that ends between the last knot and the rounded `a + p`.
+  Open: that the derivatives of the rules are the limit derivatives of the spline, and that `point_over` for `f64` has the bits of `point`.
 - `Vec2::is_zero` and `Vec3::is_zero` (`vectors`): the answer agrees with the exact length against `|tol|`, with a relative margin of 7/4 (plane) and 9/4 (space) of 2^-53, for
   2^-500 <= |tol| <= 2^510. A true answer gives finite components for each `tol`. There is no law outside this range, but examples of wrong answers.
 - `scaled_zero` of a box (`extents`): the result is finite and within 13/4 of 2^-53 (relative) of `1e-12 (1 + M)`, where `M` is the largest size of a coordinate.
