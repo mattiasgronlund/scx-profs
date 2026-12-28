@@ -26,7 +26,7 @@ UNIT = Unit(
     # only these. Its invariant `sound` is what `closed_to` of `closure.rs` gives: `p` is `b - a`, finite and above 0.
     structs={("lib", "NurbsSurface"): "surface"},
     enums={("lib", "ParamAxis"): "surface"},
-    consts={("lib", "FURTHEST_COPY"): "surface", ("lib", "MOST_COPIES"): "surface", ("lib", "HALF"): "eval_over"},
+    consts={("lib", "FURTHEST_COPY"): "surface", ("lib", "MOST_COPIES"): "surface"},
     rattle_only={
         ("lib", "Remainder"): "trait Remainder: Copy { fn rem_euclid(self, other: Self) -> Self; }",
         ("lib", "<f64 as Remainder>"): "impl Remainder for f64"
@@ -78,7 +78,7 @@ UNIT = Unit(
     fixed={},
     heads={
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use interval::Ring;'
-        " use knots::{Approach, KnotVector}; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl NurbsSurface {}"
+        " use knots::{Approach, KnotVector}; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
     # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Exact.antt`:
     # a piece holds the place of each double of the range, and each exact copy `v - n * p` that is in a part that `wrapped` gives.
