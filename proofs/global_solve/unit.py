@@ -128,14 +128,13 @@ UNIT = Unit(
     complete=("global_solve",),
     not_proved=(
         "`global_solve`: what the hooks of the caller promise: `solve` and `search` take the promises of `BranchSolver` as true",
-        "`may_contain` with `Rayfire` and a direction that is shorter than a unit vector: the test can refuse a box that holds the"
-        " start of the ray: `proofs/Limits.antt` has an example, and Rust gives the same answer",
-        "`may_contain` with `Signed3dDirectedMinimize` and a direction that is shorter than about 1.3e-12: the code reads a direction"
-        " below 1e-12 as no direction, and then it can refuse a pair on one line along the direction. Rust gives `false` for 1e-13",
+        "`may_contain` with `Rayfire` and a direction that is not a unit vector: with a shorter one, the test can refuse a box that"
+        " holds the start of the ray. `proofs/Limits.antt` has an example, and Rust gives the same answer. The document of SCX asks"
+        " for a unit vector",
+        "`may_contain` with `SignedPivotMinimize` and an axis that is not a unit vector: with a longer one, the test can refuse two"
+        " boxes with a common point. `proofs/Limits.antt` has an example, and Rust gives the same answer. The document of SCX asks"
+        " for a unit vector",
         "`may_contain` with `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize`, and a normal or a direction with a"
-        " field above 2^124: there is no promise that a pair is kept",
-        "`may_contain` with the other sphere tests except `PerspectiveIntersect`, and a coordinate or a tolerance above 2^508"
-        " (about 8e152), or a normal or a direction with a field above 2^250: there is no promise that a pair is kept. The squares"
-        " of such numbers can overflow",
+        " field above 2^124: there is no promise that a pair is kept. A counterexample is not known",
     ),
 )
