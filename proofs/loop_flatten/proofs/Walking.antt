@@ -1,0 +1,159 @@
+-- The rounds of `settle` for one corner: the squares of all steps together are not above what the heights at the start give. Thus the square
+-- of the whole move is at most the number of the rounds times this sum.
+mod Walking where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.loop_flatten.crate.proofs.Area use nat_suc
+from Rattle.loop_flatten.crate.proofs.Potential use Unit_normal, energy, step
+from Rattle.loop_flatten.crate.proofs.Stepping use IsMean, Usual, add_plane, hits, mean_is, share_is
+from Rattle.loop_flatten.specs.Exact use Every, Within, exact_height, total
+from Rattle.loop_flatten.specs.Moves use averaged, is_still, nothing, round_from, settled, share
+from Rattle.loop_flatten.types use Flat, LoopPlane
+from Rattle.vectors.specs.Contracts use FiniteP
+from Rattle.vectors.specs.Lemmas.Near use small
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from native.List use get_elem?, length
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], foldl, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+square : (x : ℚ) → 𝟘 ≤ x * x
+square x = Order.square_nonneg ℚ_algebra x
+
+pub root_below : (a b : ℚ) → 𝟘 ≤ b → a * a ≤ b * b → abs a ≤ b
+root_below a b b0 less = Order.≤_of_squares ℚ_algebra (abs a) b b0
+    (lin (less & sym (Order.abs-mul ℚ_algebra a a) & Order.abs_of_nonneg ℚ_algebra (a * a) (square a)) (reify atom) unfold follows in tt)
+
+-- The budget: one step uses its own square, and the limit of the heights grows by less than the part 2^-12.
+paid : (n s s' t e2 u Z : ℚ) → 𝟘 ≤ n → n ≤ nat 500 → 𝟘 ≤ s → 𝟘 ≤ t → 𝟘 ≤ e2
+    → s' + t ≤ (𝟙 + 1 // (2 ^ 13)) * s + nat (2 ^ 17) * e2
+    → u + ((𝟙 + 1 // (2 ^ 12) * (𝟙 + n)) * s + (𝟙 + n) * (nat (2 ^ 18) * e2)) ≤ Z
+    → u + t + ((𝟙 + 1 // (2 ^ 12) * n) * s' + n * (nat (2 ^ 18) * e2)) ≤ Z
+paid n s s' t e2 u Z n0 few s0 t0 e0 less enough =
+    lin (less & less ✕ n0 & n0 ✕ t0 & few ✕ s0 & few ✕ e0 & n0 ✕ s0 & n0 ✕ e0 & s0 & e0 & t0 & enough) (reify atom) unfold follows in tt
+
+-- A step along one axis for a pair of a vector `w` and the move
+abbrev dot3 : (a b c x y z : ℚ) → ℚ
+dot3 a b c x y z = a * x + b * y + c * z
+
+farther_by : (a b c x y z t1 t2 t3 k u : ℚ) → nat 2 * dot3 a b c x y z ≤ k * dot3 a b c a b c + u
+    → nat 2 * dot3 a b c (x + t1) (y + t2) (z + t3) ≤ (k + 𝟙) * dot3 a b c a b c + (u + dot3 t1 t2 t3 t1 t2 t3)
+farther_by a b c x y z t1 t2 t3 k u before =
+    lin (before & square (a - t1) & square (b - t2) & square (c - t3)) (reify atom) unfold follows in tt
+
+mod _ (m : ℚ) (low : 1 // (2 ^ 200) ≤ m) (high : m ≤ nat (2 ^ 400)) (planes : List LoopPlane) (some_plane : 1 ≤ℕ length planes) (few_planes : length planes ≤ℕ 2 ^ 20)
+    (usual : Every (Usual m) planes) (Z : ℚ) (Z_few : Z ≤ (1 // (2 ^ 9) * m) * (1 // (2 ^ 9) * m)) (o : Point3 Float) where
+  abbrev K : ℚ
+  K = nat (length planes)
+
+  -- The error of one round, along each axis
+  abbrev pub e : ℚ
+  e = 1 // (2 ^ 48) * ((nat 17 + K) * m)
+
+  m0 : 𝟘 ≤ m
+  m0 = lin (low & //_nonneg 1 (2 ^ 200)) (reify atom) unfold follows in tt
+
+  K1 : 𝟙 ≤ K
+  K1 = QL.nat_mono 1 (length planes) some_plane
+
+  e0 : 𝟘 ≤ e
+  e0 = lin (K1 ✕ m0 & m0) (reify atom) unfold follows in tt
+
+  -- `n` rounds can come. `u` is the sum of the squares of the steps until now, `s` a limit for the mean square of the heights.
+  abbrev pub State : (n : ℚ) → Point3 Float → Type 0
+  State n p =
+      (u s : ℚ) × (𝟘 ≤ u) × (𝟘 ≤ s) × Within (m + 1 // (2 ^ 9) * ((nat 501 - n) * m)) p × (energy p planes ≤ K * s)
+      × (u + ((𝟙 + 1 // (2 ^ 12) * n) * s + n * (nat (2 ^ 18) * (e * e))) ≤ Z)
+      × ((a b c : ℚ) → nat 2 * dot3 a b c (val o.x - val p.x) (val o.y - val p.y) (val o.z - val p.z) ≤ (nat 500 - n) * dot3 a b c a b c + u)
+
+  units : (planes : List LoopPlane) → Every (Usual m) planes → Every Unit_normal planes
+  units [] _ = tt
+  units (_ ∷ planes) ((_, fine, _), rest) = (fine, units planes rest)
+
+  after : (n : ℚ) → 𝟘 ≤ n → n + 𝟙 ≤ nat 500 → (p q : Point3 Float) → IsMean m p q planes → State (𝟙 + n) p → State n q
+  after n n0 few p q (Q, x_near, y_near, z_near) (u, s, u0, s0, (P, p1, p2, p3), enough, budget, reach) =
+      let t1 = val p.x - val q.x in
+      let t2 = val p.y - val q.y in
+      let t3 = val p.z - val q.z in
+      let t = dot3 t1 t2 t3 t1 t2 t3 in
+      let (s', s1, enough', less) = step p q planes s e K1 e0 (units planes usual) enough x_near y_near z_near in
+      let ee = square e in
+      let q1 = square t1 in
+      let q2 = square t2 in
+      let q3 = square t3 in
+      let t0 : 𝟘 ≤ t = lin (q1 & q2 & q3) (reify atom) unfold follows in tt in
+      let next = paid n s s' t (e * e) u Z n0 (lin few (reify atom) unfold follows in tt) s0 t0 ee less budget in
+      let g = 1 // (2 ^ 9) * m in
+      let g0 : 𝟘 ≤ g = lin m0 (reify atom) unfold follows in tt in
+      let t_few : t ≤ g * g = lin (next & Z_few & u0 & s1 & n0 ✕ s1 & n0 ✕ ee) (reify atom) unfold follows in tt in
+      let near : (x y : ℚ) → abs x ≤ m + 1 // (2 ^ 9) * ((nat 501 - (𝟙 + n)) * m) → (x - y) * (x - y) ≤ g * g → abs y ≤ m + 1 // (2 ^ 9) * ((nat 501 - n) * m) =
+        λ x y x_few less.
+          let (a, b) = small _ _ (root_below (x - y) g g0 less) in
+          let (c, d) = small _ _ x_few in
+          Order.abs-≤ ℚ_algebra _ _ (lin (b & c) (reify atom) unfold follows in tt) (lin (a & d) (reify atom) unfold follows in tt) in
+      ( u + t, s', lin (u0 & t0) (reify atom) unfold follows in tt, s1
+      , (Q, near _ _ p1 (lin (t_few & q2 & q3) (reify atom) unfold follows in tt), near _ _ p2 (lin (t_few & q1 & q3) (reify atom) unfold follows in tt),
+          near _ _ p3 (lin (t_few & q1 & q2) (reify atom) unfold follows in tt))
+      , enough', next
+      , λ a b c. lin (farther_by a b c (val o.x - val p.x) (val o.y - val p.y) (val o.z - val p.z) t1 t2 t3 (nat 500 - (𝟙 + n)) u (reach a b c)) (reify atom) unfold follows in tt )
+
+  -- What the rounds give
+  abbrev pub Ends : Point3 Float → Type 0
+  Ends q = FiniteP q × (dot3 (val o.x - val q.x) (val o.y - val q.y) (val o.z - val q.z) (val o.x - val q.x) (val o.y - val q.y) (val o.z - val q.z) ≤ nat 500 * Z)
+
+  ends : (n : ℚ) → 𝟘 ≤ n → (q : Point3 Float) → State n q → Ends q
+  ends n n0 q (u, s, u0, s0, (Q, _, _, _), _, budget, reach) =
+      let x = val o.x - val q.x in
+      let y = val o.y - val q.y in
+      let z = val o.z - val q.z in
+      let r = 1 // 500 in
+      let all = reach (r * x) (r * y) (r * z) in
+      let long : 𝟘 ≤ dot3 x y z x y z = lin (square x & square y & square z) (reify atom) unfold follows in tt in
+      (Q, lin (all & budget & n0 ✕ long & n0 ✕ s0 & n0 ✕ square e & s0 & u0 & long) (reify atom) unfold follows in tt)
+
+  mod _ (loops : List Flat) (i : ℕ) (planes_are : hits i loops ≡ planes) where
+    round_at : (j k : ℕ) → k +ℕ j ≡ i → (places : List (Point3 Float)) (p : Point3 Float) → get_elem? places k ≡ some p
+        → get_elem? (round_from loops j places) k ≡ some (averaged (share i p nothing loops) p)
+    round_at j zero is (p' ∷ _) p at =
+        let same : p' ≡ p = cc in
+        let own : j ≡ i = omega only is in
+        ap some (ap (λ j. averaged (share j p' nothing loops) p') own ∙ ap (λ p. averaged (share i p nothing loops) p) same)
+    round_at j (suc k) is (_ ∷ places) p at = round_at (suc j) k (omega only is) places p at
+    round_at _ zero _ [] _ never = cc
+    round_at _ (suc _) _ [] _ never = cc
+
+    mean : (p : Point3 Float) (n : ℚ) → 𝟘 ≤ n → State (𝟙 + n) p → IsMean m p (averaged (share i p nothing loops) p) planes
+    mean p n n0 (_, _, _, _, (P, p1, p2, p3), _, _, _) =
+        let wide : m + 1 // (2 ^ 9) * ((nat 501 - (𝟙 + n)) * m) ≤ nat 2 * m = lin (n0 ✕ m0 & m0) (reify atom) unfold follows in tt in
+        subst (λ s. IsMean m p (averaged s p) planes) (sym (share_is i p nothing loops ∙ ap (λ planes. foldl (add_plane p) nothing planes) planes_are))
+          (mean_is m low high p (P, lin (p1 & wide) (reify atom) unfold follows in tt, lin (p2 & wide) (reify atom) unfold follows in tt, lin (p3 & wide) (reify atom) unfold follows in tt)
+            planes some_plane few_planes usual)
+
+    pub run : (n : ℕ) → nat n ≤ nat 500 → (places : List (Point3 Float)) (p : Point3 Float) → get_elem? places i ≡ some p → State (nat n) p
+        → (q : Point3 Float) × (get_elem? (settled n loops places) i ≡ some q) × Ends q
+    unfolding settled
+    run zero _ places p at state = (p, at, ends (nat 0) (//_nonneg 0 1) p state)
+    run (suc n) few places p at state =
+        let more = nat_suc n in
+        let n0 = //_nonneg n 1 in
+        let q = averaged (share i p nothing loops) p in
+        let old = subst (λ n. State n p) more state in
+        let few' : nat n + 𝟙 ≤ nat 500 = lin (few & more) (reify atom) unfold follows in tt in
+        let new = after (nat n) n0 few' p q (mean p (nat n) n0 old) old in
+        let there = round_at 0 i omega places p at in
+        one (is_still loops places) q there (ends (nat n) n0 q new) (run n (lin few' (reify atom) unfold follows in tt) (round_from loops 0 places) q there new)
+      where
+        one : (b : Bool) (q : Point3 Float) → get_elem? (round_from loops 0 places) i ≡ some q → Ends q
+            → (r : Point3 Float) × (get_elem? (settled n loops (round_from loops 0 places)) i ≡ some r) × Ends r
+            → (r : Point3 Float) × (get_elem? (cond b (round_from loops 0 places) (settled n loops (round_from loops 0 places))) i ≡ some r) × Ends r
+        one true q at good _ = (q, at, good)
+        one false _ _ _ rest = rest
