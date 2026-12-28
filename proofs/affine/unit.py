@@ -81,7 +81,7 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{ Add, Div, Mul, Sub }; mod certified; use certified::{ Bounded,'
         " Verdict, gamma }; use dense::{ in_plain_range, unit_scale };"
         " use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
-        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use square_vectors::square_and_even; use vectors::{ EFF_ZERO, FloatTests, Point2,"
+        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use square_vectors::{ square_and_even, square_range }; use vectors::{ EFF_ZERO, FloatTests, Point2,"
         " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Wide {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
@@ -137,6 +137,7 @@ UNIT = Unit(
         "`Frame::half_turn_about_x`: that the new y is the negated y is proved on exact numbers (`specs/PlacementLaws.antt`); on floats it is false for the signs of zeros (`half_turn_x_zero`, `specs/PlacementBounds.antt`)",
         "`Frame::transformed`: a map whose exact determinant is below `2^-12` of the cube of its largest entry can give `None`, and its sense can follow the rounding; for each other map `image_exists` (`specs/ImageExists.antt`) gives a frame and the right sense, if the largest entry is at least `2^-427` and the images are finite; `transformed_there` (`specs/ThinImages.antt`) gives a frame, but not the sense, where the scaled triple product is at least three times `EFF_ZERO`; between one and three times `EFF_ZERO` the scaled images can give a frame or not",
         "`Frame::transformed`: images whose largest coordinate is less than 1e-130 give no frame (`answer_least`, `specs/ImageScale.antt`); a map whose largest entry is between about 1e-130 and `2^-427` can give one or not",
+        "`Frame::transformed`: that an infinite image always gives `None` is false, in two ways (`infinite_z_has_frame` and `infinite_multiple_has_frame`, `specs/ImageCases.antt`): an infinite image of z has a frame where `Frame::new` makes one from the images of x and y, and a positive multiple of the identity can have a frame with infinite images; an infinite origin, and an infinite image of x, y or z in the other cases, give `None` (`specs/ImageFinite.antt`)",
         "`Frame::square_image`: that an image of y that is almost square to z passes the test has a law (`square_image_passes`, `specs/ImageScale.antt`) where its largest coordinate is from `2^-511` to `2^509`, or where its length overflows; between these there is only `square_image_same`",
         "`Frame::transformed`: that x points along the exact image `X` and z along `X × Y` has a bound (`image_axes`, `specs/ImageAxes.antt`) under the conditions of `image_exists`, for a frame whose axes are square within `2^-48`; there is no bound for a frame whose axes are less square: a positive multiple of the identity keeps these axes",
         "`Frame::transformed`: there is no bound between the origin of the frame and the exact image of the origin for a general map; `apply_near` (`specs/Bounded.antt`) has one for a map that is almost rigid",
