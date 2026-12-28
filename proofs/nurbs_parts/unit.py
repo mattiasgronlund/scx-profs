@@ -2,8 +2,8 @@
 """What `compare.py` compares for the crate `nurbs_parts`."""
 from units import Unit
 
-OVER = ("add", "at_value", "moved", "pieces", "NurbsSurface::parts")
-SURFACE = ("copies_met", "domain", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "turns_to")
+OVER = ("add", "at_value", "pieces", "NurbsSurface::origin", "NurbsSurface::parts", "NurbsSurface::piece_less", "NurbsSurface::point_piece")
+SURFACE = ("copies_met", "degree", "domain", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "points", "turns_to", "weighted_points", "weights")
 
 UNIT = Unit(
     name="nurbs_parts",
@@ -21,9 +21,15 @@ UNIT = Unit(
         **{("lib", f"NurbsSurface::{f}"): "surface" for f in SURFACE},
         ("lib", "NurbsSurface::read_in_place"): "enclose",
     },
-    # The copy has the two knot vectors and the two periods, and no other field (the rule 215): `parts` and the functions that it calls read
-    # only these. Its invariant `sound` is what `closed_to` of `closure.rs` gives: `p` is `b - a`, finite and above 0.
-    structs={("lib", "NurbsSurface"): "surface"},
+    # The copy has the knot vectors, the net, the weights and the periods, and no other field (the rule 215): the functions here read only these.
+    # Its invariant `sound` is what `closed_to` of `closure.rs` gives: `p` is `b - a`, finite and above 0.
+    # Its invariant `checked` is what the constructors `new` and `from_homogeneous` check, line for line:
+    # - The shapes of the nets: `check_net` and `same_shape` of `check_weights`.
+    # - Finite points: `check_finite` in `check_net` of `new`, and `check_finite(&points, NotFinite)` of `from_homogeneous`.
+    # - Finite products: `check_finite(&weighted, WeightedNotFinite)` of `new`, and `check_net` of `from_homogeneous`.
+    # - Weights that are finite and above 0: `check_weights` in the two.
+    # `from_valid_parts` and `set_point` are only for the crate, and they check nothing: their callers must give the same.
+    structs={("lib", "NurbsSurface"): "surface", ("lib", "Rational"): "surface"},
     enums={("lib", "ParamAxis"): "surface"},
     consts={("lib", "MOST_COPIES"): "surface"},
     rattle_only={
@@ -31,10 +37,13 @@ UNIT = Unit(
         ("lib", "<f64 as Remainder>"): "impl Remainder for f64"
         " { fn rem_euclid(self, other: Self) -> Self"
         " { MaybeNan::new(f64::from_bits(self.to_bits()).rem_euclid(f64::from_bits(other.to_bits()))) } }",
+        ("lib", "ValuesOver"): "trait ValuesOver<T: Ranged, const N: usize> { fn values_over(&self, span: usize, u: T) -> Option<[T; N]>; }",
+        ("lib", "<KnotVector as ValuesOver<T, N>>"): "impl<T: Ranged, const N: usize> ValuesOver<T, N> for KnotVector"
+        " { fn values_over(&self, span: usize, u: T) -> Option<[T; N]> { basis_at(self, span, u) } }",
     },
     imports={
         "eval_over": {"Approach": "scx_nurbs", "KnotVector": "scx_nurbs", "Ranged": "scx_num::trig"},
-        "surface": {"Approach": "scx_nurbs", "Extent2d": "scx_num::extent2d", "KnotVector": "scx_nurbs", "ParamDomain": "scx_num::domain"},
+        "surface": {"Net": "crate", "Approach": "scx_nurbs", "Extent2d": "scx_num::extent2d", "KnotVector": "scx_nurbs", "ParamDomain": "scx_num::domain"},
     },
     known={
         "eval_over": {"NurbsSurface": "crate", "ParamAxis": "crate"},
@@ -47,7 +56,7 @@ UNIT = Unit(
             "Middles": "crate::enclose",
             "Kept": "crate::hull",
             "PatchTree": "crate::patch_tree",
-            **{n: "crate" for n in ("Net", "NetCause", "NurbsSurfaceError", "Result", "WeightCause")},
+            **{n: "crate" for n in ("NetCause", "NurbsSurfaceError", "Result", "WeightCause")},
         },
         "enclose": {
             **{n: "core::hash" for n in ("Hash", "Hasher")},
@@ -62,7 +71,7 @@ UNIT = Unit(
             **{n: "crate" for n in ("CopySpan", "EnclosureCause", "NurbsSurface", "NurbsSurfaceError", "ParamAxis", "Result")},
         },
     },
-    underived={("lib", "ParamAxis"): ("Eq", "Hash")},
+    underived={("lib", "ParamAxis"): ("Eq", "Hash"), ("lib", "Rational"): ("PartialEq",)},
     left_out={
         "surface": (
             "<Boundary as fmt::Display>",
@@ -75,8 +84,8 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use extents::Extent2d; use interval::Ring;'
-        " use knots::{Approach, KnotVector}; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use basis_over::{about, basis_at, moved, tensor}; use extents::Extent2d; use interval::Ring;'
+        " use knots::{Approach, KnotVector}; use nurbs_net::Net; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
     # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
     # - A piece holds the place (`home`) of each double of the range (`range_held`). For a range below a period that `wrapped` moves,
@@ -96,8 +105,6 @@ UNIT = Unit(
     # - Places on a domain that starts more than 2^48 periods from 0, when `Margin` is false. Such a domain has few doubles.
     # - Places and copies for values above 2^1000, or on a domain with a low end above 2^996 or a period above 2^946.
     not_proved=(
-        *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces", "point_piece", "piece_less", "origin")),
-        *("about", "tensor", "join"),
-        "`moved` for an `o` that is not `None`: its text is compared, and its contract is only for `None`",
+        *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces")),
     ),
 )

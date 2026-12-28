@@ -14,9 +14,11 @@
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
+use basis_over::{about, basis_at, moved, tensor};
 use extents::Extent2d;
 use interval::Ring;
 use knots::{Approach, KnotVector};
+use nurbs_net::Net;
 use ranges::{FloatTests, ParamDomain};
 use trig::Ranged;
 
@@ -86,14 +88,51 @@ pub enum ParamAxis {
     V,
 }
 
-/// The two knot vectors and the two periods of the Rust type, and no other field: `parts` reads the surface only through these.
+/// The knot vectors, the net, the weights and the periods of the Rust type, and no other field: the functions here read only these.
 #[derive(Clone)]
 pub struct NurbsSurface<const D: usize> {
     u: KnotVector,
     v: KnotVector,
+    /// The control points `P[i][j]`, row `i` along v.
+    points: Net<[Real; D]>,
+    rational: Option<Rational<D>>,
     period: [Option<Real>; 2],
     /// What the constructors of the Rust type give: `closed_to` makes the period from the two ends of the domain.
     ghost sound: { specs.IsPeriod u (specs.period_at period 0) × specs.IsPeriod v (specs.period_at period 1) },
+    /// What `check_net` and `check_weights` give in `new` and in `from_homogeneous`.
+    ghost checked: { specs.IsChecked u v points rational },
+}
+
+/// The weights of a rational surface, and its homogeneous points `w P`, each the shape of
+/// the control net.
+#[derive(Clone)]
+struct Rational<const D: usize> {
+    weights: Net<Real>,
+    weighted: Net<[Real; D]>,
+}
+
+/// `KnotVector::values_over` as a method: `KnotVector` is a type of `knots`, which does not know `Ranged`.
+trait ValuesOver<level l, T: Ranged<l>, const N: usize>
+where l >= 1, logic l,
+{
+    ghost basis: { Self → ℕ → T → Option (List T) → Type 1 };
+
+    fn values_over(&self, span: usize, u: T) -> Option<[T; N]>
+        requires { span + 1 < 2 ^ 64 }
+        ensures { basis self.now span u result };
+}
+
+impl<level l, T: Ranged<l>, const N: usize> ValuesOver<l, T, N> for KnotVector
+where l >= 1,
+{
+    ghost basis = {
+        λ kv span u result. specs.KnotBasisOf T-Ring.Place T-Ring.holds T-Ring.lifted T-Div.gives T-Ring.Divided kv.degree kv.knots N span u result
+    };
+
+    #[total]
+    fn values_over(&self, span: usize, u: T) -> Option<[T; N]> {
+        basis_at(self, span, u)
+    }
 }
 
 impl<const D: usize> NurbsSurface<D> {
@@ -106,6 +145,42 @@ impl<const D: usize> NurbsSurface<D> {
             ParamAxis::U => &self.u,
             ParamAxis::V => &self.v,
         }
+    }
+
+    /// The degree of a direction (`p` for u, `q` for v).
+    #[must_use]
+    #[total]
+    pub const fn degree(&self, axis: ParamAxis) -> usize
+        ensures { result ≡ (specs.along self.now axis).degree }
+    {
+        self.knot_vector(axis).degree()
+    }
+
+    /// The control points `P[i][j]`.
+    #[must_use]
+    #[total]
+    pub const fn points(&self) -> &Net<[Real; D]>
+        ensures { result.now ≡ self.now.points }
+    {
+        &self.points
+    }
+
+    /// The weights of a rational surface.
+    #[must_use]
+    #[total]
+    pub fn weights(&self) -> Option<&Net<Real>>
+        ensures { elim result [ Some w ↦ specs.HasWeights self.now.rational w.now | None ↦ self.now.rational ≡ None ] }
+    {
+        self.rational.as_ref().map(|r| &r.weights)
+    }
+
+    /// The homogeneous points `w P` of a rational surface.
+    #[must_use]
+    #[total]
+    pub fn weighted_points(&self) -> Option<&Net<[Real; D]>>
+        ensures { elim result [ Some w ↦ specs.HasWeighted self.now.rational w.now | None ↦ self.now.rational ≡ None ] }
+    {
+        self.rational.as_ref().map(|r| &r.weighted)
     }
 
     /// The domain `[U[p], U[m_u - p]] × [V[q], V[m_v - q]]`, u along x.
@@ -304,20 +379,93 @@ impl<const D: usize> NurbsSurface<D> {
         }
         Some(out)
     }
-}
 
-/// `s + o`, or `s` for no `o`. `parts` has a variable with this name, which is not this function. The contract is only for no `o`.
-#[total]
-fn moved<level l, T: Ranged<l>, const D: usize>(mut s: [T; D], o: Option<[Real; D]>) -> [T; D]
-where l >= 1, logic l,
-    ensures { o ≡ None → result ≡ s }
-{
-    if let Some(o) = o {
-        for (x, &b) in s.iter_mut().zip(&o) {
-            *x = *x + T::lift(b);
+    /// `S` on the pieces `(span u, span v)`, scratch width `N` above both degrees, in
+    /// `tensor_point`'s order: per local row `t = Σ_j N_j(v) H[i][j]`, then `S += N_i(u) t`.
+    #[total]
+    fn point_piece<level l, T: Ranged<l>, const N: usize>(
+        &self,
+        on_u: (usize, T),
+        on_v: (usize, T),
+    ) -> Option<[T; D]>
+    where l >= 1, logic l,
+        requires { on_u.0 + 1 < 2 ^ 64 }
+        requires { on_v.0 + 1 < 2 ^ 64 }
+        ensures {
+            specs.PieceOf T-Ring.Place T-Ring.holds T-Div.gives T-Ring.Divided self.now N on_u.0 on_u.1 on_v.0 on_v.1 None result
+        }
+    {
+        let (su, u) = on_u;
+        let (sv, v) = on_v;
+        let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
+        let nu: [T; N] = self.knot_vector(ParamAxis::U).values_over(su, u)?;
+        let nv: [T; N] = self.knot_vector(ParamAxis::V).values_over(sv, v)?;
+        let first = (su - p, sv - q);
+        let (nu, nv) = (nu.get(..=p)?, nv.get(..=q)?);
+        let o = self.origin([u, v], first);
+        let Some((wp, w)) = self.weighted_points().zip(self.weights()) else {
+            let point = |i, j| {
+                let q = self.points().get(i, j)?;
+                Some(about(q, 1.0, o))
+            };
+            return tensor(point, first, nu, nv).map(|s| moved(s, o));
+        };
+        let point = |i, j| Some(about(wp.get(i, j)?, *w.get(i, j)?, o));
+        let s = tensor(point, first, nu, nv)?;
+        let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [T::lift(x)]), first, nu, nv)?;
+        Some(moved(s.map(|x| x / sw), o))
+    }
+
+    /// `S - o` on the pieces `(span u, span v)` ([`NurbsSurface::point_less`]).
+    #[total]
+    fn piece_less<level l, T: Ranged<l>, const N: usize>(
+        &self,
+        on_u: (usize, T),
+        on_v: (usize, T),
+        o: &[Real; D],
+    ) -> Option<[T; D]>
+    where l >= 1, logic l,
+        requires { on_u.0 + 1 < 2 ^ 64 }
+        requires { on_v.0 + 1 < 2 ^ 64 }
+        ensures {
+            specs.PieceOf T-Ring.Place T-Ring.holds T-Div.gives T-Ring.Divided self.now N on_u.0 on_u.1 on_v.0 on_v.1 (Some o.now) result
+        }
+    {
+        let (su, u) = on_u;
+        let (sv, v) = on_v;
+        let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
+        let nu: [T; N] = self.knot_vector(ParamAxis::U).values_over(su, u)?;
+        let nv: [T; N] = self.knot_vector(ParamAxis::V).values_over(sv, v)?;
+        let first = (su - p, sv - q);
+        let (nu, nv) = (nu.get(..=p)?, nv.get(..=q)?);
+        let Some((wp, w)) = self.weighted_points().zip(self.weights()) else {
+            let less = |i, j| Some(about(self.points().get(i, j)?, 1.0, Some(*o)));
+            return tensor(less, first, nu, nv);
+        };
+        let less = |i, j| Some(about(wp.get(i, j)?, *w.get(i, j)?, Some(*o)));
+        let s = tensor(less, first, nu, nv)?;
+        let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [T::lift(x)]), first, nu, nv)?;
+        Some(s.map(|x| x / sw))
+    }
+
+    /// The local origin a box `uv` is evaluated about: the first control point of its piece,
+    /// or none for a box of one point.
+    #[total]
+    fn origin<level l, T: Ranged<l>>(&self, uv: [T; 2], first: (usize, usize)) -> Option<[Real; D]>
+    where l >= 1, logic l,
+        ensures { specs.OriginOf T-Ranged.has_ends self.now.points uv first.0 first.1 result }
+    {
+        let (i, j) = first;
+        let wide = uv.iter().any(|t| {
+            let (lo, hi) = t.ends();
+            lo < hi
+        });
+        if wide {
+            self.points().get(i, j).copied()
+        } else {
+            None
         }
     }
-    s
 }
 
 /// `t`, whose value is the one point `from`, with the value `to` and its own derivatives.
