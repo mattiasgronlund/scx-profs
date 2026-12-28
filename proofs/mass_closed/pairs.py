@@ -1,5 +1,5 @@
 # Written for solidcorex. Apache-2.0.
-"""What `compare_mass.py` compares of `mass_closed`: `closed.rs`, and the turned frame of `flux.rs`, at the commit of SCX #962."""
+"""What `compare_mass.py` compares of `mass_closed`: `closed.rs`, and the turned frame of `flux.rs`, at a commit of SCX `main`."""
 from compare_mass import Const, Crate, Diff, Pair
 
 UNREAD = "no compared text reads this: Rattle refuses a field or a variant that is not there"
@@ -11,7 +11,7 @@ FIELDS = {
 }
 
 CRATE = Crate(
-    commit="a643b46d0a",
+    commit="f97ba8891c",
     rust={
         "closed": "crates/scx-mass/src/closed.rs",
         "flux": "crates/scx-mass/src/flux.rs",
@@ -45,7 +45,7 @@ CRATE = Crate(
                 Diff("", "}", "the end of that body"),
             ),
         ),
-        *(Pair("closed", n, "lib", n) for n in ("Kind::rect_in", "Kind::prim", "Kind::g", "Trigs::of")),
+        *(Pair("closed", n, "lib", n) for n in ("Kind::rect_in", "Kind::prim", "Kind::along_u", "Kind::along_v", "Trigs::of")),
         Pair(
             "flux",
             "Flux::turn",
@@ -76,7 +76,7 @@ CRATE = Crate(
         Pair("frame", "Sense::sign", "surface", "Sense::sign"),
         *(Pair(s.lower(), f"{s}::{f}", "surface", f"{s}::{f}") for s, names in FIELDS.items() for f in names),
         # The types
-        *(Pair("closed", n, "lib", n) for n in ("struct Kind", "enum VAxis", "enum Shape", "struct Trigs")),
+        *(Pair("closed", n, "lib", n) for n in ("struct Kind", "enum VAxis", "enum Shape", "struct AlongU", "struct AlongV", "struct Trigs")),
         Pair("flux", "struct Flux", "flux", "struct Flux"),
         Pair("frame", "enum Sense", "surface", "enum Sense", (Diff("#[default]", "", "no compared text takes a default"),)),
         *(Pair(s.lower(), f"struct {s}", "surface", f"struct {s}") for s in ("Sphere", "Cylinder", "Torus")),
