@@ -1184,7 +1184,7 @@ def with_arrow(ts, i):  # rule 95
         if after != own or len({*own}) != len(own) or [t for t in out if t[1:2] and str(t[1])[:1] == "'"] != own:
             return None
         return [t for t in out if t not in own], to
-    if ts[i] not in map(word, ("Fn", "FnMut", "FnOnce")) or not starts(ts, i + 1, "<("):
+    if ts_at(ts, i) not in map(word, ("Fn", "FnMut", "FnOnce")) or not starts(ts, i + 1, "<("):
         return None
     j, k = angles(ts, i + 1), end(ts, i + 2)
     if not starts(ts, k, ", Output ="):
@@ -9110,6 +9110,7 @@ WRONG = (
     (28, "example", "fn half(self) -> Self { self / self }", "", "Rattle does not have"),
     (28, "example", "impl Scale for Pair {", "#[cfg(unix)] impl Scale for Pair {", "an attribute"),
     (28, "lib", "impl Add for Pair", "impl Add<Pair> for Pair", "there must be one"),
+    (95, "lib", "impl Add for Pair {", "impl Add for <Pair> {", "there must be one"),
     (28, "lib", "impl Pair {", "impl Clone for Pair {} impl Pair {", "is not compared with anything"),
     (29, "lib", "self.abs() < INFINITY", "self.abs() <= INFINITY", "the text must be"),
     (29, "lib", "self.abs() < INFINITY", "self < INFINITY", "the text must be"),
