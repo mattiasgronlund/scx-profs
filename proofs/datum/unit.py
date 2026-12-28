@@ -12,7 +12,8 @@ DATUM = (
     "three_planes", "line_meets_plane", "lines_closest", "plane_through_lines", "plane_through_points",
     "plane_through_line_and_point", "midplane", "plane_perpendicular_through_line", "plane_square_to_line",
     "plane_through_point", "plane_at_angle", "plane_onto_line", "centroid",
-    "nearest_point",
+    "nearest_point", "cross_rounding", "crossed", "mid_range", "length_at_any_size", "clear_cross", "half_gaps", "size",
+    "difference", "off_multiples", "exact_cross", "turn", "turn_off_line", "spans_nothing",
 )
 
 UNIT = Unit(
@@ -58,6 +59,9 @@ UNIT = Unit(
             "line_line_closest_point": "super::line",
             "line_point_distance": "super::line",
             "cramer": "super::plane",
+            "Expansion": "scx_num::expansion",
+            "gamma": "scx_num::certified",
+            "scale_by_pow2": "scx_num::rational",
         },
         "plane": {"Point3": "scx_num::math", "Vec3": VECTOR3},
     },
@@ -66,8 +70,8 @@ UNIT = Unit(
         "rt_units": "use core::num::MaybeNan; use core::ops::Mul; type Real = MaybeNan<f64>; impl Length {} impl"
         " Resolution {} impl SmallTopoType {}",
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan; use'
-        " core::num::casts::FloatCast; use affine::Frame; use errors::ErrorKind; use geom::line::{"
-        " line_line_closest_point, line_point_distance }; use vectors::{ FloatTests, Point3, UnitVec3, Vec3 };"
+        " core::num::casts::FloatCast; use affine::Frame; use certified::gamma; use errors::ErrorKind; use expansion::Expansion;"
+        " use geom::line::{ line_line_closest_point, line_point_distance }; use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, UnitVec3, Vec3 };"
         " mod units; use units::{ Length, Resolution, SmallTopoType }; type Real = MaybeNan<f64>; impl"
         " DatumError {} impl Line {} impl Tolerances {}",
     },
@@ -83,6 +87,7 @@ UNIT = Unit(
         ("lib", "PATH_READS_MAX"): "datum",
         ("lib", "PATH_STEP_NARROWEST"): "datum",
         ("lib", "PATH_WALL_COS"): "datum",
+        **{("lib", n): "datum" for n in ("MADE_UNIT", "HELD_UNIT", "DIFFERENCE", "CROSS", "LEAST", "LEAST_OF_UNIT")},
     },
     impls={("rt_units", "<Length as Mul<f64>>"): ("units", ())},
     # Rust derives these also, and Rattle has no copy.
@@ -92,12 +97,24 @@ UNIT = Unit(
         ("rt_units", "SmallTopoType"): ("Default",),
     },
     enums={("rt_units", "SmallTopoType"): "tol", ("lib", "DatumError"): "datum"},
-    types={("lib", "Result"): "datum"},
-    # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open.
+    types={("lib", "Result"): "datum", ("lib", "Exact"): "datum"},
+    # `f64::total_cmp`, `f64::next_up` and `f64::next_down` for `Real`, which has none of the three. The contract of `total_cmp`
+    # leaves the place of a NaN open.
     rattle_only={
+        ("lib", "Steps"): "trait Steps: Copy { fn next_up(self) -> Self; fn next_down(self) -> Self; }",
+        ("lib", "<f64 as Steps>"): "impl Steps for f64 {"
+        " fn next_up(self) -> Self { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) }"
+        " fn next_down(self) -> Self { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) } }",
         ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
         " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+    },
+    closures={
+        ("lib", "half_gaps"): ("half = |next: Real| -> Expansion",),
+        ("lib", "exact_cross"): (
+            "minor = |a: &Expansion, b: &Expansion, c: &Expansion, d: &Expansion| -> Expansion",
+        ),
+        ("lib", "turn"): ("off = |p: Point3, q: Point3, r: Point3| -> bool",),
     },
     left_out={
         "datum": ("<DatumError as fmt::Display>", "<DatumError as std::error::Error>"),
@@ -109,5 +126,12 @@ UNIT = Unit(
         "`plane_onto_line`: a limit for the x axis of the frame against the exact vectors",
         "`plane_at_angle`: a limit for the x axis of the frame against the exact turned x axis; the contract gives the float formula, and"
         " an x axis that is near unit and near square to the normal",
+        "`plane_new`: that the x axis is within 1e-6 rad of the exact part of `x` square to the normal at any angle; the contract gives a limit"
+        " that grows with the length of `x` divided by the length of that part",
+        "`plane_new`, `plane_through_points` and `plane_through_line_and_point`: a limit for the exact angle of the vectors that they refuse;"
+        " the contract of the exact test says when it refuses, and `plane_from_axes` has such a limit",
+        "`plane_along_path`: that the sum of the roundings is an upper limit for the calculated sum of the turns of a straight path; the contract"
+        " gives the float formula",
+        "`midplane`: the number 1e-9 for the sine below which it does not use the line of the two planes; the contract gives the test",
     ),
 )

@@ -12,8 +12,11 @@ use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
 use affine::Frame;
+use certified::gamma;
 use errors::ErrorKind;
+use expansion::Expansion;
 use geom::line::{line_line_closest_point, line_point_distance};
+use rational::scale_by_pow2;
 use vectors::{FloatTests, Point3, UnitVec3, Vec3};
 
 pub mod units;
@@ -42,6 +45,35 @@ impl FloatOrder for Real {
     #[total]
     fn total_cmp(&self, other: &Self) -> Ordering {
         f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// `next_up` and `next_down` of `f64`, which `MaybeNan<f64>` does not have.
+trait Steps: Copy {
+    ghost Up: { Self → Self → Type 0 };
+    ghost Down: { Self → Self → Type 0 };
+
+    fn next_up(self) -> Self
+        ensures { Up self result };
+
+    fn next_down(self) -> Self
+        ensures { Down self result };
+}
+
+impl Steps for Real {
+    ghost Up = { specs.StepUp };
+    ghost Down = { specs.StepDown };
+
+    #[inline]
+    #[total]
+    fn next_up(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+
+    #[inline]
+    #[total]
+    fn next_down(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_down())
     }
 }
 
@@ -170,16 +202,24 @@ impl Line {
 
 #[total]
 pub fn plane_from_axes(origin: Point3, x: Vec3, y: Vec3) -> Result<Frame>
-    ensures { result ≡ specs.plane_from_axes origin x y }
+    ensures { specs.ForMade (specs.IsNormalOfAxes x y) (λ m. result ≡ specs.plane_from_axes m origin x y) }
     // The axes of the frame are near unit and near square.
     ensures good { specs.Good result }
     // The two axes are in the plane, within a limit for the errors of the float operations.
     ensures holds { specs.IfOk (specs.HoldsAxes origin x y) result }
+    // The normal has the direction of the exact cross product of the axes as given, within 2^-20 rad.
+    ensures aims { specs.IfOk (specs.AimsAcross x y) result }
+    // The cause of each error, and no other error is possible. Refused axes are at most 2^-53 rad apart, if each coordinate is 0 or a
+    // normal number.
+    ensures cause { elim result [ | Ok _ ↦ Unit | Err e ↦ specs.PlaneFromAxesFails origin x y e ] }
 {
     check_finite(&[origin], &[x, y])?;
-    let x = unit_or_no_direction(x)?;
-    let normal = unit_or_no_direction(x.cross(y))?;
-    frame(origin, normal, x)
+    let unit = unit_or_no_direction(x)?;
+    let normal = match clear_cross(*unit, y, MADE_UNIT + CROSS, LEAST_OF_UNIT) {
+        Some(cross) => cross,
+        None => turn(Point3::ORIGIN, x.to_point(), y.to_point()).ok_or(DatumError::NoDirection)?,
+    };
+    frame(origin, unit_or_no_direction(normal)?, unit)
 }
 
 #[total]
@@ -218,7 +258,7 @@ pub fn sketch_plane(origin: Point3, normal: Vec3) -> Result<Frame>
 
 #[total]
 pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame>
-    ensures { result ≡ specs.plane_new origin normal x }
+    ensures { specs.ForMade (specs.IsPartAcross normal x) (λ m. result ≡ specs.plane_new m origin normal x) }
     // The axes of the frame are near unit and near square.
     ensures good { specs.Good result }
     // The origin is exact, and the normal has the direction of the exact vector, within an error limit.
@@ -227,9 +267,19 @@ pub fn plane_new(origin: Point3, normal: Vec3, x: Vec3) -> Result<Frame>
     ensures hint { specs.IfOk (specs.XAxisNear normal x) result }
 {
     check_finite(&[origin], &[normal, x])?;
-    let normal = unit_or_no_direction(normal)?;
-    let x = unit_or_no_direction(x - *normal * normal.dot(x))?;
-    frame(origin, normal, x)
+    let unit = unit_or_no_direction(normal)?;
+    // `normal × x` is as long as the part of `x` square to the normal. Where that is clear of
+    // rounding the part is too: the rounding of `normal · x` moves it along the normal, and
+    // `frame` removes that. Else the part is `(normal × x) × normal`, from the exact product.
+    let across = if clear_cross(*unit, x, MADE_UNIT + CROSS, LEAST_OF_UNIT).is_some() {
+        let x = mid_range(x).ok_or(DatumError::NoDirection)?;
+        x - *unit * unit.dot(x)
+    } else {
+        turn(Point3::ORIGIN, normal.to_point(), x.to_point())
+            .ok_or(DatumError::NoDirection)?
+            .cross(*unit)
+    };
+    frame(origin, unit, unit_or_no_direction(across)?)
 }
 
 #[total]
@@ -326,6 +376,231 @@ pub fn unit_or_no_direction(v: Vec3) -> Result<UnitVec3>
         .ok_or(DatumError::NoDirection)
 }
 
+const MADE_UNIT: usize = 2;
+const HELD_UNIT: usize = MADE_UNIT + 1;
+const DIFFERENCE: usize = 1;
+const CROSS: usize = 3;
+
+const LEAST: Real = MaybeNan::new(f64::from_bits((1023 + 504 - 1074) << 52));
+const LEAST_OF_UNIT: Real = MaybeNan::new(f64::from_bits((1023 + 1006 - 1074) << 52));
+
+#[total]
+fn cross_rounding(u: Vec3, v: Vec3, roundings: usize, least: Real) -> Real
+    ensures { result ≡ specs.cross_rounding u v roundings least }
+    // It is an upper limit for the length of the error of the product, with the counted roundings of the two factors.
+    ensures most { specs.IsBound roundings least u v result }
+{
+    let [a, b] = [u, v].map(|w| w.map(Real::abs));
+    let sums = Vec3::new(
+        a.y * b.z + a.z * b.y,
+        a.z * b.x + a.x * b.z,
+        a.x * b.y + a.y * b.x,
+    );
+    length_at_any_size(sums) * gamma(roundings) + least
+}
+
+#[total]
+fn crossed(u: Vec3, v: Vec3, roundings: usize) -> Option<Vec3>
+    ensures { specs.IsCrossed u v roundings result }
+    // The exact vectors that `u` and `v` were rounded from are not parallel.
+    ensures real { specs.IsReal roundings u v result }
+{
+    let (u, v) = (mid_range(u)?, mid_range(v)?);
+    let cross = u.cross(v);
+    (length_at_any_size(cross) > cross_rounding(u, v, roundings, LEAST_OF_UNIT)).then_some(cross)
+}
+
+#[total]
+fn mid_range(v: Vec3) -> Option<Vec3>
+    ensures { specs.IsMidRange v result }
+{
+    let largest = v.max_dimension();
+    let exponent = i64::from((largest.to_bits() >> 52) as u32) - 1023 - 500;
+    (largest > 0.0).then(|| v.map(|c| scale_by_pow2(c, -exponent)))
+}
+
+#[total]
+fn length_at_any_size(v: Vec3) -> Real
+    ensures { result ≡ specs.length_at_any_size v }
+{
+    v.length_and_unit().map_or(0.0, |(length, _)| length)
+}
+
+#[total]
+fn clear_cross(u: Vec3, v: Vec3, roundings: usize, least: Real) -> Option<Vec3>
+    ensures { specs.IsClearCross u v roundings least result }
+    // The rounding turns the product by less than 2^-20 rad.
+    ensures near { specs.IsNotTurned roundings least u v result }
+{
+    let (u, v) = (mid_range(u)?, mid_range(v)?);
+    let cross = u.cross(v);
+    (length_at_any_size(cross) * CLEAR > cross_rounding(u, v, roundings, least)).then_some(cross)
+}
+
+const CLEAR: Real = 9.5367431640625e-7;
+
+type Exact = [Expansion; 3];
+
+#[total]
+fn half_gaps(c: Real) -> [Expansion; 2]
+    requires { specs.IsFinite c }
+    ensures { specs.IsHalfGaps c result }
+    ensures range { specs.Sized2 3000 result }
+{
+    let half = |next: Real| -> Expansion
+        requires { specs.IsFinite c.now × specs.IsFinite next }
+        ensures { specs.exactly result ≡ specs.half_gap c.now next }
+        ensures range { specs.Sized 3000 result }
+    {
+        let gap = Expansion::of(next).sub(&Expansion::of(c));
+        size(&gap).mul(&Expansion::of(0.5))
+    };
+    match (c.next_down(), c.next_up()) {
+        _ if c == 0.0 => Default::default(),
+        // the last number has the gap of its other side
+        (below, above) if !above.is_finite() => [half(below), half(below)],
+        (below, above) if !below.is_finite() => [half(above), half(above)],
+        (below, above) => [half(below), half(above)],
+    }
+}
+
+#[total]
+fn size(x: &Expansion) -> Expansion
+    requires { specs.Formed x.now }
+    ensures { specs.exactly result ≡ specs.abs (specs.exactly x.now) }
+    ensures range { (n : specs.ℕ) → specs.Sized n x.now → specs.Sized n result }
+{
+    if x.sign() < 0 { x.neg() } else { x.clone() }
+}
+
+#[total]
+fn difference(a: Point3, b: Point3) -> Exact
+    ensures { specs.FiniteP a × specs.FiniteP b → specs.exact3 result ≡ specs.gap3 b a }
+    ensures range { specs.FiniteP a × specs.FiniteP b → specs.Sized3 1100 result }
+{
+    let ([ax, ay, az], [bx, by, bz]) = (a.to_array(), b.to_array());
+    [
+        Expansion::difference(bx, ax),
+        Expansion::difference(by, ay),
+        Expansion::difference(bz, az),
+    ]
+}
+
+#[total]
+fn off_multiples(u: &Exact, w: &Exact, slack: &[[Expansion; 2]; 3]) -> bool
+    requires { specs.Fits3 u.now × specs.Fits3 w.now × specs.FitsSlack slack.now }
+    ensures { specs.Tells result (specs.exact3 u.now) (specs.exact3 w.now) (specs.exact_slack slack.now) }
+{
+    // each coordinate with `u` at least 0: its `u`, its `w` and the slack below and above
+    let axes = [0, 1, 2].map(|i| {
+        let (Some(u), Some(w), Some([below, above])) = (u.get(i), w.get(i), slack.get(i)) else {
+            return Default::default();
+        };
+        if u.sign() < 0 {
+            (u.neg(), w.neg(), above.clone(), below.clone())
+        } else {
+            (u.clone(), w.clone(), below.clone(), above.clone())
+        }
+    });
+    let apart = |i: usize, j: usize|
+        requires { specs.FitsAxes axes.now }
+        ensures { specs.IsSeparate axes.now i j result }
+    {
+        let (Some((ui, wi, below, _)), Some((uj, wj, _, above))) = (axes.get(i), axes.get(j))
+        else {
+            return false;
+        };
+        let gap = wi.mul(uj).sub(&wj.mul(ui));
+        gap.sign() > 0 && gap.sub(&below.mul(uj).add(&above.mul(ui))).sign() >= 0
+    };
+    [(0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)]
+        .iter()
+        .any(|&(i, j)| apart(i, j))
+}
+
+#[total]
+fn exact_cross(u: &Exact, w: &Exact) -> Option<Vec3>
+    requires { specs.Fits3 u.now × specs.Fits3 w.now }
+    ensures { specs.IsExactCross (specs.exact3 u.now) (specs.exact3 w.now) result }
+{
+    let ([ux, uy, uz], [wx, wy, wz]) = (u, w);
+    let minor =
+        |a: &Expansion, b: &Expansion, c: &Expansion, d: &Expansion| -> Expansion
+            requires { specs.Fits a.now × specs.Fits b.now × specs.Fits c.now × specs.Fits d.now }
+            ensures { specs.exactly result ≡ specs.minor (specs.exactly a.now) (specs.exactly b.now) (specs.exactly c.now) (specs.exactly d.now) }
+            ensures range { specs.Sized 200003 result }
+        { a.mul(b).sub(&c.mul(d)) };
+    let cross = [
+        minor(uy, wz, uz, wy),
+        minor(uz, wx, ux, wz),
+        minor(ux, wy, uy, wx),
+    ];
+    let larger = |a: Expansion, b: Expansion|
+        requires { specs.Sized 200003 a × specs.Sized 200003 b }
+        ensures { specs.IsLarger (specs.exactly a) (specs.exactly b) (specs.exactly result) }
+        ensures range { specs.Sized 200003 result }
+    { if b.sub(&a).sign() > 0 { b } else { a } };
+    let [first, second, third] = cross.each_ref().map(size);
+    let largest = larger(larger(first, second), third);
+    (largest.sign() > 0).then(|| Vec3::from_array(cross.map(|c|
+        requires { specs.Sized 200003 c × specs.Sized 200003 largest.now }
+        ensures { specs.IsShare (specs.exactly largest.now) (specs.exactly c) result }
+    { c.quotient(&largest) })))
+}
+
+#[total]
+fn turn(a: Point3, b: Point3, c: Point3) -> Option<Vec3>
+    requires { specs.FiniteP a × specs.FiniteP b × specs.FiniteP c }
+    ensures { specs.IsTurn a b c result }
+{
+    let off = |p: Point3, q: Point3, r: Point3| -> bool
+        requires { specs.FiniteP p × specs.FiniteP q × specs.FiniteP r }
+        ensures { (s : specs.Slack3) × specs.Slacks r s × specs.Tells result (specs.gap3 q p) (specs.gap3 r p) s }
+    {
+        let slack = r.to_array().map(half_gaps);
+        off_multiples(&difference(p, q), &difference(p, r), &slack)
+    };
+    if !(off(a, b, c) && off(a, c, b) && off(b, c, a)) {
+        return None;
+    }
+    exact_cross(&difference(a, b), &difference(a, c))
+}
+
+#[total]
+fn turn_off_line(origin: Point3, direction: Vec3, p: Point3) -> Option<Vec3>
+    requires { specs.FiniteP origin × specs.FiniteV direction × specs.FiniteP p }
+    ensures { specs.IsTurnOffLine origin direction p result }
+{
+    if let Some(cross) = clear_cross(
+        direction,
+        p - origin,
+        HELD_UNIT + DIFFERENCE + CROSS,
+        LEAST_OF_UNIT,
+    ) {
+        return Some(cross);
+    }
+    let (u, w) = (
+        direction.to_array().map(Expansion::of),
+        difference(origin, p),
+    );
+    let unit = Expansion::of(gamma(HELD_UNIT));
+    // and what the unit vector lost below the normal range, times the distance along it
+    let least = w
+        .iter()
+        .fold(Expansion::of(0.0), |sum, w| sum.add(&size(w)));
+    let least = least.mul(&Expansion::of(Real::new(4.0) * Real::new(f64::from_bits(1))));
+    let mut slack = p.to_array().map(half_gaps);
+    for (gaps, w) in slack.iter_mut().zip(&w) {
+        let turned = size(w).mul(&unit).add(&least);
+        *gaps = gaps.each_ref().map(|gap| gap.add(&turned));
+    }
+    if off_multiples(&u, &w, &slack) {
+        exact_cross(&u, &w)
+    } else {
+        None
+    }
+}
+
 #[total]
 fn parallel(u: Vec3, v: Vec3, ext: Real, tol: &Tolerances) -> bool
     ensures { result ≡ specs.parallel u v ext tol.now }
@@ -333,6 +608,15 @@ fn parallel(u: Vec3, v: Vec3, ext: Real, tol: &Tolerances) -> bool
     ensures near { specs.ParallelNear u v ext tol.now.linear.field-0 result }
 {
     tilt_within(u.cross(v).length(), ext, tol)
+}
+
+#[total]
+fn spans_nothing(u: Vec3, v: Vec3, ext: Real, tol: &Tolerances) -> bool
+    ensures { specs.IsDecided u v (λ told. specs.spans_nothing told u v ext tol.now) result }
+    // Two unit vectors that were rounded from parallel vectors span nothing.
+    ensures never { specs.NeverSpans u v result }
+{
+    parallel(u, v, ext, tol) || crossed(u, v, 2 * HELD_UNIT + CROSS).is_none()
 }
 
 #[total]
@@ -364,7 +648,7 @@ pub fn line_through_points(a: Point3, b: Point3, tol: &Tolerances) -> Result<Lin
 
 #[total]
 pub fn planes_meet(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Line>
-    ensures { result ≡ specs.planes_meet a.now b.now tol.now }
+    ensures { specs.IsDecided (specs.normal a.now) (specs.normal b.now) (λ told. specs.planes_meet told a.now b.now tol.now) result }
     // The cause of each error, and no other error is possible.
     ensures cause { elim result [ | Ok _ ↦ Unit | Err e ↦ specs.PlanesMeetFails a.now b.now tol.now e ] }
     // The line is parallel to the two planes, within a limit for the errors of the float operations.
@@ -373,7 +657,7 @@ pub fn planes_meet(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Line>
     ensures near { specs.IfOk (specs.TwoMeet a.now b.now) result }
 {
     let ext = extent(&[a.origin(), b.origin()], tol);
-    if parallel(*a.z(), *b.z(), ext, tol) {
+    if spans_nothing(*a.z(), *b.z(), ext, tol) {
         return Err(DatumError::ParallelPlanes);
     }
     let direction = unit_or_no_direction(a.z().cross(*b.z()))?;
@@ -404,14 +688,14 @@ fn three_plane_point(planes: [(Point3, Vec3); 3]) -> Option<Point3>
 
 #[total]
 pub fn three_planes(a: &Frame, b: &Frame, c: &Frame, tol: &Tolerances) -> Result<Point3>
-    ensures { result ≡ specs.three_planes a.now b.now c.now tol.now }
+    ensures { specs.IsThreePlanes a.now b.now c.now tol.now result }
     // The point is near each of the three exact planes. The limit grows as the determinant becomes small.
     ensures near { specs.IfOk (specs.ThreeMeet a.now b.now c.now) result }
 {
     let ext = extent(&[a.origin(), b.origin(), c.origin()], tol);
     let any_pair_parallel = [(a, b), (a, c), (b, c)]
         .iter()
-        .any(|(p, q)| parallel(*p.z(), *q.z(), ext, tol));
+        .any(|(p, q)| spans_nothing(*p.z(), *q.z(), ext, tol));
     if any_pair_parallel {
         return Err(DatumError::ParallelPlanes);
     }
@@ -447,7 +731,7 @@ pub fn line_meets_plane(l: &Line, p: &Frame, tol: &Tolerances) -> Result<Point3>
 
 #[total]
 pub fn lines_closest(a: &Line, b: &Line, tol: &Tolerances) -> Result<(Point3, Real)>
-    ensures { result ≡ specs.lines_closest a.now b.now tol.now }
+    ensures { specs.IsDecided (specs.along a.now) (specs.along b.now) (λ told. specs.lines_closest told a.now b.now tol.now) result }
     // The point is the exact middle of a point of each exact line, and the number is their exact distance, within an error limit.
     ensures near { specs.IfOk (specs.MiddleNear a.now b.now) result }
     // The two parameters are near those of the least distance of the exact lines. The limit has the sine of the angle of the lines.
@@ -455,7 +739,7 @@ pub fn lines_closest(a: &Line, b: &Line, tol: &Tolerances) -> Result<(Point3, Re
 {
     check_finite(&[a.origin, b.origin], &[])?;
     let ext = extent(&[a.origin, b.origin], tol);
-    if parallel(*a.direction, *b.direction, ext, tol) {
+    if spans_nothing(*a.direction, *b.direction, ext, tol) {
         return Err(DatumError::ParallelLines);
     }
     let (t1, t2) = line_line_closest_point(a.origin, *a.direction, b.origin, *b.direction)
@@ -467,13 +751,18 @@ pub fn lines_closest(a: &Line, b: &Line, tol: &Tolerances) -> Result<(Point3, Re
 
 #[total]
 pub fn plane_through_lines(a: &Line, b: &Line, tol: &Tolerances) -> Result<Frame>
-    ensures { result ≡ specs.plane_through_lines a.now b.now tol.now }
+    ensures {
+        specs.ForMade (specs.IsTurnOffLine a.now.origin (specs.along a.now) b.now.origin) (λ m.
+          specs.ForMade (specs.IsTold (specs.along a.now) (specs.along b.now)) (λ told. result ≡ specs.plane_through_lines m told a.now b.now tol.now))
+    }
     // The axes of the frame are near unit and near square.
     ensures good { specs.Good result }
     // The cause of each error, and no other error is possible.
     ensures cause { elim result [ | Ok _ ↦ Unit | Err e ↦ specs.PlaneThroughLinesFails a.now b.now tol.now e ] }
     // The lines are in the plane, within a limit for the errors of the float operations.
     ensures holds { specs.IfOk (specs.HoldsLines a.now b.now tol.now) result }
+    // For parallel lines, the normal has the direction of the exact cross product, within 2^-20 rad.
+    ensures aims { specs.IfOk (specs.AimsFromLines a.now b.now tol.now) result }
 {
     check_finite(&[a.origin, b.origin], &[])?;
     let ext = extent(&[a.origin, b.origin], tol);
@@ -481,7 +770,8 @@ pub fn plane_through_lines(a: &Line, b: &Line, tol: &Tolerances) -> Result<Frame
         if off_line(a.origin, *a.direction, b.origin)? <= tol.linear.mm() {
             return Err(DatumError::CollinearPoints);
         }
-        a.direction.cross(b.origin - a.origin)
+        // far along the line, the rounding of the distance can be more than the tolerance
+        turn_off_line(a.origin, *a.direction, b.origin).ok_or(DatumError::CollinearPoints)?
     } else {
         let (_, gap) = lines_closest(a, b, tol)?;
         if gap > tol.linear.mm() {
@@ -494,11 +784,13 @@ pub fn plane_through_lines(a: &Line, b: &Line, tol: &Tolerances) -> Result<Frame
 
 #[total]
 pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -> Result<Frame>
-    ensures { result ≡ specs.plane_through_points a b c tol.now }
+    ensures { specs.ForMade (specs.IsNormalOfPoints a b c) (λ m. result ≡ specs.plane_through_points m a b c tol.now) }
     // The axes of the frame are near unit and near square.
     ensures good { specs.Good result }
     // The three points are in the plane, within a limit for the errors of the float operations.
     ensures holds { specs.IfOk (specs.HoldsThree a b c) result }
+    // The normal has the direction of the exact cross product of the exact differences, within 2^-20 rad.
+    ensures aims { specs.IfOk (specs.AimsFromPoints a b c) result }
 {
     check_finite(&[a, b, c], &[])?;
     let linear = tol.linear.mm();
@@ -509,35 +801,39 @@ pub fn plane_through_points(a: Point3, b: Point3, c: Point3, tol: &Tolerances) -
     if off_line(a, ab, c)? <= linear {
         return Err(DatumError::CollinearPoints);
     }
-    frame(
-        a,
-        unit_or_no_direction(ab.cross(c - a))?,
-        unit_or_no_direction(ab)?,
-    )
+    // far along the line, the rounding of the distance can be more than the tolerance
+    let normal = match clear_cross(ab, c - a, 2 * DIFFERENCE + CROSS, LEAST) {
+        Some(cross) => cross,
+        None => turn(a, b, c).ok_or(DatumError::CollinearPoints)?,
+    };
+    frame(a, unit_or_no_direction(normal)?, unit_or_no_direction(ab)?)
 }
 
 #[total]
 pub fn plane_through_line_and_point(l: &Line, p: Point3, tol: &Tolerances) -> Result<Frame>
-    ensures { result ≡ specs.plane_through_line_and_point l.now p tol.now }
+    ensures { specs.ForMade (specs.IsTurnOffLine l.now.origin (specs.along l.now) p) (λ m. result ≡ specs.plane_through_line_and_point m l.now p tol.now) }
     // The axes of the frame are near unit and near square.
     ensures good { specs.Good result }
     // The line and the point are in the plane, within a limit for the errors of the float operations.
     ensures holds { specs.IfOk (specs.HoldsLineAndPoint l.now p) result }
+    // The normal has the direction of the exact cross product of the direction and the exact difference, within 2^-20 rad.
+    ensures aims { specs.IfOk (specs.AimsFromLine l.now p) result }
 {
     check_finite(&[l.origin, p], &[])?;
     if off_line(l.origin, *l.direction, p)? <= tol.linear.mm() {
         return Err(DatumError::PointOnAxis);
     }
-    frame(
-        l.origin,
-        unit_or_no_direction(l.direction.cross(p - l.origin))?,
-        l.direction,
-    )
+    // far along the line, the rounding of the distance can be more than the tolerance
+    let normal = turn_off_line(l.origin, *l.direction, p).ok_or(DatumError::PointOnAxis)?;
+    frame(l.origin, unit_or_no_direction(normal)?, l.direction)
 }
 
 #[total]
 pub fn midplane(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Frame>
-    ensures { result ≡ specs.midplane a.now b.now tol.now }
+    ensures {
+        specs.ForMade (specs.IsClear (specs.normal a.now) (specs.normal b.now)) (λ clear.
+          specs.ForMade (specs.IsTold (specs.normal a.now) (specs.normal b.now)) (λ told. result ≡ specs.midplane clear told a.now b.now tol.now))
+    }
     // For near unit and near square axes of `a`, the axes of the frame are so too.
     ensures good { specs.GoodFrom a.now result }
     // For parallel planes the two origins are at the same distance from the plane, within an error limit.
@@ -551,14 +847,23 @@ pub fn midplane(a: &Frame, b: &Frame, tol: &Tolerances) -> Result<Frame>
         let h = (b.origin() - a.origin()).dot(na);
         return moved(a, a.origin() + na * (h * 0.5));
     }
-    let l = planes_meet(a, b, tol)?;
     let s = if na.dot(nb) > 0.0 { ONE } else { -ONE };
-    frame(l.origin, unit_or_no_direction(na + nb * s)?, l.direction)
+    let normal = na + nb * s;
+    if clear_cross(na, nb, 2 * HELD_UNIT + CROSS, LEAST_OF_UNIT).is_none() {
+        // the line is far off and rounding moves it: the bisector as the points the same
+        // distance from both, which asks for no line
+        let mid = a.origin().midpoint(b.origin());
+        let off = (a.origin() - mid).dot(na) + (b.origin() - mid).dot(nb) * s;
+        let origin = mid + normal * (off / normal.length_squared());
+        return frame(origin, unit_or_no_direction(normal)?, a.x());
+    }
+    let l = planes_meet(a, b, tol)?;
+    frame(l.origin, unit_or_no_direction(normal)?, l.direction)
 }
 
 #[total]
 pub fn plane_perpendicular_through_line(p: &Frame, l: &Line, tol: &Tolerances) -> Result<Frame>
-    ensures { result ≡ specs.plane_perpendicular_through_line p.now l.now tol.now }
+    ensures { specs.IsDecided (specs.along l.now) (specs.normal p.now) (λ told. specs.plane_perpendicular_through_line told p.now l.now tol.now) result }
     // The axes of the frame are near unit and near square.
     ensures good { specs.Good result }
     // The line is in the plane, and the two planes are square, within a limit for the errors.
@@ -566,7 +871,7 @@ pub fn plane_perpendicular_through_line(p: &Frame, l: &Line, tol: &Tolerances) -
 {
     check_finite(&[l.origin], &[])?;
     let ext = extent(&[l.origin, p.origin()], tol);
-    if parallel(*l.direction, *p.z(), ext, tol) {
+    if spans_nothing(*l.direction, *p.z(), ext, tol) {
         return Err(DatumError::LineSquareToPlane);
     }
     frame(
@@ -720,7 +1025,7 @@ pub fn plane_along_path(
     // The axes of the frame are near unit and near square.
     ensures good { specs.Good result }
     // The tangent is in the plane within an error limit, and the normal faces the nearest wall that is within 60 degrees.
-    ensures faces { specs.IfOk (specs.AlongPath origin tangent walls.now) result }
+    ensures faces { specs.IfOk (specs.AlongPath origin tangent walls.now directions.now tol.now) result }
 {
     check_finite(&[origin], &[tangent])?;
     let tangent = unit_or_no_direction(tangent)?;
@@ -742,7 +1047,15 @@ pub fn plane_along_path(
             sum + *c
         }
     });
-    if tilt_within(spanned.length(), ext, tol) {
+    // the turns of a straight path are only rounding, and so is their sum; equal directions in a
+    // row are one direction, so a long straight part does not hide a small turn after it
+    let rounding: Real = directions
+        .iter()
+        .zip(directions.iter().skip(1))
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| cross_rounding(**a, **b, 2 * HELD_UNIT + CROSS, LEAST))
+        .fold(MINUS_ZERO, |sum, a| sum + a);
+    if tilt_within(spanned.length(), ext, tol) || spanned.length() <= rounding {
         return Err(DatumError::NoDirection);
     }
     let axis = unit_or_no_direction(spanned)?;
@@ -767,10 +1080,10 @@ pub fn plane_along_path(
         total
     };
     let up = if sense < 0.0 { -*axis } else { *axis };
-    let out = tangent.cross(up);
-    if tilt_within(out.length(), ext, tol) {
+    if spans_nothing(*tangent, up, ext, tol) {
         return Err(DatumError::LineSquareToPlane);
     }
+    let out = tangent.cross(up);
     let normal = unit_or_no_direction(out)?;
     let wall = walls
         .iter()
