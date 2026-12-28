@@ -192,7 +192,8 @@ UNIT = Unit(
         "`Triangulation::insert`: that the box of the points, with three times its span on each side, is in the enclosing triangle."
         " This is false when the span is one unit in the last place: for the points (1, 1) and (1 + 2^-52, 1 + 2^-52),"
         " the point (1 + 2^-50, 1 + 2^-50) gives `Outside`",
-        "`Triangulation::new_cached`: what the cache holds after the call, and the number that `reused` gives",
+        "`Triangulation::new_cached`: what the cache holds after an error. For `Ok`, `Caches` in `specs/Cache.antt` gives the points, the number that `reused` gives,"
+        " and which part of the order used a block. For a new block it gives only the order, and the promise that the block is true",
         "`Triangulation::split` of a side that is locally Delaunay only because of its segments: which sides are locally Delaunay after it."
         " This side can stay, and then it is not locally Delaunay, if the new point is not near it",
     ),

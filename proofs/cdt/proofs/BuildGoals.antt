@@ -11,7 +11,7 @@ from Rattle.cdt.crate.needs use
     impl-Triangulation-build-loop-r-preserved-goal, impl-Triangulation-build-loop-a-preserved-goal, impl-Triangulation-build-loop-ra-init-goal, impl-Triangulation-build-loop-r-init-goal,
     impl-Triangulation-build-build-requires-clause-valid-goal, impl-Triangulation-build-build-requires-clause-few-goal, impl-Triangulation-build-returns-in_err-build-clause-fails-goal,
     impl-Triangulation-build-constrain-ends-goal, impl-Triangulation-build-constrain-requires-clause-small-goal, impl-Triangulation-build-loop-ra-preserved-goal, impl-Triangulation-build-returns-clause-built-goal,
-    impl-Triangulation-build-returns-clause-based-goal, impl-Triangulation-build-returns-clause-delaunay-goal
+    impl-Triangulation-build-returns-clause-based-goal, impl-Triangulation-build-returns-clause-delaunay-goal, impl-Triangulation-build-returns-clause-caches-goal
 from Rattle.cdt.crate.proofs.MarkedRows use from_input, marked_on_row, sources_more
 from Rattle.cdt.crate.proofs.TileGrows use alone_tiled
 from Rattle.cdt.crate.proofs.TileSteps use lays_tiled
@@ -25,6 +25,7 @@ from Rattle.cdt.crate.proofs.DelaunayEmpty use circles_clear, circles_empty
 from Rattle.cdt.crate.proofs.DelaunayStates use Idled
 from Rattle.cdt.crate.proofs.Grows use bare_absent
 from Rattle.cdt.crate.proofs.WitnessChain use steady_of
+from Rattle.cdt.specs.Cache use Caches, Reuses
 from Rattle.cdt.specs.Circles use Delaunay
 from Rattle.cdt.specs.DelaunayHollow use Clear_sight
 from Rattle.cdt.specs.DelaunayMeshes use Based
@@ -34,7 +35,8 @@ from Rattle.cdt.crate.proofs.InsertLoops use counted, filled, from_zero, pressed
 from Rattle.cdt.crate.proofs.InsertStates use Filling
 from Rattle.cdt.specs.Fans use Absent, OneTurns
 from Rattle.cdt.specs.Mesh use Finite, NONE, Valid, slot
-from Rattle.cdt.specs.Meshes use Bare, Built, Grows, OnRow, Planted, Pressed, Refused, Seats
+from Rattle.cdt.specs.Meshes use Bare, Built, Grows, OnRow, Planted, Pressed, Refused, Reordered, Seats
+from Rattle.cdt.specs.Orders use AlongCurve, Numbered, Numbers
 from Rattle.cdt.specs.Refine use OnSides
 from Rattle.cdt.specs.Regions use first, outer
 from Rattle.cdt.specs.Tiles use Tiled
@@ -50,12 +52,14 @@ from Rattle.core.specs.Sequences.Slice.Chunks use Slides
 from Rattle.core.contracts use ops-range-Range-Value as Range
 from Rattle.predicates.specs.Points use Point2
 from Rattle.exact_signs.specs.Contracts use Finite2
-from RattleFloats.Ieee use binary64
+from RattleFloats.Ieee use Float, binary64, fin, inf, is_nan, nan
 from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
 from RattleSep.Proofs.Ieee.Class use fits
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleOwnership.References use RefValue
 from native.List use drop, get_elem?, length, length-map, length-set, set, take
+from std.Bool use false
 use std.List.Permᴰ
 from std.List use List, Permᴰ, [], map, ◌++◌, ◌∷◌
 from std.Logic use Lift, inl, inr, ◌≢◌, ◌⊎◌
@@ -111,6 +115,20 @@ plain_finite points finite fit (suc (suc (suc j))) q high is =
     let (x, y) = finite j r has in
     let (fx, fy) = fit j r has in
     subst Finite2 (sym eq) (finite_plain r.x x fx, finite_plain r.y y fy)
+
+not_nan : (x : Float) → IsFinite x → is_nan x ≡ false
+not_nan (fin _ _ _) _ = refl
+not_nan (inf _) never = absurd never
+not_nan (nan _ _ _) never = absurd never
+
+-- The points of the mesh are no NaN, so `hilbert_order` puts them along the curve.
+plain_numbers : (points : List Point2) → Finite points → ((j : ℕ) (r : Point2) → HasAt points j r → T (fits binary64 r.x) × T (fits binary64 r.y))
+    → Numbered (map plain points)
+plain_numbers points finite fit i q is =
+    let (r, has, eq) = at_map plain points i q is in
+    let (x, y) = finite i r has in
+    let (fx, fy) = fit i r has in
+    subst Numbers (sym eq) (not_nan (plain r).x (finite_plain r.x x fx), not_nan (plain r).y (finite_plain r.y y fy))
 
 pub record Ordered (points : List Point2) (order : List ℕ) : Type 0 where
   pub moves : Permᴰ (count_from 0 (length points)) order
@@ -559,3 +577,29 @@ impl-Triangulation-build-returns-clause-delaunay known out is =
     let (laid, _, _, _, good) = known.loop-ra.invariant in
     let same : record { t = t; lenient = known.args.lenient } ≡ out = grind only is in
     subst (λ (o : Rattle.cdt.types.Triangulation). Delaunay o.t.p o.t.tris none × Clear_sight o.t) same (good, circles_clear t laid.valid laid.tiled good)
+
+-- What the cache holds after the call
+pub impl-Triangulation-build-returns-clause-caches {𝓁} : impl-Triangulation-build-returns-clause-caches-goal {𝓁}
+impl-Triangulation-build-returns-clause-caches known out is c some' =
+    let points = known.args.points.now in
+    let order = known.hilbert_order-order.result in
+    let t = known.in_ok-t.field-0 in
+    let pts = known.in_ok-pts.field-0.now in
+    let (_, finite, _, made) = known.new-t.ensures.made t known.in_ok-t.is in
+    let part : pts ≡ drop 3 t.p = grind (known.get.ensures.value, known.ok_or-pts.ensures.value, known.in_ok-pts.is, known.deref.ensures.value) in
+    let pts-is : pts ≡ map plain points = pts_are points t pts made part in
+    let long : length pts ≡ length points = ap length pts-is ∙ length-map points plain in
+    let few : length pts ≤ 4294967296 = omega only (long, known.requires.few) in
+    elim known.after-match-cache.branch [
+      | inl way ↦
+        let same : c ≡ way.in-Some-cache.field-0 = grind only (some', way.in-Some-cache.is) in
+        let ok = way.in_ok-build.is in
+        subst (λ (c : _). Caches c.old c.new points known.args.budget.old) (sym same)
+          (order, subst (λ n. Reordered (count_from 0 n) order) long (known.hilbert_order-order.ensures.moves few),
+            subst (λ pts. AlongCurve pts order) pts-is (known.hilbert_order-order.ensures.sorted few (subst Numbered (sym pts-is) (plain_numbers points finite (λ j r has. ((known.ranges.points-items-x j r has).0, (known.ranges.points-items-y j r has).0))))),
+            way.borrow-build.new, way.borrow-build-in-Some.new, (way.build.ensures.caches ok).0 ∙ ap (λ (g : Cdt). g.p) made,
+            subst (λ g. Reuses way.in-Some-cache.field-0.old way.in-Some-cache.field-0.new g order known.args.budget.old way.borrow-build.new way.borrow-build-in-Some.new) made
+              (subst (λ o. Reuses way.in-Some-cache.field-0.old way.in-Some-cache.field-0.new t o known.args.budget.old way.borrow-build.new way.borrow-build-in-Some.new)
+                way.deref-in-Some.ensures.value (way.build.ensures.reuses ok)))
+      | inr way ↦ absurd (grind only (some', way.in-None-cache.is))
+    ]
