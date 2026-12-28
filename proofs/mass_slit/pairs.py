@@ -30,10 +30,10 @@ CRATE = Crate(
         "tseries": "crates/scx-mass/src/tseries.rs",
         "vector3d": "crates/scx-num/src/vector3d.rs",
     },
-    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "corner": "src/slits/corner.rt", "reach": "src/slits/reach.rt", "of": "src/slits/of.rt"},
+    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "corner": "src/slits/corner.rt", "reach": "src/slits/reach.rt", "making": "src/slits/making.rt"},
     consts=(
         Const("MAX_PATCHES", "enclose", "cut"),
-        Const("Slits::NONE", "enclose", "of"),
+        Const("Slits::NONE", "enclose", "making"),
         Const(
             "COUNTED",
             "breaks",
@@ -211,7 +211,7 @@ CRATE = Crate(
         Pair(
             "enclose",
             "Slits::of",
-            "of",
+            "making",
             "Slits::of",
             (
                 Diff("(face: Face<'_>", "<W: Drop, Surface: Looped<W>>(face: &Surface", MODEL),
@@ -248,7 +248,7 @@ CRATE = Crate(
         Pair(
             "enclose",
             "Slits::of",
-            "of",
+            "making",
             "widen",
             (
                 Diff("", "fn widen(x: Ivl, at: f64, d: f64, raw: f64) -> Ivl { let mut x = x;", "a part of `Slits::of` is a function in Rattle: the two turns of its inner loop"),
