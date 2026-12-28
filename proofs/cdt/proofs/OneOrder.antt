@@ -1,0 +1,116 @@
+-- The contract of `hilbert_order` permits one order for the points.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.specs.Orders use AlongCurve, Comes, Numbered, by_place, key
+from Rattle.core.specs.Lemmas.Lists use moves_to
+from Rattle.core.specs.Lemmas.Traits.Cmp use flipped, int_total, then_total, total_on
+from Rattle.core.specs.Lemmas.Traits.Iterator use count_from
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from Rattle.core.specs.Numbers.F64.Methods use binary64, rank, total_cmp
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering
+from Rattle.cdt.crate.proofs.HilbertLists use count_at
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Ieee use Float
+from native.List use get_elem?, length
+use std.List.Permᴰ
+from std.List use List, Permᴰ, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Two lists with the same members, each in the order of a relation that has no two ways
+mod _ {A : Type 0} (R : A → A → Type 0) where
+  abbrev pub Ordered : List A → Type 0
+  Ordered l = (a b : ℕ) (x y : A) → a < b → HasAt l a x → HasAt l b y → R x y
+
+  abbrev pub Member : A → List A → Type 0
+  Member x l = (i : ℕ) × HasAt l i x
+
+  behind : (x y : A) (l : List A) → Ordered (x ∷ l) → Member y l → R x y
+  behind x y l up (i, at) = up 0 (suc i) x y omega refl at
+
+  rest_up : (x : A) (l : List A) → Ordered (x ∷ l) → Ordered l
+  rest_up x l up a b y z less at_y at_z = up (suc a) (suc b) y z (omega only less) at_y at_z
+
+  -- A member of a list is the head or a member of the rest.
+  where_is : (x y : A) (l : List A) → Member y (x ∷ l) → (x ≡ y) ⊎ Member y l
+  where_is x y l (zero, at) = inl (grind only at)
+  where_is x y l (suc i, at) = inr (i, at)
+
+  pub one_list : (one_way : (x y : A) → R x y → R y x → ⊥) → (one two : List A) → Ordered one → Ordered two
+      → ((x : A) → Member x one → Member x two) → ((x : A) → Member x two → Member x one) → one ≡ two
+  one_list one_way [] [] _ _ _ _ = refl
+  one_list one_way [] (y ∷ two) _ _ _ back = absurd (let (i, at) = back y (0, refl) in grind only at)
+  one_list one_way (x ∷ one) [] _ _ there _ = absurd (let (i, at) = there x (0, refl) in grind only at)
+  one_list one_way (x ∷ one) (y ∷ two) up up' there back =
+      let same : x ≡ y = elim (where_is y x two (there x (0, refl))) [
+          | inl is ↦ sym is
+          | inr in' ↦ elim (where_is x y one (back y (0, refl))) [
+            | inl is ↦ is
+            | inr in_ ↦ absurd (one_way x y (behind x y one up in_) (behind y x two up' in'))
+          ]
+        ] in
+      let rest : one ≡ two = one_list one_way one two (rest_up x one up) (rest_up y two up')
+        (λ z has. elim (where_is y z two (there z (let (i, at) = has in (suc i, at)))) [
+          | inl is ↦ let self : R x x = grind only (behind x z one up has, same, is) in absurd (one_way x x self self)
+          | inr in' ↦ in'
+        ])
+        (λ z has. elim (where_is x z one (back z (let (i, at) = has in (suc i, at)))) [
+          | inl is ↦ let self : R y y = grind only (behind y z two up' has, same, is) in absurd (one_way y y self self)
+          | inr in_ ↦ in_
+        ]) in
+      λ i. same i ∷ rest i
+
+-- ---- The order of the points along the curve
+pub places : IsTotalOrder by_place
+places =
+    let floats : IsTotalOrder (total_cmp binary64) = total_on (rank binary64) int_total in
+    then_total (total_on (λ (a : Float × Float). a.0) floats) (total_on (λ (a : Float × Float). a.1) floats)
+
+-- Of two points, not each one stands before the other.
+pub comes_one_way : (p : List Point2) (i j : ℕ) (u v : Point2) → Comes p i u j v → Comes p j v i u → ⊥
+comes_one_way p i j u v (inl less) (inl more) = omega only (less, more)
+comes_one_way p i j u v (inl less) (inr (same, _)) = omega only (less, same)
+comes_one_way p i j u v (inr (same, _)) (inl more) = omega only (same, more)
+comes_one_way p i j u v (inr (_, one)) (inr (_, two)) =
+    let pu : Float × Float = (u.x, u.y) in
+    let pv : Float × Float = (v.x, v.y) in
+    elim one [
+      | inl less ↦
+        let back : by_place pv pu ≡ Greater = flipped places {x = pu} {y = pv} less in
+        elim two [ inl more ↦ grind only (back, more) | inr (equal, _) ↦ grind only (back, equal) ]
+      | inr (equal, before) ↦
+        let back : by_place pv pu ≡ Equal = flipped places {x = pu} {y = pv} equal in
+        elim two [ inl more ↦ grind only (back, more) | inr (_, after) ↦ omega only (before, after) ]
+    ]
+
+-- The entry i of an order stands before the entry j.
+abbrev Before : List Point2 → ℕ → ℕ → Type 0
+Before p i j = (u : Point2) × (v : Point2) × HasAt p i u × HasAt p j v × Comes p i u j v
+
+before_one_way : (p : List Point2) (i j : ℕ) → Before p i j → Before p j i → ⊥
+before_one_way p i j (u, v, at_u, at_v, one) (v', u', at_v', at_u', two) =
+    let eu : u' ≡ u = grind only (at_u, at_u') in
+    let ev : v' ≡ v = grind only (at_v, at_v') in
+    comes_one_way p i j u v one (subst (λ u. Comes p j v i u) eu (subst (λ v. Comes p j v i u') ev two))
+
+-- Each index of an order has a point.
+has_point : (p : List Point2) (order : List ℕ) → Permᴰ (count_from 0 (length p)) order → (a i : ℕ) → HasAt order a i
+    → (u : Point2) × HasAt p i u
+has_point p order moves a i has =
+    let (n, at) = moves_to (Permᴰ.symm moves) a i has in
+    has_some p i (let (is, low) = count_at 0 (length p) n i at in omega only (is, low))
+
+ordered : (p : List Point2) (order : List ℕ) → Permᴰ (count_from 0 (length p)) order → AlongCurve p order → Ordered (Before p) order
+ordered p order moves along a b i j less has_i has_j =
+    let (u, at_u) = has_point p order moves a i has_i in
+    let (v, at_v) = has_point p order moves b j has_j in
+    (u, v, at_u, at_v, along a b i j u v less has_i has_j at_u at_v)
+
+pub one_order : (p : List Point2) (one two : List ℕ)
+    → Permᴰ (count_from 0 (length p)) one → Permᴰ (count_from 0 (length p)) two
+    → AlongCurve p one → AlongCurve p two → one ≡ two
+one_order p one two moves moves' along along' =
+    one_list (Before p) (before_one_way p) one two (ordered p one moves along) (ordered p two moves' along')
+      (λ x (i, at). moves_to (Permᴰ.trans (Permᴰ.symm moves) moves') i x at)
+      (λ x (i, at). moves_to (Permᴰ.trans (Permᴰ.symm moves') moves) i x at)

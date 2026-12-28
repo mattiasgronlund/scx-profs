@@ -17,6 +17,7 @@ PASSES_ON = ("crates/scx-num/src/lib.rs", "crates/scx-num/src/math.rs", "crates/
 # is not in this repository. A run with a checkout of SCX does not use this list: there the texts show it.
 NOT_CALLED = {
     "crates/scx-algo/src/krawczyk.rs": ("<Bounded as Algebra>::scale", "Bounded::scale", "Chain::range", "Found::range", "Poly3::dot", "Poly3::scale", "Poly3::cross", "Ser::scale", "VSer::cross", "VSer::dot"),
+    f"{FMATH}/accurate.rs": ("ObjsInVoxels::add",),
 }
 FMA_TEXT = "fn fma(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }"
 AT_TEXT = (
@@ -463,6 +464,7 @@ LOG = Unit(
         ("lib", "log2"): "log",
         ("lib", "log10"): "log",
         ("lib", "two_sum"): "eft",
+        ("lib", "two_sum_error"): "eft",
         ("lib", "ln_1p"): "log",
         ("lib", "quotient"): "wave",
         ("lib", "fast_log"): "log",
@@ -547,7 +549,7 @@ AHYPER_PART = dataclasses.replace(
     rust={k: LOG.rust[k] for k in ("log", "hyper_inverse", "ln_table", "tables", "dd", "mod", "eft")},
     functions={
         **LN_PART.functions,
-        **{(f, n): r for (f, n), r in LOG.functions.items() if n == "two_sum" or r == "hyper_inverse"},
+        **{(f, n): r for (f, n), r in LOG.functions.items() if n in ("two_sum", "two_sum_error") or r == "hyper_inverse"},
     },
     imports={**LN_PART.imports, "hyper_inverse": LOG.imports["hyper_inverse"]},
     fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] not in ("log", "ln_1p")},
@@ -849,6 +851,7 @@ DD = Unit(
     rattle={"lib": "proofs/fmath_dd/src/lib.rt"},
     functions={
         ("lib", "two_sum"): "eft",
+        ("lib", "two_sum_error"): "eft",
         ("lib", "fast_two_sum"): "eft",
         ("lib", "two_prod"): "eft",
         ("lib", "round_int"): "dd",
@@ -1933,16 +1936,20 @@ EXPANSION = Unit(
         ("lib", "Expansion::abs"): "expansion",
         ("lib", "Expansion::scale"): "expansion",
         ("lib", "Expansion::mul"): "expansion",
-        ("lib", "Expansion::dot"): "expansion",
-        ("lib", "Expansion::cross"): "expansion",
-        ("lib", "Expansion::between"): "expansion",
-        ("lib", "Expansion::vector"): "expansion",
         ("lib", "Expansion::height"): "expansion",
         ("lib", "Expansion::sign"): "expansion",
         ("lib", "Expansion::quotient"): "expansion",
         ("lib", "Expansion::enclosure"): "expansion",
         ("lib", "Expansion::exact_double"): "expansion",
         ("lib", "Expansion::approx"): "expansion",
+        ("lib", "vec3"): "expansion",
+        ("lib", "point3"): "expansion",
+        ("lib", "difference3"): "expansion",
+        ("lib", "add3"): "expansion",
+        ("lib", "sub3"): "expansion",
+        ("lib", "scale3"): "expansion",
+        ("lib", "dot3"): "expansion",
+        ("lib", "cross3"): "expansion",
         ("lib", "Approx::new"): "expansion",
         ("lib", "Approx::mul"): "expansion",
         ("lib", "Approx::div"): "expansion",
@@ -1965,6 +1972,7 @@ EXPANSION = Unit(
         " use fmath_dd as eft; use interval::Ivl; use vectors::{Point3, Vec3}; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
     },
     structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
+    types={("lib", "ExactVec3"): "expansion"},
     consts={("lib", "Approx::ZERO"): "expansion"},
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
@@ -1973,7 +1981,6 @@ EXPANSION = Unit(
     },
     # Their contracts permit a NaN in the terms.
     twins={
-        ("lib", "Expansion::enclosure_any"): "Expansion::enclosure",
         ("lib", "Expansion::approx_any"): "Expansion::approx",
     },
     complete=("expansion",),
@@ -2060,7 +2067,7 @@ EXACT_DD = dataclasses.replace(
     functions={
         (file, n): f
         for (file, n), f in DD.functions.items()
-        if n in ("two_sum", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
+        if n in ("two_sum", "two_sum_error", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
     },
     fixed={},
     not_proved=(

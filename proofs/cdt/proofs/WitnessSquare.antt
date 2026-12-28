@@ -1,0 +1,541 @@
+from RattleGenerated.Prelude use ThisTarget
+mod WitnessSquare ⦃this_target : ThisTarget⦄ where
+
+-- A closed mesh for the premises of `insert`, `split`, `refine_kept` and `triangles`. A run of `Triangulation::new` in Rust gave this mesh
+-- for the square (0, 0), (1, 0), (1, 1), (0, 1) and its four sides [0,1] [1,2] [2,3] [3,0].
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cdt.crate.proofs.DelaunaySides use lone
+from Rattle.cdt.specs.Circles use Delaunay
+from Rattle.cdt.specs.DelaunayMeshes use Calm
+from Rattle.cdt.specs.Fans use Met, OneTurns, Walked
+from Rattle.cdt.specs.LastRegion use HasInside
+from Rattle.cdt.specs.Mesh use Across, Ccw, Corner, Has, In, NONE, Outer, Valid, Within, point, slot, turn
+from Rattle.cdt.specs.Meshes use Seats
+from Rattle.cdt.specs.RefineAngles use Worked
+from Rattle.cdt.specs.Regions use InsideOf, Listed, RegionsOf, Route, Sided, region
+from Rattle.cdt.specs.SmoothMeshes use Smooth
+from Rattle.cdt.specs.Steps use tri3
+from Rattle.cdt.specs.Tiles use Adds, Tiled, Tiles, side
+from Rattle.cdt.specs.Voids use Covers, Empty
+from Rattle.cdt.specs.Walks use Used
+from Rattle.cdt.types use Cdt, Round, Tri
+use Rattle.cdt.types as T
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.exact_signs.specs.Contracts use Finite2
+from Rattle.predicates.specs.Determinants use inside
+from Rattle.predicates.specs.Points use Point2
+from RattleFloats.Value use val
+from native.List use get_elem?, length
+from reals.Rational.Rat use 𝟘, ℚ
+use reals.Rational.Rat as Q
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A list of facts, one for each item
+abbrev Each : {A : Type 0} → (ℕ → A → Type 0) → List A → Type 0
+Each P [] = Unit {0}
+Each P (x ∷ l) = P 0 x × Each (λ i. P (suc i)) l
+
+each : {A : Type 0} (P : ℕ → A → Type 0) (l : List A) → Each P l → (i : ℕ) (x : A) → get_elem? l i ≡ some x → P i x
+each P [] all i x is = absurd (grind only (is))
+each P (y ∷ l) (first, _) zero x is = subst (P 0) (grind only (is)) first
+each P (y ∷ l) (_, rest) (suc i) x is = each (λ i. P (suc i)) l rest i x is
+
+-- A side of the triangle t: an outer side, or a side with a triangle across it
+abbrev Joined : List Tri → (t x y w m : ℕ) → Type 0
+Joined tris t x y w m = ((w ≡ NONE) × Outer x y) ⊎ Across tris t x y w m
+
+abbrev Sides : List Tri → (t : ℕ) → Tri → Type 0
+Sides tris t tri = (x y w m : ℕ) → Has tri x y w m → Joined tris t x y w m
+
+sides : (tris : List Tri) (t a b c na nb nc ca cb cc : ℕ) → Joined tris t b c na ca → Joined tris t c a nb cb → Joined tris t a b nc cc
+    → Sides tris t (tri3 a b c na nb nc ca cb cc)
+sides tris t a b c na nb nc ca cb cc one two three x y w m has = elim has [
+  | inl h ↦ moved b c na ca h one
+  | inr (inl h) ↦ moved c a nb cb h two
+  | inr (inr h) ↦ moved a b nc cc h three
+]
+  where
+    moved : (x' y' w' m' : ℕ) → (x ≡ x') × (y ≡ y') × (w ≡ w') × (m ≡ m') → Joined tris t x' y' w' m' → Joined tris t x y w m
+    moved x' y' w' m' (ex, ey, ew, em) h =
+        subst (λ x. Joined tris t x y w m) (sym ex) (subst (λ y. Joined tris t x' y w m) (sym ey)
+          (subst (λ w. Joined tris t x' y' w m) (sym ew) (subst (λ m. Joined tris t x' y' w' m) (sym em) h)))
+
+-- What is true for the three corners is true for each corner.
+corners3 : (P : ℕ → Type 0) (a b c na nb nc ca cb cc : ℕ) → P a × P b × P c → (v : ℕ) → Corner (tri3 a b c na nb nc ca cb cc) v → P v
+corners3 P a b c na nb nc ca cb cc (pa, pb, pc) v way = elim way [
+  | inl e ↦ subst P (sym e) pa
+  | inr (inl e) ↦ subst P (sym e) pb
+  | inr (inr (inl e)) ↦ subst P (sym e) pc
+  | inr (inr (inr never)) ↦ absurd never
+]
+
+-- ---- The mesh
+abbrev pub square : Cdt
+square = record {
+  p =
+    record { x = lit 13838435755002691584; y = lit 13838435755002691584 } ∷
+    record { x = lit 4623226492472524800; y = lit 13838435755002691584 } ∷
+    record { x = lit 13838435755002691584; y = lit 4623226492472524800 } ∷
+    record { x = lit 0; y = lit 0 } ∷
+    record { x = lit 4607182418800017408; y = lit 0 } ∷
+    record { x = lit 4607182418800017408; y = lit 4607182418800017408 } ∷
+    record { x = lit 0; y = lit 4607182418800017408 } ∷ [];
+  n = 4;
+  tris =
+    tri3 2 4294967294 4294967295 4294967295 5 7 0 0 0 ∷
+    tri3 3 4294967293 0 4 6 3 0 1 0 ∷
+    tri3 1 4294967293 4294967294 4294967295 7 4 0 0 0 ∷
+    tri3 3 4294967295 4294967293 4294967295 1 5 0 0 0 ∷
+    tri3 1 0 4294967293 1 2 8 0 0 1 ∷
+    tri3 2 4294967295 3 3 6 0 0 1 0 ∷
+    tri3 2 3 0 1 8 5 1 0 1 ∷
+    tri3 1 4294967294 2 0 8 2 0 1 0 ∷
+    tri3 1 2 0 6 4 7 0 1 1 ∷ [];
+  at = 2 ∷ 2 ∷ 5 ∷ 4 ∷ 2 ∷ 8 ∷ 6 ∷ [];
+  last = 2;
+}
+
+abbrev Known4 : ℕ → Type 0
+Known4 v = (v < 4294967296) × (slot v < 7)
+
+abbrev Shapes : ℕ → Tri → Type 0
+Shapes _ tri = (length tri.v ≡ 3) × (length tri.n ≡ 3) × (length tri.c ≡ 3) × ((v : ℕ) → Corner tri v → Known4 v)
+
+shapes : Each Shapes square.tris
+shapes =
+    ((refl, refl, refl, corners3 Known4 2 4294967294 4294967295 4294967295 5 7 0 0 0 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 3 4294967293 0 4 6 3 0 1 0 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 1 4294967293 4294967294 4294967295 7 4 0 0 0 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 3 4294967295 4294967293 4294967295 1 5 0 0 0 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 1 0 4294967293 1 2 8 0 0 1 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 2 4294967295 3 3 6 0 0 1 0 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 2 3 0 1 8 5 1 0 1 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 1 4294967294 2 0 8 2 0 1 0 ((omega, omega), (omega, omega), (omega, omega))),
+    ((refl, refl, refl, corners3 Known4 1 2 0 6 4 7 0 1 1 ((omega, omega), (omega, omega), (omega, omega))), tt)))))))))
+
+links : Each (Sides square.tris) square.tris
+links =
+    (sides square.tris 0 2 4294967294 4294967295 4294967295 5 7 0 0 0
+      (inl (refl, inr (inl (refl, refl)))) (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inl (refl, refl, refl, refl))),
+    (sides square.tris 1 3 4294967293 0 4 6 3 0 1 0
+      (inr (_, refl, inl (refl, refl, refl, refl))) (inr (_, refl, inl (refl, refl, refl, refl))) (inr (_, refl, inr (inl (refl, refl, refl, refl)))),
+    (sides square.tris 2 1 4294967293 4294967294 4294967295 7 4 0 0 0
+      (inl (refl, inl (refl, refl))) (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inr (inl (refl, refl, refl, refl)))),
+    (sides square.tris 3 3 4294967295 4294967293 4294967295 1 5 0 0 0
+      (inl (refl, inr (inr (refl, refl)))) (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inl (refl, refl, refl, refl))),
+    (sides square.tris 4 1 0 4294967293 1 2 8 0 0 1
+      (inr (_, refl, inl (refl, refl, refl, refl))) (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inr (inl (refl, refl, refl, refl)))),
+    (sides square.tris 5 2 4294967295 3 3 6 0 0 1 0
+      (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inr (inl (refl, refl, refl, refl)))),
+    (sides square.tris 6 2 3 0 1 8 5 1 0 1
+      (inr (_, refl, inr (inl (refl, refl, refl, refl)))) (inr (_, refl, inl (refl, refl, refl, refl))) (inr (_, refl, inr (inl (refl, refl, refl, refl)))),
+    (sides square.tris 7 1 4294967294 2 0 8 2 0 1 0
+      (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inr (inl (refl, refl, refl, refl)))),
+    (sides square.tris 8 1 2 0 6 4 7 0 1 1
+      (inr (_, refl, inr (inl (refl, refl, refl, refl)))) (inr (_, refl, inr (inr (refl, refl, refl, refl)))) (inr (_, refl, inr (inl (refl, refl, refl, refl)))), tt)))))))))
+
+abbrev Anchor : ℕ → ℕ → Type 0
+Anchor i t = (t ≡ NONE) ⊎ ((tri : Tri) × (v : ℕ) × (get_elem? square.tris t ≡ some tri) × Corner tri v × (slot v ≡ i))
+
+anchors : Each Anchor square.at
+anchors =
+    (inr (_, 4294967293, refl, inr (inl refl), refl),
+    (inr (_, 4294967294, refl, inr (inr (inl refl)), refl),
+    (inr (_, 4294967295, refl, inr (inl refl), refl),
+    (inr (_, 0, refl, inr (inl refl), refl),
+    (inr (_, 1, refl, inl refl, refl),
+    (inr (_, 2, refl, inr (inl refl), refl),
+    (inr (_, 3, refl, inr (inl refl), refl), tt)))))))
+
+seats : Each (λ _ (tri : Tri). (v : ℕ) → Corner tri v → Seats square v) square.tris
+seats =
+    (corners3 (Seats square) 2 4294967294 4294967295 4294967295 5 7 0 0 0 ((8, refl, omega), (2, refl, omega), (5, refl, omega)),
+    (corners3 (Seats square) 3 4294967293 0 4 6 3 0 1 0 ((6, refl, omega), (2, refl, omega), (4, refl, omega)),
+    (corners3 (Seats square) 1 4294967293 4294967294 4294967295 7 4 0 0 0 ((2, refl, omega), (2, refl, omega), (2, refl, omega)),
+    (corners3 (Seats square) 3 4294967295 4294967293 4294967295 1 5 0 0 0 ((6, refl, omega), (5, refl, omega), (2, refl, omega)),
+    (corners3 (Seats square) 1 0 4294967293 1 2 8 0 0 1 ((2, refl, omega), (4, refl, omega), (2, refl, omega)),
+    (corners3 (Seats square) 2 4294967295 3 3 6 0 0 1 0 ((8, refl, omega), (5, refl, omega), (6, refl, omega)),
+    (corners3 (Seats square) 2 3 0 1 8 5 1 0 1 ((8, refl, omega), (6, refl, omega), (4, refl, omega)),
+    (corners3 (Seats square) 1 4294967294 2 0 8 2 0 1 0 ((2, refl, omega), (2, refl, omega), (8, refl, omega)),
+    (corners3 (Seats square) 1 2 0 6 4 7 0 1 1 ((2, refl, omega), (8, refl, omega), (4, refl, omega)), tt)))))))))
+
+uprights : Each (λ _ (tri : Tri). Ccw square.p tri.v) square.tris
+uprights =
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x),
+    ((unfold val Q.computes in λ x. x), tt)))))))))
+
+finites : Each (λ _ (q : Point2). Finite2 q) square.p
+finites =
+    ((tt, tt),
+    ((tt, tt),
+    ((tt, tt),
+    ((tt, tt),
+    ((tt, tt),
+    ((tt, tt),
+    ((tt, tt), tt)))))))
+
+withins : Each (λ i (q : Point2). 3 ≤ i → Within square.p q) square.p
+withins =
+    (λ low. absurd (omega only (low)),
+    (λ low. absurd (omega only (low)),
+    (λ low. absurd (omega only (low)),
+    (λ _. (unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x),
+    (λ _. (unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x),
+    (λ _. (unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x),
+    (λ _. (unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x, unfold val Q.computes in λ x. x), tt)))))))
+
+pub square_valid : Valid square
+square_valid = record {
+  sized = record {
+    points = refl; places = refl; room = omega; few = omega; start = omega;
+    shape = λ t tri is. let (one, two, three, known) = each Shapes square.tris shapes t tri is in record { corners = one; sides = two; counts = three; known = known };
+  };
+  linked = each _ square.tris links;
+  anchored = each _ square.at anchors;
+  seated = each _ square.tris seats;
+  upright = each _ square.tris uprights;
+  placed = record { finite = each _ square.p finites; enclosed = λ i q high is. each (λ i (q : Point2). 3 ≤ i → Within square.p q) square.p withins i q is high };
+}
+
+square_tiles : Tiles square
+square_tiles q = adds (side square.p q)
+  where
+    adds : (s : ℕ → ℕ → ℕ) → Adds s square.tris
+    adds s = omega
+
+-- ---- No corner in a triangle that does not have it
+-- If one of the three signs is below zero, the point is not in the closed triangle.
+out0 : {x y z : ℚ} {A : Type 0} → x Q.< 𝟘 → (𝟘 Q.≤ x) × (𝟘 Q.≤ y) × (𝟘 Q.≤ z) → A
+out0 low (h, _, _) = absurd (low h)
+
+out1 : {x y z : ℚ} {A : Type 0} → y Q.< 𝟘 → (𝟘 Q.≤ x) × (𝟘 Q.≤ y) × (𝟘 Q.≤ z) → A
+out1 low (_, h, _) = absurd (low h)
+
+out2 : {x y z : ℚ} {A : Type 0} → z Q.< 𝟘 → (𝟘 Q.≤ x) × (𝟘 Q.≤ y) × (𝟘 Q.≤ z) → A
+out2 low (_, _, h) = absurd (low h)
+
+-- The point v is not in the triangle with the corners l, or it is one of its corners.
+abbrev Off : List ℕ → ℕ → Type 0
+Off l v = Covers square.p l (point square.p v) → In v l
+
+-- This is true for the four points and the three outer corners.
+abbrev Offs : ℕ → Tri → Type 0
+Offs _ tri = Off tri.v 0 × Off tri.v 1 × Off tri.v 2 × Off tri.v 3 × Off tri.v 4294967293 × Off tri.v 4294967294 × Off tri.v 4294967295
+
+offs : Each Offs square.tris
+offs =
+    ((out0 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), λ _. inl refl, out0 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), λ _. inr (inl refl), λ _. inr (inr (inl refl))),
+    ((λ _. inr (inr (inl refl)), out1 (unfold val Q.computes in λ x. x), out2 (unfold val Q.computes in λ x. x), λ _. inl refl, λ _. inr (inl refl), out1 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x)),
+    ((out0 (unfold val Q.computes in λ x. x), λ _. inl refl, out0 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), λ _. inr (inl refl), λ _. inr (inr (inl refl)), out0 (unfold val Q.computes in λ x. x)),
+    ((out2 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), λ _. inl refl, λ _. inr (inr (inl refl)), out0 (unfold val Q.computes in λ x. x), λ _. inr (inl refl)),
+    ((λ _. inr (inl refl), λ _. inl refl, out0 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), λ _. inr (inr (inl refl)), out2 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x)),
+    ((out1 (unfold val Q.computes in λ x. x), out2 (unfold val Q.computes in λ x. x), λ _. inl refl, λ _. inr (inr (inl refl)), out1 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), λ _. inr (inl refl)),
+    ((λ _. inr (inr (inl refl)), out2 (unfold val Q.computes in λ x. x), λ _. inl refl, λ _. inr (inl refl), out1 (unfold val Q.computes in λ x. x), out2 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x)),
+    ((out0 (unfold val Q.computes in λ x. x), λ _. inl refl, λ _. inr (inr (inl refl)), out2 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), λ _. inr (inl refl), out1 (unfold val Q.computes in λ x. x)),
+    ((λ _. inr (inr (inl refl)), λ _. inl refl, λ _. inr (inl refl), out1 (unfold val Q.computes in λ x. x), out2 (unfold val Q.computes in λ x. x), out0 (unfold val Q.computes in λ x. x), out1 (unfold val Q.computes in λ x. x)), tt)))))))))
+
+abbrev Named : ℕ → Type 0
+Named v = (tri : Tri) (t : ℕ) → get_elem? square.tris t ≡ some tri → Off tri.v v
+
+named0 : Named 0
+named0 tri t at = (each Offs square.tris offs t tri at).0
+
+named1 : Named 1
+named1 tri t at = (each Offs square.tris offs t tri at).1
+
+named2 : Named 2
+named2 tri t at = (each Offs square.tris offs t tri at).2
+
+named3 : Named 3
+named3 tri t at = (each Offs square.tris offs t tri at).3
+
+named4 : Named 4294967293
+named4 tri t at = (each Offs square.tris offs t tri at).4
+
+named5 : Named 4294967294
+named5 tri t at = (each Offs square.tris offs t tri at).5
+
+named6 : Named 4294967295
+named6 tri t at = (each Offs square.tris offs t tri at).6
+
+abbrev AllNamed : ℕ → Tri → Type 0
+AllNamed _ other = (v : ℕ) → Corner other v → Named v
+
+all_named : Each AllNamed square.tris
+all_named =
+    (corners3 Named 2 4294967294 4294967295 4294967295 5 7 0 0 0 (named2, named5, named6),
+    (corners3 Named 3 4294967293 0 4 6 3 0 1 0 (named3, named4, named0),
+    (corners3 Named 1 4294967293 4294967294 4294967295 7 4 0 0 0 (named1, named4, named5),
+    (corners3 Named 3 4294967295 4294967293 4294967295 1 5 0 0 0 (named3, named6, named4),
+    (corners3 Named 1 0 4294967293 1 2 8 0 0 1 (named1, named0, named4),
+    (corners3 Named 2 4294967295 3 3 6 0 0 1 0 (named2, named6, named3),
+    (corners3 Named 2 3 0 1 8 5 1 0 1 (named2, named3, named0),
+    (corners3 Named 1 4294967294 2 0 8 2 0 1 0 (named1, named5, named2),
+    (corners3 Named 1 2 0 6 4 7 0 1 1 (named1, named2, named0), tt)))))))))
+
+square_empty : Empty square
+square_empty t s v tri other at there corner covers = each AllNamed square.tris all_named s other there v corner tri t at covers
+
+-- ---- The turn round each point
+-- The two parts of a walk through the triangle t
+parted : (v s : ℕ) (rs : List Round) (u t : ℕ) → Walked square.tris v s rs u → Met t rs
+    → ((before : List Round) × Walked square.tris v s before t) × ((after : List Round) × Walked square.tris v t after u)
+parted v s [] u t walk met = absurd met
+parted v s (r ∷ rs) u t (is, (w, one, rest)) (inl same) = (([], sym is ∙ sym same), (r ∷ rs, (sym same, (w, one, rest))))
+parted v s (r ∷ rs) u t (is, (w, one, rest)) (inr met) =
+    let ((before, first), after) = parted v w rs u t rest met in
+    ((r ∷ before, (is, (w, one, first))), after)
+
+joined : (v s : ℕ) (rs : List Round) (u : ℕ) (qs : List Round) (t : ℕ) → Walked square.tris v s rs u → Walked square.tris v u qs t → Walked square.tris v s (rs ++ qs) t
+joined v s [] u qs t is walk = subst (λ s. Walked square.tris v s qs t) (sym is) walk
+joined v s (r ∷ rs) u qs t (is, (w, one, rest)) walk = (is, (w, one, joined v w rs u qs t rest walk))
+
+abbrev cycle : ℕ → List Round
+cycle zero = record { t = 4; i = 1; v = 0 ∷ 4294967293 ∷ 1 ∷ [] } ∷ record { t = 8; i = 2; v = 0 ∷ 1 ∷ 2 ∷ [] } ∷ record { t = 6; i = 2; v = 0 ∷ 2 ∷ 3 ∷ [] } ∷ record { t = 1; i = 2; v = 0 ∷ 3 ∷ 4294967293 ∷ [] } ∷ []
+cycle (suc zero) = record { t = 2; i = 0; v = 1 ∷ 4294967293 ∷ 4294967294 ∷ [] } ∷ record { t = 7; i = 0; v = 1 ∷ 4294967294 ∷ 2 ∷ [] } ∷ record { t = 8; i = 0; v = 1 ∷ 2 ∷ 0 ∷ [] } ∷ record { t = 4; i = 0; v = 1 ∷ 0 ∷ 4294967293 ∷ [] } ∷ []
+cycle (suc (suc zero)) = record { t = 8; i = 1; v = 2 ∷ 0 ∷ 1 ∷ [] } ∷ record { t = 7; i = 2; v = 2 ∷ 1 ∷ 4294967294 ∷ [] } ∷ record { t = 0; i = 0; v = 2 ∷ 4294967294 ∷ 4294967295 ∷ [] } ∷ record { t = 5; i = 0; v = 2 ∷ 4294967295 ∷ 3 ∷ [] } ∷ record { t = 6; i = 0; v = 2 ∷ 3 ∷ 0 ∷ [] } ∷ []
+cycle (suc (suc (suc zero))) = record { t = 6; i = 1; v = 3 ∷ 0 ∷ 2 ∷ [] } ∷ record { t = 5; i = 2; v = 3 ∷ 2 ∷ 4294967295 ∷ [] } ∷ record { t = 3; i = 0; v = 3 ∷ 4294967295 ∷ 4294967293 ∷ [] } ∷ record { t = 1; i = 0; v = 3 ∷ 4294967293 ∷ 0 ∷ [] } ∷ []
+cycle (suc (suc (suc (suc _)))) = []
+
+abbrev seat : ℕ → ℕ
+seat zero = 4
+seat (suc zero) = 2
+seat (suc (suc zero)) = 8
+seat (suc (suc (suc zero))) = 6
+seat (suc (suc (suc (suc _)))) = 0
+
+turned_round : (v : ℕ) → v < 4 → Walked square.tris v (seat v) (cycle v) (seat v)
+turned_round zero low = (refl, (8, (_, refl, refl, refl, refl), (refl, (6, (_, refl, refl, refl, refl), (refl, (1, (_, refl, refl, refl, refl), (refl, (4, (_, refl, refl, refl, refl), refl))))))))
+turned_round (suc zero) low = (refl, (7, (_, refl, refl, refl, refl), (refl, (8, (_, refl, refl, refl, refl), (refl, (4, (_, refl, refl, refl, refl), (refl, (2, (_, refl, refl, refl, refl), refl))))))))
+turned_round (suc (suc zero)) low = (refl, (7, (_, refl, refl, refl, refl), (refl, (0, (_, refl, refl, refl, refl), (refl, (5, (_, refl, refl, refl, refl), (refl, (6, (_, refl, refl, refl, refl), (refl, (8, (_, refl, refl, refl, refl), refl))))))))))
+turned_round (suc (suc (suc zero))) low = (refl, (5, (_, refl, refl, refl, refl), (refl, (3, (_, refl, refl, refl, refl), (refl, (1, (_, refl, refl, refl, refl), (refl, (6, (_, refl, refl, refl, refl), refl))))))))
+turned_round (suc (suc (suc (suc _)))) low = absurd (omega only (low))
+
+abbrev AllMet : ℕ → Tri → Type 0
+AllMet t tri = (v : ℕ) → Corner tri v → v < 4 → Met t (cycle v)
+
+mets : Each AllMet square.tris
+mets =
+    (corners3 (λ v. v < 4 → Met 0 (cycle v)) 2 4294967294 4294967295 4294967295 5 7 0 0 0 (λ _. inr (inr (inl refl)), λ low. absurd (omega only (low)), λ low. absurd (omega only (low))),
+    (corners3 (λ v. v < 4 → Met 1 (cycle v)) 3 4294967293 0 4 6 3 0 1 0 (λ _. inr (inr (inr (inl refl))), λ low. absurd (omega only (low)), λ _. inr (inr (inr (inl refl)))),
+    (corners3 (λ v. v < 4 → Met 2 (cycle v)) 1 4294967293 4294967294 4294967295 7 4 0 0 0 (λ _. inl refl, λ low. absurd (omega only (low)), λ low. absurd (omega only (low))),
+    (corners3 (λ v. v < 4 → Met 3 (cycle v)) 3 4294967295 4294967293 4294967295 1 5 0 0 0 (λ _. inr (inr (inl refl)), λ low. absurd (omega only (low)), λ low. absurd (omega only (low))),
+    (corners3 (λ v. v < 4 → Met 4 (cycle v)) 1 0 4294967293 1 2 8 0 0 1 (λ _. inr (inr (inr (inl refl))), λ _. inl refl, λ low. absurd (omega only (low))),
+    (corners3 (λ v. v < 4 → Met 5 (cycle v)) 2 4294967295 3 3 6 0 0 1 0 (λ _. inr (inr (inr (inl refl))), λ low. absurd (omega only (low)), λ _. inr (inl refl)),
+    (corners3 (λ v. v < 4 → Met 6 (cycle v)) 2 3 0 1 8 5 1 0 1 (λ _. inr (inr (inr (inr (inl refl)))), λ _. inl refl, λ _. inr (inr (inl refl))),
+    (corners3 (λ v. v < 4 → Met 7 (cycle v)) 1 4294967294 2 0 8 2 0 1 0 (λ _. inr (inl refl), λ low. absurd (omega only (low)), λ _. inr (inl refl)),
+    (corners3 (λ v. v < 4 → Met 8 (cycle v)) 1 2 0 6 4 7 0 1 1 (λ _. inr (inr (inl refl)), λ _. inl refl, λ _. inr (inl refl)), tt)))))))))
+
+square_turns : OneTurns square
+square_turns v low t u tri other at there corner corner' =
+    let closed = turned_round v low in
+    let (_, (after, first)) = parted v (seat v) (cycle v) (seat v) t closed (each AllMet square.tris mets t tri at v corner low) in
+    let ((before, last), _) = parted v (seat v) (cycle v) (seat v) u closed (each AllMet square.tris mets u other there v corner' low) in
+    (after ++ before, joined v t after (seat v) before u first last)
+
+pub square_tiled : Tiled square
+square_tiled = record { tiles = square_tiles; empty = square_empty; turns = square_turns }
+
+-- ---- Each side is locally Delaunay, also without its segments
+abbrev Flat : (a b c d : ℕ) → Type 0
+Flat a b c d = inside (point square.p a) (point square.p b) (point square.p c) (point square.p d) Q.≤ 𝟘
+
+-- d is the corner of the triangle u that is not on the side between b and c.
+abbrev Opposite : (u b c d : ℕ) → Type 0
+Opposite u b c d = (other : Tri) × (get_elem? square.tris u ≡ some other) × ((j e : ℕ) → turn other.v j ≡ e ∷ c ∷ b ∷ [] → e ≡ d)
+
+abbrev Cell : (a b c u : ℕ) → Type 0
+Cell a b c u = (u ≡ NONE) ⊎ ((d : ℕ) × Opposite u b c d × Flat a b c d)
+
+three_eq : {a b c x y z : ℕ} → a ∷ b ∷ c ∷ [] ≡ x ∷ y ∷ z ∷ [] → (a ≡ x) × (b ≡ y) × (c ≡ z)
+three_eq is = (grind only (is), grind only (is), grind only (is))
+
+opposite : (x y z b c d : ℕ) → (y ≡ c → z ≡ b → x ≡ d) → (z ≡ c → x ≡ b → y ≡ d) → (x ≡ c → y ≡ b → z ≡ d)
+    → (j e : ℕ) → turn (x ∷ y ∷ z ∷ []) j ≡ e ∷ c ∷ b ∷ [] → e ≡ d
+opposite x y z b c d one two three zero e is = let (i, j, k) = three_eq is in sym i ∙ one j k
+opposite x y z b c d one two three (suc zero) e is = let (i, j, k) = three_eq is in sym i ∙ two j k
+opposite x y z b c d one two three (suc (suc _)) e is = let (i, j, k) = three_eq is in sym i ∙ three j k
+
+abbrev Row : ℕ → Tri → Type 0
+Row t tri = (k a b c u : ℕ) → turn tri.v k ≡ a ∷ b ∷ c ∷ [] → get_elem? (turn tri.n k) 0 ≡ some u → Cell a b c u
+
+moved_cell : (a b c n x y z u : ℕ) → (a ≡ x) × (b ≡ y) × (c ≡ z) → n ≡ u → Cell a b c n → Cell x y z u
+moved_cell a b c n x y z u (ex, ey, ez) eu h =
+    subst (λ x. Cell x y z u) ex (subst (λ y. Cell a y z u) ey (subst (λ z. Cell a b z u) ez (subst (λ u. Cell a b c u) eu h)))
+
+row : (t a b c na nb nc ca cb cc : ℕ) → Cell a b c na → Cell b c a nb → Cell c a b nc → Row t (tri3 a b c na nb nc ca cb cc)
+row t a b c na nb nc ca cb cc one two three zero x y z u is at = moved_cell a b c na x y z u (three_eq is) (grind only (at)) one
+row t a b c na nb nc ca cb cc one two three (suc zero) x y z u is at = moved_cell b c a nb x y z u (three_eq is) (grind only (at)) two
+row t a b c na nb nc ca cb cc one two three (suc (suc _)) x y z u is at = moved_cell c a b nc x y z u (three_eq is) (grind only (at)) three
+
+rows : Each Row square.tris
+rows =
+    (row 0 2 4294967294 4294967295 4294967295 5 7 0 0 0
+      (inl refl)
+      (inr (3, (_, refl, opposite 2 4294967295 3 4294967295 2 3 omega omega omega), unfold val Q.computes in tt))
+      (inr (1, (_, refl, opposite 1 4294967294 2 2 4294967294 1 omega omega omega), unfold val Q.computes in tt)),
+    (row 1 3 4294967293 0 4 6 3 0 1 0
+      (inr (1, (_, refl, opposite 1 0 4294967293 4294967293 0 1 omega omega omega), unfold val Q.computes in tt))
+      (inr (2, (_, refl, opposite 2 3 0 0 3 2 omega omega omega), unfold val Q.computes in tt))
+      (inr (4294967295, (_, refl, opposite 3 4294967295 4294967293 3 4294967293 4294967295 omega omega omega), unfold val Q.computes in tt)),
+    (row 2 1 4294967293 4294967294 4294967295 7 4 0 0 0
+      (inl refl)
+      (inr (2, (_, refl, opposite 1 4294967294 2 4294967294 1 2 omega omega omega), unfold val Q.computes in tt))
+      (inr (0, (_, refl, opposite 1 0 4294967293 1 4294967293 0 omega omega omega), unfold val Q.computes in tt)),
+    (row 3 3 4294967295 4294967293 4294967295 1 5 0 0 0
+      (inl refl)
+      (inr (0, (_, refl, opposite 3 4294967293 0 4294967293 3 0 omega omega omega), unfold val Q.computes in tt))
+      (inr (2, (_, refl, opposite 2 4294967295 3 3 4294967295 2 omega omega omega), unfold val Q.computes in tt)),
+    (row 4 1 0 4294967293 1 2 8 0 0 1
+      (inr (3, (_, refl, opposite 3 4294967293 0 0 4294967293 3 omega omega omega), unfold val Q.computes in tt))
+      (inr (4294967294, (_, refl, opposite 1 4294967293 4294967294 4294967293 1 4294967294 omega omega omega), unfold val Q.computes in tt))
+      (inr (2, (_, refl, opposite 1 2 0 1 0 2 omega omega omega), unfold val Q.computes in tt)),
+    (row 5 2 4294967295 3 3 6 0 0 1 0
+      (inr (4294967293, (_, refl, opposite 3 4294967295 4294967293 4294967295 3 4294967293 omega omega omega), unfold val Q.computes in tt))
+      (inr (0, (_, refl, opposite 2 3 0 3 2 0 omega omega omega), unfold val Q.computes in tt))
+      (inr (4294967294, (_, refl, opposite 2 4294967294 4294967295 2 4294967295 4294967294 omega omega omega), unfold val Q.computes in tt)),
+    (row 6 2 3 0 1 8 5 1 0 1
+      (inr (4294967293, (_, refl, opposite 3 4294967293 0 3 0 4294967293 omega omega omega), unfold val Q.computes in tt))
+      (inr (1, (_, refl, opposite 1 2 0 0 2 1 omega omega omega), unfold val Q.computes in tt))
+      (inr (4294967295, (_, refl, opposite 2 4294967295 3 2 3 4294967295 omega omega omega), unfold val Q.computes in tt)),
+    (row 7 1 4294967294 2 0 8 2 0 1 0
+      (inr (4294967295, (_, refl, opposite 2 4294967294 4294967295 4294967294 2 4294967295 omega omega omega), unfold val Q.computes in tt))
+      (inr (0, (_, refl, opposite 1 2 0 2 1 0 omega omega omega), unfold val Q.computes in tt))
+      (inr (4294967293, (_, refl, opposite 1 4294967293 4294967294 1 4294967294 4294967293 omega omega omega), unfold val Q.computes in tt)),
+    (row 8 1 2 0 6 4 7 0 1 1
+      (inr (3, (_, refl, opposite 2 3 0 2 0 3 omega omega omega), unfold val Q.computes in tt))
+      (inr (4294967293, (_, refl, opposite 1 0 4294967293 0 1 4294967293 omega omega omega), unfold val Q.computes in tt))
+      (inr (4294967294, (_, refl, opposite 1 4294967294 2 1 2 4294967294 omega omega omega), unfold val Q.computes in tt)), tt)))))))))
+
+pub square_smooth : Smooth square
+square_smooth t k q (tri, other, j, at, front, faces, behind) =
+    elim (each Row square.tris rows t tri at k q.a q.b q.c q.u (ap (λ (r : Tri). r.v) front) (ap (λ (r : Tri). get_elem? r.n 0) front)) [
+      | inl gone ↦ absurd (omega only (at_bound square.tris q.u faces.0, gone))
+      | inr (d, (other', there, only), flat) ↦
+        let same : other' ≡ other = grind only (there, faces.0) in
+        subst (λ d. Flat q.a q.b q.c d) (sym (only j q.d (ap (λ (r : Tri). turn r.v j) same ∙ ap (λ (r : Tri). r.v) behind))) flat
+    ]
+
+pub square_delaunay : Delaunay square.p square.tris none
+square_delaunay t k q pair = inl (inr (square_smooth t k q pair))
+
+-- ---- The region: the parity of each triangle
+abbrev parity : List ℕ
+parity = 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 1 ∷ 0 ∷ 1 ∷ []
+
+-- The triangle across a side has the parity that the count of the side gives.
+abbrev Agrees : (s u m : ℕ) → Type 0
+Agrees s u m = u ≢ NONE → get_elem? parity u ≡ some ((s + m) % 2)
+
+abbrev Agree : ℕ → Tri → Type 0
+Agree t tri = (s u m : ℕ) → get_elem? parity t ≡ some s → Listed tri.n tri.c u m → Agrees s u m
+
+agree : (t a b c na nb nc ca cb cc s : ℕ) → get_elem? parity t ≡ some s → Agrees s na ca × Agrees s nb cb × Agrees s nc cc → Agree t (tri3 a b c na nb nc ca cb cc)
+agree t a b c na nb nc ca cb cc s here (one, two, three) s' u m is way =
+    subst (λ s. Agrees s u m) (grind only (here, is)) (elim way [
+      | inl (e, f) ↦ moved na ca e f one
+      | inr (inl (e, f)) ↦ moved nb cb e f two
+      | inr (inr (inl (e, f))) ↦ moved nc cc e f three
+      | inr (inr (inr never)) ↦ absurd never
+    ])
+  where
+    moved : (u' m' : ℕ) → u ≡ u' → m ≡ m' → Agrees s u' m' → Agrees s u m
+    moved u' m' e f h = subst (λ u. Agrees s u m) (sym e) (subst (λ m. Agrees s u' m) (sym f) h)
+
+agreed : Each Agree square.tris
+agreed =
+    (agree 0 2 4294967294 4294967295 4294967295 5 7 0 0 0 0 refl (λ real. absurd (real refl), λ _. refl, λ _. refl),
+    (agree 1 3 4294967293 0 4 6 3 0 1 0 0 refl (λ _. refl, λ _. refl, λ _. refl),
+    (agree 2 1 4294967293 4294967294 4294967295 7 4 0 0 0 0 refl (λ real. absurd (real refl), λ _. refl, λ _. refl),
+    (agree 3 3 4294967295 4294967293 4294967295 1 5 0 0 0 0 refl (λ real. absurd (real refl), λ _. refl, λ _. refl),
+    (agree 4 1 0 4294967293 1 2 8 0 0 1 0 refl (λ _. refl, λ _. refl, λ _. refl),
+    (agree 5 2 4294967295 3 3 6 0 0 1 0 0 refl (λ _. refl, λ _. refl, λ _. refl),
+    (agree 6 2 3 0 1 8 5 1 0 1 1 refl (λ _. refl, λ _. refl, λ _. refl),
+    (agree 7 1 4294967294 2 0 8 2 0 1 0 0 refl (λ _. refl, λ _. refl, λ _. refl),
+    (agree 8 1 2 0 6 4 7 0 1 1 1 refl (λ _. refl, λ _. refl, λ _. refl), tt)))))))))
+
+routes : (t s : ℕ) → Route square.tris 2 t s → get_elem? parity t ≡ some s
+routes _ _ Route.here = refl
+routes _ _ (Route.step t s u m before (tri, at, way, real)) = each Agree square.tris agreed t tri at s u m (routes t s before) way real
+
+reached : Each (Route square.tris 2) parity
+reached =
+    (Route.step 7 0 0 0 (Route.step 2 0 7 0 (Route.here) (_, refl, inr (inl (refl, refl)), omega)) (_, refl, inl (refl, refl), omega),
+    (Route.step 4 0 1 0 (Route.step 2 0 4 0 (Route.here) (_, refl, inr (inr (inl (refl, refl))), omega)) (_, refl, inl (refl, refl), omega),
+    (Route.here,
+    (Route.step 1 0 3 0 (Route.step 4 0 1 0 (Route.step 2 0 4 0 (Route.here) (_, refl, inr (inr (inl (refl, refl))), omega)) (_, refl, inl (refl, refl), omega)) (_, refl, inr (inr (inl (refl, refl))), omega),
+    (Route.step 2 0 4 0 (Route.here) (_, refl, inr (inr (inl (refl, refl))), omega),
+    (Route.step 0 0 5 0 (Route.step 7 0 0 0 (Route.step 2 0 7 0 (Route.here) (_, refl, inr (inl (refl, refl)), omega)) (_, refl, inl (refl, refl), omega)) (_, refl, inr (inl (refl, refl)), omega),
+    (Route.step 8 1 6 0 (Route.step 7 0 8 1 (Route.step 2 0 7 0 (Route.here) (_, refl, inr (inl (refl, refl)), omega)) (_, refl, inr (inl (refl, refl)), omega)) (_, refl, inl (refl, refl), omega),
+    (Route.step 2 0 7 0 (Route.here) (_, refl, inr (inl (refl, refl)), omega),
+    (Route.step 7 0 8 1 (Route.step 2 0 7 0 (Route.here) (_, refl, inr (inl (refl, refl)), omega)) (_, refl, inr (inl (refl, refl)), omega), tt)))))))))
+
+small : Each (λ _ (s : ℕ). s < 2) parity
+small =
+    (omega,
+    (omega,
+    (omega,
+    (omega,
+    (omega,
+    (omega,
+    (omega,
+    (omega,
+    (omega, tt)))))))))
+
+sided : Sided square.tris square.at T.No parity
+sided = record {
+  start = 2;
+  outside = refl;
+  size = refl;
+  reached = λ t v is. inr (each (Route square.tris 2) parity reached t v is);
+  all = λ t s way. let is = routes t s way in (s, is, (λ two. omega only (two, each (λ _ (s : ℕ). s < 2) parity small t s is)), λ _. refl);
+}
+
+-- `Triangulation::triangles` gives the two triangles of the square.
+pub square_inside : InsideOf square.n square.tris square.at T.No ((2 ∷ 3 ∷ 0 ∷ []) ∷ (1 ∷ 2 ∷ 0 ∷ []) ∷ [])
+square_inside = (parity, sided, refl, λ _ way. grind only (way))
+
+pub square_seats : (v : ℕ) → v < 4 → Seats square v
+square_seats zero low = (4, refl, omega)
+square_seats (suc zero) low = (2, refl, omega)
+square_seats (suc (suc zero)) low = (8, refl, omega)
+square_seats (suc (suc (suc zero))) low = (6, refl, omega)
+square_seats (suc (suc (suc (suc _)))) low = absurd (omega only (low))
+
+-- ---- The premises of the clauses, all together for one mesh
+-- `insert` of the centre (0.5, 0.5): the clauses `tiles`, `delaunay` and `clear_sight`, and the premises of `Declines` for `Lost`
+pub insert_witness : Valid square × Tiled square × Delaunay square.p square.tris none × (length square.tris + 2 * 1 ≤ NONE)
+insert_witness = (square_valid, square_tiled, square_delaunay, omega)
+
+-- `split` of the side [0, 1], which one segment uses, at (0.5, 0): the clauses `calm` and `tiles`, and the premises of `Whole` for `Lost`
+pub split_witness :
+    Valid square × (16 * (length square.tris + 3) * (length square.tris + 3) + 64 < 18446744073709551616)
+    × Tiled square × Calm square 0 1 × Delaunay square.p square.tris none × Seats square 0 × Seats square 1
+split_witness = (square_valid, omega, square_tiled, (λ t k q pair _. square_smooth t k q pair), square_delaunay, square_seats 0 omega, square_seats 1 omega)
+
+-- `split` of the side [0, 2], which no segment uses: the premise of the clause `delaunay`
+pub free_witness : ((m : ℕ) → Used square.tris 0 2 m → m ≡ 0) × Used square.tris 0 2 0 × Delaunay square.p square.tris none
+free_witness =
+    let here : Used square.tris 0 2 0 = (6, _, 8, refl, inr (inl (refl, refl, refl, refl))) in
+    ((λ m used. lone square square_valid square_tiles 0 2 m 0 used here), here, square_delaunay)
+
+-- `refine_kept` of the square: the premises of `angles`, `apart` and `region`, a triangle of the region, and the premises of `Halts` for `Lost`
+pub refine_witness :
+    Valid square × Tiled square × HasInside square × Delaunay square.p square.tris none × (length square.tris + 2 ≤ NONE)
+    × ((first : List Bool) × RegionsOf square.n square.tris square.at T.No first × Worked square square first 6)
+refine_witness =
+    (square_valid, square_tiled, (_, square_inside), square_delaunay, omega,
+      (region square.n square.tris parity, (parity, sided, refl), inr (refl, (_, _, refl, refl, refl))))
