@@ -30,7 +30,7 @@ CRATE = Crate(
         "tseries": "crates/scx-mass/src/tseries.rs",
         "vector3d": "crates/scx-num/src/vector3d.rs",
     },
-    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "corner": "src/slits/corner.rt", "of": "src/slits/of.rt"},
+    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "corner": "src/slits/corner.rt", "reach": "src/slits/reach.rt", "of": "src/slits/of.rt"},
     consts=(
         Const("MAX_PATCHES", "enclose", "cut"),
         Const("Slits::NONE", "enclose", "of"),
@@ -312,6 +312,18 @@ CRATE = Crate(
                 Diff("", "let [u, v] = at;", NAMED),
                 Diff("face.surface()", "face", MODEL),
             ),
+        ),
+        # The reach of a strip: a part of `walk_loop`
+        Pair(
+            "enclose",
+            "walk_loop",
+            "reach",
+            "strip_reach",
+            (
+                Diff("", "fn strip_reach(reach: f64, slits: &Slits) -> f64 { let mut reach = reach;", "a part of `walk_loop` is a function in Rattle. Its argument is the reach of the box of the trim's surface and of the edge"),
+                Diff("", "reach }", END),
+            ),
+            ("if slits.beside != 0.0 {", "up(reach + slits.beside); }"),
         ),
         # The way to the vertex at an end of a trim
         Pair("vector3d", "struct Point3", "corner", "struct Point3", (Diff("<T = f64>", "", POINT), *(Diff("T", "f64", POINT) for _ in range(3)))),
