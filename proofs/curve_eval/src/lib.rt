@@ -5,9 +5,10 @@
 //! Not here: weights, `Curve2::OnChart`, the other kinds of `Curve2`, and a range past an end of the domain.
 //!
 //! Differences from the Rust text:
-//! - The dimension is 2, thus `[Ivl; 2]` is `Box2`, `[f64; 2]` is `Point2`, and a loop over the two coordinates is written for `x` and then for `y`.
+//! - `hodograph_boxes` is for any number of coordinates `E` and any points, as in the Rust text, and `pairs.py` has its exact differences. In the other functions the
+//!   dimension is 2, thus `[Ivl; 2]` is `Box2`, `[f64; 2]` is `Point2`, and a loop over the two coordinates is written for `x` and then for `y`.
 //! - Arrays with a constant length are vectors. The box 0 of a jet is the point.
-//! - Blocks and closures are functions: `grown`, `steps_over` and `run_hull` are blocks of `spans`, and `table`, `turn_row` and `times_all` are blocks of `derivs_over`.
+//! - Blocks and closures of the other functions are functions: `grown`, `steps_over` and `run_hull` are blocks of `spans`, and `table`, `turn_row` and `times_all` are blocks of `derivs_over`.
 //! - `spans` does not ask the tree of boxes (`RunTree`), and `pieces` has no pending runs, because `run_hull` gives nothing for more than one derivative.
 //! - `point_span` is `jet_span` with the order 0. `left` and `right` of `derivs_over` are made where they are read. The factors p! / (p - k)! are `usize`, because k is at most 9.
 //! - `jet_over` does not have the part of `centred` that makes the derivatives smaller: only `jet_over_with` with `derivs` asks for it.
@@ -97,6 +98,20 @@ impl NurbsCurve {
     {
         &self.points
     }
+
+    #[total]
+    pub fn knots(&self) -> &[Real]
+        ensures { result.now ≡ self.now.knots.knots }
+    {
+        self.knots.knots()
+    }
+
+    #[total]
+    pub fn degree(&self) -> usize
+        ensures { result ≡ self.now.knots.degree }
+    {
+        self.knots.degree()
+    }
 }
 
 /// `row[k] += b[k] v`: a block of `centred_in`.
@@ -170,74 +185,72 @@ where
     Some(out)
 }
 
-/// The closure `boxed` of `hodograph_boxes`: the hull of the points that are there.
+/// [`derivatives`]' boxes of orders `0..=p` over `[a, b]` inside the domain, of the control points `point(i)` over `curve`'s knots (its own points, or a rational curve's
+/// homogeneous ones or weights). The contract is about any numbers `P` (the coordinate, then the place of the point) that the boxes of `point` hold.
 #[total]
-fn boxed(q: &[Option<Box2>]) -> Option<Box2>
-    ensures { result ≡ specs.hull_from None q.now }
-{
-    let mut boxed: Option<Box2> = None;
-    for &c in q {
-        if let Some(c) = c {
-            boxed = Some(match boxed {
-                None => c,
-                Some(acc) => Box2 { x: acc.x.hull(c.x), y: acc.y.hull(c.y) },
-            });
-        }
-    }
-    boxed
-}
-
-/// One turn of the outer loop of `hodograph_boxes`: the points of the order `k` from those of the order `k - 1`, in place. This is the repaired text: only a point
-/// whose two knots are equal is left out.
-#[total]
-fn level_up(curve: &NurbsCurve, start: usize, k: usize, q: &mut Vec<Option<Box2>>) -> Option<()>
+fn hodograph_boxes<level l, const E: usize>(
+    curve: &NurbsCurve,
+    a: Real,
+    b: Real,
+    point: impl Fn(usize) -> Option<[Ivl; E]> + Drop + Unconditional,
+) -> Option<Vec<[Ivl; E]>>
+where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
-    requires { 1 ≤ k × k ≤ curve.now.knots.degree }
-    requires { start + length q.old + curve.now.knots.degree < length curve.now.knots.knots }
-    requires { specs.LevelAt curve.now start (k - 1) q.old }
-    ensures { result ≡ Some tt → specs.LevelAt curve.now start k q.new × (length q.new + 1 ≡ length q.old) }
-{
-    let knots = curve.knot_vector().knots();
-    let p = curve.knot_vector().degree();
-    let scale = Ivl::from(<usize as FloatCast<Real>>::cast(p - k + 1));
-    for j in 0..q.len().checked_sub(1)? {
-        let i = start + j;
-        let (below, above) = (*knots.get(i + k)?, *knots.get(i + p + 1)?);
-        let next = *q.get(j + 1)?;
-        let row = q.get_mut(j)?;
-        *row = match (*row, next) {
-            (Some(c0), Some(c1)) if below < above => {
-                let gap = Ivl::from(above) - Ivl::from(below);
-                Some(Box2 { x: (c1.x - c0.x) * scale / gap, y: (c1.y - c0.y) * scale / gap })
-            }
-            _ => None,
-        };
-    }
-    q.pop();
-    Some(())
-}
-
-/// [`derivatives`]' boxes of orders `0..=p` over `[a, b]` inside the domain, of the control points of `curve`.
-#[total]
-fn hodograph_boxes(curve: &NurbsCurve, a: Real, b: Real) -> Option<Vec<Box2>>
-    requires { specs.CurveWell curve.now }
-    ensures { elim result [ Some boxes ↦ specs.HodographBoxes curve.now a b boxes | None ↦ ⊤ ] }
+    ensures boxes { (P : _) → specs.Stands (impl-Fn-Fn.post point) curve.now.knots E P → (out : _) → result ≡ Some out → specs.HodographBoxes curve.now.knots E P a b out }
 {
     let kv = curve.knot_vector();
-    let p = kv.degree();
+    let p = curve.degree();
+    let knots = curve.knots();
     let first = kv.span(a, Approach::Above).ok()?;
     let last = kv.span(b, Approach::Below).ok()?.max(first);
     let start = first.checked_sub(p)?;
-    let points = curve.points();
-    let mut q: Vec<Option<Box2>> = Vec::new();
+    let mut q: Vec<Option<[Ivl; E]>> = Vec::new();
     for i in start..=last {
-        let pt = *points.get(i)?;
-        q.push(Some(Box2 { x: Ivl::from(pt.x), y: Ivl::from(pt.y) }));
+        q.push(Some(point(i)?));
     }
-    let mut boxes = Vec::new();
+    let boxed = |q: &[Option<[Ivl; E]>]| -> Option<[Ivl; E]>
+        ensures { result ≡ specs.hull_from None q.now }
+    {
+        let mut boxed: Option<[Ivl; E]> = None;
+        for c in q {
+            if let Some(c) = c {
+                boxed = Some(match boxed {
+                    None => *c,
+                    Some(mut acc) => {
+                        for (v, y) in acc.iter_mut().zip(c) {
+                            *v = v.hull(*y);
+                        }
+                        acc
+                    }
+                });
+            }
+        }
+        boxed
+    };
+    let mut boxes = Vec::with_capacity(p + 1);
     boxes.push(boxed(&q)?);
     for k in 1..=p {
-        level_up(curve, start, k, &mut q)?;
+        let scale = Ivl::from(<usize as FloatCast<Real>>::cast(p - k + 1));
+        for j in 0..q.len().checked_sub(1)? {
+            let i = start + j;
+            // The knots are exact: only two equal ones leave a point with no support. The
+            // enclosure of a gap under 1e-300 holds zero, and its quotient is the whole line.
+            let (below, above) = (*knots.get(i + k)?, *knots.get(i + p + 1)?);
+            let next = *q.get(j + 1)?;
+            let row = q.get_mut(j)?;
+            *row = match (*row, next) {
+                (Some(c0), Some(c1)) if below < above => {
+                    let gap = Ivl::from(above) - Ivl::from(below);
+                    let mut d = c1;
+                    for (v, y0) in d.iter_mut().zip(c0) {
+                        *v = (*v - y0) * scale / gap;
+                    }
+                    Some(d)
+                }
+                _ => None,
+            };
+        }
+        q.pop();
         boxes.push(boxed(&q)?);
     }
     Some(boxes)
@@ -652,13 +665,22 @@ where l >= 1, logic l,
     if h.point.x.is_finite() && h.point.y.is_finite() && h.d.x.is_finite() && h.d.y.is_finite() { Some(h) } else { None }
 }
 
+/// `[f64; 2]::map(Ivl::from)`
+#[total]
+fn boxed_point(q: Point2) -> [Ivl; 2]
+    ensures { result ≡ [ specs.single q.x, specs.single q.y ] }
+{
+    [Ivl::from(q.x), Ivl::from(q.y)]
+}
+
 /// `boxes.iter().flatten().all(|v| v.is_finite())`: a block of `boxes_over`.
 #[total]
-fn all_finite(boxes: &[Box2]) -> bool
+fn all_finite(boxes: &[[Ivl; 2]]) -> bool
     ensures { result ≡ true → specs.FiniteBoxes boxes.now }
 {
     for (_, b) in boxes.iter().enumerate() {
-        if !(b.x.is_finite() && b.y.is_finite()) {
+        let [x, y] = *b;
+        if !(x.is_finite() && y.is_finite()) {
             return false;
         }
     }
@@ -680,7 +702,12 @@ where l >= 1, logic l,
     if !(low <= a && b <= high) {
         return None;
     }
-    let boxes = hodograph_boxes(curve, a, b)?;
+    let points = curve.points();
+    let boxes = hodograph_boxes(curve, a, b, |i| -> Option<[Ivl; 2]>
+        ensures { specs.AtPoint points.now i result }
+    {
+        Some(boxed_point(*points.get(i)?))
+    })?;
     if !all_finite(&boxes) {
         return None;
     }
@@ -688,7 +715,7 @@ where l >= 1, logic l,
     let mut out = Vec::new();
     for k in 0..=order {
         out.push(match boxes.get(k) {
-            Some(b) => *b,
+            Some(&[x, y]) => Box2 { x, y },
             None => Box2 { x: none, y: none },
         });
     }
