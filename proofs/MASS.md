@@ -125,8 +125,10 @@ The assembly found two premises of `mass_slit` that no input meets, and they are
   `curve_eval/specs/Agree.antt`.
 - `patches` tests a box without the two floats beside it, and `met` with them. For a box of nearly 64 periods nothing is proved. A cell of a face of 64 periods or
   more is not covered. For the slits of such a face, the places of the rows and of the line on each copy are a premise.
-- SCX does not test `KnotsApart`: two different knots can become one float on a copy of the net. `specs/FaceCount.antt` has an input with a wrong volume.
-  `Stays` in `specs/LinkCopy.antt` is a part of it.
+- **In work: two different knots that become one float on a copy of the net.** `specs/FaceCount.antt` has an input with a wrong volume for SCX `ccb5e8e6ef`.
+  SCX `97c503a0a4` adds `lost_spans`, and `mass_slit` has that text. `specs/LostBetween.antt` proves that each span between two such knots is in the
+  list. `Slits::apart` of that commit does not read the span before a lost last span, so its step can be too small. A new commit of SCX repairs this.
+  Until then, `Stays` in `specs/LinkCopy.antt` is a premise, and `mass_slit_whole` does not build with this text.
 - A line exactly on an end of the range of the face is not covered.
 - For a face strictly inside the own copy of its net, `slip` gives the pad 0. That no line of another copy is in its range is a premise.
 - `loop_joins` is a premise, and so is the start of each join in the box of the loops. That a cap has at most the area of the square of half its outline is one too.
