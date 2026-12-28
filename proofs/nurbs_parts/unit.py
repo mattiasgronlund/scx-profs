@@ -93,8 +93,9 @@ UNIT = Unit(
     # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
     # - A piece holds the place (`home`) of each double of the range (`range_held`). For a range below a period that `wrapped` moves,
     #   this needs `Fair`: `Margin`, or a period of at most 2^946 with a low end of the domain of at most 2^996 in size. The second
-    #   condition is only about the domain, and the period can be one step of 2^-1074 (`specs/TinyWitness.antt`). Thus it includes a range over two cuts, one that is almost a period long
-    #   (`specs/WitnessFar.antt`), and a domain that starts more than 2^48 periods from 0 (`specs/Far.antt`, `specs/WitnessDistant.antt`).
+    #   condition is only about the domain. Thus it includes a range over two cuts, one that is almost a period long
+    #   (`specs/WitnessFar.antt`), a domain that starts more than 2^48 periods from 0 (`specs/Far.antt`, `specs/WitnessDistant.antt`),
+    #   and the smallest periods, down to one step of 2^-1074 (`specs/TinyWitness.antt`).
     # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it. For
     #   a range of a period or longer, the pieces hold each number of the domain (`every_held`). `cut` is a rounding of the ends.
     #   For a domain of at most 2^48 steps of 2^-1074, no copy strictly between the ends is lost (`every_inside` in `specs/TinyEvery.antt`).
