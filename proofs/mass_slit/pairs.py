@@ -329,6 +329,18 @@ CRATE = Crate(
         ),
         Pair(
             "enclose",
+            "sides_area",
+            "face",
+            "sides_area",
+            (
+                Diff("(pad, open): (f64, f64)", "off: (f64, f64)", NAMED),
+                Diff("[fast, slow]: [Ivl; 2]", "speeds: [Ivl; 2]", NAMED),
+                Diff("(a, b): (f64, f64)", "over: (f64, f64)", NAMED),
+                Diff("", "let ((pad, open), (a, b)) = (off, over); let [fast, slow] = speeds;", NAMED),
+            ),
+        ),
+        Pair(
+            "enclose",
             "speeds",
             "face",
             "speeds",
