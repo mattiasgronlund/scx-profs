@@ -1,8 +1,10 @@
 -- The ends of a range less `n` periods, for an interval: they are finite when the sizes are not too near the largest double. The premises
 -- are the promises of `Ring::lift`, of `*` and of `+` of `Ivl` (`Made`), thus they tell which interval `m` is.
 from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
 from Rattle.interval.specs.Laws use AddsQ
-from Rattle.interval.specs.Bits use SumBits
+from Rattle.interval.specs.Bits use SumBits, SumNan, direct_widening, grown_down, grown_up, size_of
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, HoldsQ
 from Rattle.interval.specs.Lemmas.WidthBase use number
 from Rattle.interval.specs.Lemmas.WidthOps use Within
 from Rattle.interval.specs.Rounded use Multiplies
@@ -12,12 +14,15 @@ from Rattle.nurbs_parts.specs.Parts use Made
 from Rattle.nurbs_parts.specs.Reaches use IsPoint
 from Rattle.ranges.specs.HugeSteps use part
 from Rattle.ranges.specs.Moves use abs_under, abs_up
-from RattleFloats.Ieee use Float, canonicalize, fin, inf, is_nan, nan, neg as negᶠ
-from RattleFloats.Proofs.FloatOps use neg_val
+from Rattle.ranges.specs.Overflows use not_down, not_up, part_up, settled
+from RattleFloats.Ieee use Float, binary64, canonicalize, fin, inf, is_nan, nan, neg as negᶠ
+from RattleFloats.Proofs.FloatOps use Made as FloatMade, add_made, mul_made, neg_val, sub_made
 from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌
+from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, val
 from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
-from std.Bool use false
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- Room for `t` less `n` periods, where 2^1024 is 64 parts: `t` has finite ends, and `n` periods and the moved ends are not too near
@@ -36,7 +41,7 @@ same_number (fin _ _ _) _ = refl
 same_number (inf _) never = absurd never
 same_number (nan _ _ _) never = absurd never
 
-not_nan : (x : Float) → IsFinite x → is_nan x ≡ false
+pub not_nan : (x : Float) → IsFinite x → is_nan x ≡ false
 not_nan (fin _ _ _) _ = refl
 not_nan (inf _) never = absurd never
 not_nan (nan _ _ _) never = absurd never
@@ -70,5 +75,136 @@ moved_finite t p n m z (l, q, r, L, Q, (_, (_, (_, product), _)), sum) =
     ( subst⁻¹ IsFinite lo_is (down_top _ low.0 low_most).0.0
     , subst⁻¹ IsFinite hi_is (up_top _ high.0 high_most).0 )
 
-pub moved_ends : (t : Ivl) (p n : Float) (m : Ivl) → Room t p n → Made IsPoint Multiplies AddsQ p t n m → (is_nan m.lo ≡ false) × (is_nan m.hi ≡ false)
-moved_ends t p n m z made = let (c, d) = moved_finite t p n m z made in (not_nan m.lo c, not_nan m.hi d)
+-- ---- The ends of a range moved by a count of each size
+
+-- Room for the moved range only: the product of the count and the period can be above the largest double.
+pub record Space (t : Ivl) (p n : Float) : Type 0 where
+  pub low : IsFinite t.lo
+  pub high : IsFinite t.hi
+  pub period : IsFinite p
+  pub count : IsFinite n
+  pub low_moved : abs (val t.lo - val n * val p) ≤ nat 60 * part
+  pub high_moved : abs (val t.hi - val n * val p) ≤ nat 60 * part
+
+pub space_of : (t : Ivl) (p n : Float) → Room t p n → Space t p n
+space_of t p n z = record {
+    low = z.low; high = z.high; period = z.period; count = z.count; low_moved = z.low_moved; high_moved = z.high_moved
+  }
+
+holds_point : (x : Float) (r : Ivl) → IsPoint x r → IsFinite x → HoldsQ r (val x)
+unfolding AtLeastQ AtMostQ
+holds_point (fin s m e) r (lo, hi) _ =
+    ( subst⁻¹ (λ y. AtLeastQ y (val (fin s m e))) lo (lin (refl {a = val (fin s m e)}) (reify atom) unfold follows in tt)
+    , subst⁻¹ (λ y. AtMostQ y (val (fin s m e))) hi (lin (refl {a = val (fin s m e)}) (reify atom) unfold follows in tt) )
+holds_point (inf _) _ _ never = absurd never
+holds_point (nan _ _ _) _ _ never = absurd never
+
+-- The rounded sum of the low ends does not overflow up, and that of the high ends does not overflow down.
+low_sum : (x y : Float) (q : ℚ) → IsFinite x → AtLeastQ y q → val x + q ≤ nat 62 * part → x +ᶠ y ≡ inf false → ⊥
+unfolding AtLeastQ
+low_sum x (fin s m e) q X low small up =
+    not_up _ _ (add_made binary64 x (fin s m e) X tt) (lin (low & small) (reify atom) unfold follows in tt) up
+low_sum _ (inf false) _ _ never _ _ = never
+low_sum (fin _ _ _) (inf true) _ _ _ _ up = grind_qf only up
+low_sum (fin _ _ _) (nan _ _ _) _ _ _ _ up = grind_qf only up
+low_sum (inf _) _ _ never _ _ _ = absurd never
+low_sum (nan _ _ _) _ _ never _ _ _ = absurd never
+
+high_sum : (x y : Float) (q : ℚ) → IsFinite x → AtMostQ y q → neg (val x + q) ≤ nat 62 * part → x +ᶠ y ≡ inf true → ⊥
+unfolding AtMostQ
+high_sum x (fin s m e) q X high small down =
+    not_down _ _ (add_made binary64 x (fin s m e) X tt) (lin (high & small) (reify atom) unfold follows in tt) down
+high_sum _ (inf true) _ _ never _ _ = never
+high_sum (fin _ _ _) (inf false) _ _ _ _ down = grind_qf only down
+high_sum (fin _ _ _) (nan _ _ _) _ _ _ _ down = grind_qf only down
+high_sum (inf _) _ _ never _ _ _ = absurd never
+high_sum (nan _ _ _) _ _ never _ _ _ = absurd never
+
+-- The step out makes no NaN, but from the infinity on the other side.
+whole_or_infinite : (r : Float) (x : ℚ) → FloatMade binary64 r x → is_nan r ≡ false
+whole_or_infinite r x made = elim (settled r x made) [
+    | inl R ↦ not_nan r R
+    | inr (s, is) ↦ subst⁻¹ (λ r. is_nan r ≡ false) is refl
+  ]
+
+plus_number : (x y : Float) → is_nan x ≡ false → IsFinite y → is_nan (x +ᶠ y) ≡ false
+plus_number (fin s m e) y _ Y = whole_or_infinite _ _ (add_made binary64 (fin s m e) y tt Y)
+plus_number (inf _) (fin _ _ _) _ _ = refl
+plus_number (inf _) (inf _) _ never = absurd never
+plus_number (inf _) (nan _ _ _) _ never = absurd never
+plus_number (nan _ _ _) _ never _ = absurd (grind_qf only never)
+
+finite_plus : (x y : Float) → IsFinite x → is_nan y ≡ false → is_nan (x +ᶠ y) ≡ false
+finite_plus (fin s m e) (fin t n d) _ _ = whole_or_infinite _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt)
+finite_plus (fin _ _ _) (inf _) _ _ = refl
+finite_plus (fin _ _ _) (nan _ _ _) _ never = absurd (grind_qf only never)
+finite_plus (inf _) _ never _ = absurd never
+finite_plus (nan _ _ _) _ never _ = absurd never
+
+finite_minus : (x y : Float) → IsFinite x → is_nan y ≡ false → is_nan (x -ᶠ y) ≡ false
+finite_minus (fin s m e) (fin t n d) _ _ = whole_or_infinite _ _ (sub_made binary64 (fin s m e) (fin t n d) tt tt)
+finite_minus (fin _ _ _) (inf _) _ _ = refl
+finite_minus (fin _ _ _) (nan _ _ _) _ never = absurd (grind_qf only never)
+finite_minus (inf _) _ never _ = absurd never
+finite_minus (nan _ _ _) _ never _ = absurd never
+
+wide_number : (x : Float) → IsFinite x → is_nan (direct_widening (size_of x)) ≡ false
+wide_number (fin s m e) _ =
+    plus_number _ (lit 0x01a56e1fc2f8f359)
+      (whole_or_infinite _ _ (mul_made binary64 (fin false m e) (lit 0x3cb092c04a82e8cc) tt tt)) tt
+wide_number (inf _) never = absurd never
+wide_number (nan _ _ _) never = absurd never
+
+number_down : (x : Float) → is_nan x ≡ false → (x ≡ inf false → ⊥) → is_nan (grown_down x) ≡ false
+number_down (fin s m e) _ _ = finite_minus (fin s m e) _ tt (wide_number (fin s m e) tt)
+number_down (inf true) _ _ = refl
+number_down (inf false) _ never = absurd (never refl)
+number_down (nan _ _ _) never _ = absurd (grind_qf only never)
+
+number_up : (x : Float) → is_nan x ≡ false → (x ≡ inf true → ⊥) → is_nan (grown_up x) ≡ false
+number_up (fin s m e) _ _ = finite_plus (fin s m e) _ tt (wide_number (fin s m e) tt)
+number_up (inf false) _ _ = refl
+number_up (inf true) _ never = absurd (never refl)
+number_up (nan _ _ _) never _ = absurd (grind_qf only never)
+
+-- The ends of the moved range are no NaN. An end can be infinite, on its own side: then the range is only wider.
+pub moved_ends : (t : Ivl) (p n : Float) (m : Ivl) → Space t p n → Made IsPoint Multiplies AddsQ p t n m → (is_nan m.lo ≡ false) × (is_nan m.hi ≡ false)
+unfolding SumBits SumNan
+moved_ends t p n m z (l, q, r, L, Q, product, (_, _, _, bits, nans)) = by (is_nan s) refl (is_nan w) refl
+  where
+    s : Float
+    s = t.lo +ᶠ r.lo
+    w : Float
+    w = t.hi +ᶠ r.hi
+
+    k : Float
+    k = canonicalize (negᶠ n)
+
+    K : IsFinite k × (val k ≡ neg (val n))
+    K = let (N, n_is) = neg_val n z.count in
+        (subst⁻¹ IsFinite (same_number n z.count) N, ap val (same_number n z.count) ∙ n_is)
+
+    held : HoldsQ r (val k * val p)
+    held = product.0 (val k) (val p) (holds_point k l L K.0) (holds_point p q Q z.period)
+
+    times : val k * val p ≡ neg (val n) * val p
+    times = lin (multiple (val p) K.1) (reify atom) unfold follows in tt
+
+    low : s ≡ inf false → ⊥
+    low = low_sum t.lo r.lo (val k * val p) z.low held.0
+          (lin (z.low_moved & abs_up (val t.lo - val n * val p) & times & part_up) (reify atom) unfold follows in tt)
+
+    high : w ≡ inf true → ⊥
+    high = high_sum t.hi r.hi (val k * val p) z.high held.1
+          (lin (z.high_moved & abs_up (val t.hi - val n * val p) & times & part_up) (reify atom) unfold follows in tt)
+
+    whole : (m.lo ≡ inf true) × (m.hi ≡ inf false) → (is_nan m.lo ≡ false) × (is_nan m.hi ≡ false)
+    whole (lo, hi) = (subst⁻¹ (λ x. is_nan x ≡ false) lo refl, subst⁻¹ (λ x. is_nan x ≡ false) hi refl)
+
+    by : (c : Bool) → is_nan s ≡ c → (d : Bool) → is_nan w ≡ d → (is_nan m.lo ≡ false) × (is_nan m.hi ≡ false)
+    by true is _ _ = whole (nans.0 (subst⁻¹ T is tt))
+    by false _ true is = whole (nans.1 (subst⁻¹ T is tt))
+    by false one false two =
+        let (lo_is, hi_is) = bits (λ bad. subst T one bad) (λ bad. subst T two bad) in
+        ( subst⁻¹ (λ x. is_nan x ≡ false) lo_is (number_down s one low)
+        , subst⁻¹ (λ x. is_nan x ≡ false) hi_is (number_up w two high) )
