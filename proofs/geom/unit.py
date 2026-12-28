@@ -107,7 +107,7 @@ UNIT = Unit(
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
-        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3, "scale_by_pow2": "scx_num::rational"},
+        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3, "scale_by_pow2": "scx_num::rational", "sqrt": VECTOR3},
         "footprint": {"Point2": "scx_num::vector2d"},
         "line": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "Vec3": VECTOR3}
         | {n: "scx_num::line" for n in LINES},
@@ -149,7 +149,7 @@ UNIT = Unit(
         " footprint; mod line; mod num_line; mod plane; mod polygon; mod polyline; mod segment_band; type Real"
         " = MaybeNan<f64>;",
         "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec;"
-        " use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, Vec3 }; use crate::{ TWO, ZERO };"
+        " use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, Vec3, sqrt }; use crate::{ TWO, ZERO };"
         " type Real = MaybeNan<f64>; impl Ball {}",
         "footprint_rt": "use core::marker::Unconditional; use core::num::MaybeNan; use std::vec::Vec;"
         " use vectors::{FloatTests, Point2}; use crate::num_line::nearest_on_segment_2d;"
