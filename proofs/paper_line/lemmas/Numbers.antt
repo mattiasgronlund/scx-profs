@@ -1,0 +1,159 @@
+-- The error of one operation on doubles, and of a sum of two products.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.paper_line.specs.Exact use Small
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use add_val, div_val, mul_val, neg_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, val
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+use reals.Solver.Order as Order
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub u : ℚ
+u = 1 // (2 ^ 53)
+
+abbrev pub tiny : ℚ
+tiny = 1 // (2 ^ 1075)
+
+abbrev pub room : ℚ
+room = nat (2 ^ 1020)
+
+pub small_abs : (x e : ℚ) → Small x e → abs x ≤ e
+small_abs x e (low, high) = Order.abs-≤ ℚ_algebra x e high (lin low (reify atom) unfold follows in tt)
+
+pub abs_small : (x e : ℚ) → abs x ≤ e → Small x e
+abs_small x e h = (lin (h & Order.neg-≤-abs ℚ_algebra x) (reify atom) unfold follows in tt, lin (h & Order.≤-abs ℚ_algebra x) (reify atom) unfold follows in tt)
+
+pub rounded_in : (x P : ℚ) → Small x P → Small (fl binary64 x - x) (u * P + tiny)
+rounded_in x P size =
+    let e : (fl binary64 x ≤ x + ((1 // (2 ^ 53)) * abs x + 1 // (2 ^ 1075))) × (x ≤ fl binary64 x + ((1 // (2 ^ 53)) * abs x + 1 // (2 ^ 1075))) =
+      unfold tests in fl_error binary64 x in
+    let within = small_abs x P size in
+    (lin (e.1 & within) (reify atom) unfold follows in tt, lin (e.0 & within) (reify atom) unfold follows in tt)
+
+-- The double `r` is `e` at most from `x`.
+abbrev pub Close : (r : Float) (x e : ℚ) → Type 0
+Close r x e = IsFinite r × Small (val r - x) e
+
+pub wider : (r : Float) (x d e : ℚ) → d ≤ e → Close r x d → Close r x e
+wider r x d e h (fine, (low, high)) = (fine, (lin (low & h) (reify atom) unfold follows in tt, lin (high & h) (reify atom) unfold follows in tt))
+
+pub sized_of : (r : Float) (x d S : ℚ) → Close r x d → Small x S → Small (val r) (S + d)
+sized_of r x d S (_, (low, high)) (l, h) = (lin (low & l) (reify atom) unfold follows in tt, lin (high & h) (reify atom) unfold follows in tt)
+
+-- `y` is the exact result on the doubles, and `x` is the exact result on the exact numbers.
+rounding : (r : Float) (y x d S : ℚ) → (abs y ≤ room → IsFinite r × (val r ≡ fl binary64 y)) → Small (y - x) d → Small x S → S + d ≤ room
+    → Close r x (d + (u * (S + d) + tiny))
+rounding r y x d S made near size fits =
+    let y_in : Small y (S + d) = (lin (near.0 & size.0) (reify atom) unfold follows in tt, lin (near.1 & size.1) (reify atom) unfold follows in tt) in
+    let (fine, is) = made (lin (small_abs y (S + d) y_in & fits) (reify atom) unfold follows in tt) in
+    let e = rounded_in y (S + d) y_in in
+    (fine, subst (λ v. Small (v - x) (d + (u * (S + d) + tiny))) (sym is)
+      (lin (e.0 & near.0) (reify atom) unfold follows in tt, lin (e.1 & near.1) (reify atom) unfold follows in tt))
+
+pub sum_close : (a b : Float) (x y d e S : ℚ) → Close a x d → Close b y e → Small (x + y) S → S + (d + e) ≤ room
+    → Close (Ops.◌+◌ a b) (x + y) (d + e + (u * (S + (d + e)) + tiny))
+sum_close a b x y d e S (A, (al, ah)) (B, (bl, bh)) size fits =
+    rounding (Ops.◌+◌ a b) (val a + val b) (x + y) (d + e) S (λ h. add_val binary64 a b A B (in_range _ h))
+      (lin (al & bl) (reify atom) unfold follows in tt, lin (ah & bh) (reify atom) unfold follows in tt) size fits
+
+pub minus_close : (a b : Float) (x y d e S : ℚ) → Close a x d → Close b y e → Small (x - y) S → S + (d + e) ≤ room
+    → Close (Ops.◌-◌ a b) (x - y) (d + e + (u * (S + (d + e)) + tiny))
+minus_close a b x y d e S (A, (al, ah)) (B, (bl, bh)) size fits =
+    let (B', is_b) = neg_val b B in
+    let same : val a + val (RattleFloats.Ieee.neg b) ≡ val a - val b = lin is_b (reify atom) unfold follows in tt in
+    rounding (Ops.◌-◌ a b) (val a - val b) (x - y) (d + e) S
+      (λ h. let (fine, is) = add_val binary64 a (RattleFloats.Ieee.neg b) A B' (in_range _ (subst (λ q. abs q ≤ room) (sym same) h)) in (fine, is ∙ ap (fl binary64) same))
+      (lin (al & bh) (reify atom) unfold follows in tt, lin (ah & bl) (reify atom) unfold follows in tt) size fits
+
+pub times_small : (x y A B : ℚ) → Small x A → Small y B → Small (x * y) (A * B)
+times_small x y A B (xl, xh) (yl, yh) =
+    ( lin (xl ✕ yl & xh ✕ yh) (reify atom) unfold follows in tt
+    , lin (xl ✕ yh & xh ✕ yl) (reify atom) unfold follows in tt )
+
+pub times_close : (a b : Float) (x y d e S R : ℚ) → Close a x d → Close b y e → Small x S → Small y R → S * R + (d * (R + e) + S * e) ≤ room
+    → Close (Ops.◌*◌ a b) (x * y) (d * (R + e) + S * e + (u * (S * R + (d * (R + e) + S * e)) + tiny))
+times_close a b x y d e S R (A, a_near) (B, b_near) x_in y_in fits =
+    let one = times_small (val a - x) (val b) d (R + e) a_near (sized_of b y e R (B, b_near) y_in) in
+    let two = times_small x (val b - y) S e x_in b_near in
+    rounding (Ops.◌*◌ a b) (val a * val b) (x * y) (d * (R + e) + S * e) (S * R) (λ h. mul_val binary64 a b A B (in_range _ h))
+      (lin (one.0 & two.0) (reify atom) unfold follows in tt, lin (one.1 & two.1) (reify atom) unfold follows in tt)
+      (times_small x y S R x_in y_in) fits
+
+-- A double is itself.
+pub itself : (a : Float) → IsFinite a → Close a (val a) 𝟘
+itself a A = (A, (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt))
+
+-- ---- A sum of two products
+
+abbrev pub Scale : ℚ → Type 0
+Scale S = (1 // (2 ^ 400) ≤ S) × (S ≤ nat (2 ^ 460))
+
+-- An error that is small against the size `S`
+abbrev pub Little : (d S : ℚ) → Type 0
+Little d S = (𝟘 ≤ d) × (d ≤ 1 // (2 ^ 40) * S)
+
+-- The error of one product and of the sum of two products, without the part from the least double.
+abbrev pub product_error : (d e S R : ℚ) → ℚ
+product_error d e S R = 101 // 100 * (d * R + S * e) + 101 // 100 * (u * (S * R))
+
+abbrev pub dot_error : (d e S R : ℚ) → ℚ
+dot_error d e S R = 21 // 10 * (d * R + S * e) + nat 5 * (u * (S * R))
+
+scale_product : (S R : ℚ) → Scale S → Scale R → (1 // (2 ^ 800) ≤ S * R) × (S * R ≤ nat (2 ^ 920))
+scale_product S R (sl, sh) (rl, rh) =
+    let s0 : 𝟘 ≤ S = lin sl (reify atom) unfold follows in tt in
+    let r0 : 𝟘 ≤ R = lin rl (reify atom) unfold follows in tt in
+    (lin (sl ✕ rl & sl & rl) (reify atom) unfold follows in tt, lin (sh ✕ r0 & rh) (reify atom) unfold follows in tt)
+
+product_close : (a b : Float) (x y d e S R : ℚ) → Close a x d → Close b y e → Small x S → Small y R → Little d S → Little e R → Scale S → Scale R
+    → Close (Ops.◌*◌ a b) (x * y) (product_error d e S R)
+product_close a b x y d e S R a_near b_near x_in y_in (d0, dh) (e0, eh) s r =
+    let (low, high) = scale_product S R s r in
+    let s0 : 𝟘 ≤ S = lin s.0 (reify atom) unfold follows in tt in
+    let r0 : 𝟘 ≤ R = lin r.0 (reify atom) unfold follows in tt in
+    let both : d * e ≤ 1 // (2 ^ 40) * (S * e) = lin (dh ✕ e0) (reify atom) unfold follows in tt in
+    let one : d * R ≤ 1 // (2 ^ 40) * (S * R) = lin (dh ✕ r0) (reify atom) unfold follows in tt in
+    let two : S * e ≤ 1 // (2 ^ 40) * (S * R) = lin (eh ✕ s0) (reify atom) unfold follows in tt in
+    let all = both & one & two & low & high & d0 ✕ r0 & s0 ✕ e0 & d0 ✕ e0 in
+    wider _ _ _ _ (lin all (reify atom) unfold follows in tt)
+      (times_close a b x y d e S R a_near b_near x_in y_in (lin all (reify atom) unfold follows in tt))
+
+mod _ (a b c d : Float) (x y z w e f S R : ℚ) (a_near : Close a x e) (b_near : Close b y f) (c_near : Close c z e) (d_near : Close d w f)
+    (x_in : Small x S) (y_in : Small y R) (z_in : Small z S) (w_in : Small w R) (e_in : Little e S) (f_in : Little f R) (s : Scale S) (r : Scale R) where
+  facts : (1 // (2 ^ 800) ≤ S * R) × (S * R ≤ nat (2 ^ 920)) × (e * R ≤ 1 // (2 ^ 40) * (S * R)) × (S * f ≤ 1 // (2 ^ 40) * (S * R)) × (𝟘 ≤ e * R) × (𝟘 ≤ S * f)
+  facts =
+      let (low, high) = scale_product S R s r in
+      let s0 : 𝟘 ≤ S = lin s.0 (reify atom) unfold follows in tt in
+      let r0 : 𝟘 ≤ R = lin r.0 (reify atom) unfold follows in tt in
+      (low, high, lin (e_in.1 ✕ r0) (reify atom) unfold follows in tt, lin (f_in.1 ✕ s0) (reify atom) unfold follows in tt
+        , lin (e_in.0 ✕ r0) (reify atom) unfold follows in tt, lin (f_in.0 ✕ s0) (reify atom) unfold follows in tt)
+  one : Close (Ops.◌*◌ a b) (x * y) (product_error e f S R)
+  one = product_close a b x y e f S R a_near b_near x_in y_in e_in f_in s r
+  two : Close (Ops.◌*◌ c d) (z * w) (product_error e f S R)
+  two = product_close c d z w e f S R c_near d_near z_in w_in e_in f_in s r
+  first : Small (x * y) (S * R)
+  first = times_small x y S R x_in y_in
+  second : Small (z * w) (S * R)
+  second = times_small z w S R z_in w_in
+  pub dot_close : Close (Ops.◌+◌ (Ops.◌*◌ a b) (Ops.◌*◌ c d)) (x * y + z * w) (dot_error e f S R)
+  dot_close =
+      let (f1, f2, f3, f4, f5, f6) = facts in
+      let all = f1 & f2 & f3 & f4 & f5 & f6 in
+      wider _ _ _ _ (lin all (reify atom) unfold follows in tt)
+      (sum_close _ _ (x * y) (z * w) (product_error e f S R) (product_error e f S R) (nat 2 * (S * R)) one two
+        (lin (first & second) (reify atom) unfold follows in tt, lin (first & second) (reify atom) unfold follows in tt)
+        (lin all (reify atom) unfold follows in tt))
+  pub cross_close : Close (Ops.◌-◌ (Ops.◌*◌ a b) (Ops.◌*◌ c d)) (x * y - z * w) (dot_error e f S R)
+  cross_close =
+      let (f1, f2, f3, f4, f5, f6) = facts in
+      let all = f1 & f2 & f3 & f4 & f5 & f6 in
+      wider _ _ _ _ (lin all (reify atom) unfold follows in tt)
+      (minus_close _ _ (x * y) (z * w) (product_error e f S R) (product_error e f S R) (nat 2 * (S * R)) one two
+        (lin (first & second) (reify atom) unfold follows in tt, lin (first & second) (reify atom) unfold follows in tt)
+        (lin all (reify atom) unfold follows in tt))

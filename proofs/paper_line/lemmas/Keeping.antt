@@ -1,0 +1,365 @@
+-- What the code keeps of one piece: each point near a kept part or in the rectangle, and no point of a kept part deep in the rectangle.
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.paper_line.specs.Clips use Part, Side, cut_by, extended, inside, keep, kept_of, lerp2, same_point2
+from Rattle.paper_line.specs.Cuts use InStrip, IsMoving, IsSideLength, NearOne, PastStrip, cut_limit
+from Rattle.paper_line.specs.Exact use Each, Has, Near2, On, Place, Sized, Small, place
+from Rattle.paper_line.specs.Least use OnPiece, Piece
+from Rattle.paper_line.specs.Lemmas.Cutting use Among, Apart, Known
+from Rattle.paper_line.specs.Lemmas.Feet use one_is, zero_is
+from Rattle.paper_line.specs.Lemmas.Numbers use Close, u
+from Rattle.paper_line.specs.Lemmas.Rects use along_near, among_in, apart_past, at, in_near, lerp_near, past_near, side_known
+from Rattle.paper_line.specs.Lemmas.Runs use keep_each, keep_new, keep_old
+from Rattle.paper_line.specs.Lemmas.Sides use never
+use Rattle.paper_line.specs.Lemmas.Sides as Sides
+from Rattle.paper_line.specs.Pieces use pieces_of
+from Rattle.vectors.specs use IsHypot, IsUnit2, gap2, one, zero
+from Rattle.vectors.types use Point2, UnitVec2
+from RattleFloats.Ieee use Float, eq, fin, inf, lt, nan
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use eq_iff, lt_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Points that are equal in the code
+
+eq_finite : (x y : Float) → IsFinite y → eq x y ≡ true → IsFinite x
+eq_finite (fin _ _ _) _ _ _ = tt
+eq_finite (inf _) (fin _ _ _) _ is = absurd (false≢true is)
+eq_finite (nan _ _ _) (fin _ _ _) _ is = absurd (false≢true is)
+eq_finite (inf _) (inf _) never _ = absurd never
+eq_finite (inf _) (nan _ _ _) never _ = absurd never
+eq_finite (nan _ _ _) (inf _) never _ = absurd never
+eq_finite (nan _ _ _) (nan _ _ _) never _ = absurd never
+
+both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_true true b is = (refl, is)
+both_true false b is = absurd (false≢true is)
+
+same_is : (p a : Point2 Float) → IsFinite a.x × IsFinite a.y → same_point2 p a ≡ true → (val p.x ≡ val a.x) × (val p.y ≡ val a.y)
+same_is p a (x_fin, y_fin) is =
+    let (x, y) = both_true (eq p.x a.x) (eq p.y a.y) is in
+    ((eq_iff p.x a.x (eq_finite p.x a.x x_fin x) x_fin).0 (T_of_true _ x), (eq_iff p.y a.y (eq_finite p.y a.y y_fin y) y_fin).0 (T_of_true _ y))
+
+-- ---- One coordinate. `L` is `e` at most from the place `S` of the segment from `A` to `B`.
+
+part_small : (x s S e : ℚ) → 𝟘 ≤ s → s ≤ S → Small (x * S) e → Small (x * s) e
+part_small x s S e s0 less (low, high) = elim (≤_dec 𝟘 x) [
+    | inl up ↦ (lin (up ✕ s0 & up ✕ less & low & high) (reify atom) unfold follows in tt, lin (up ✕ less & high) (reify atom) unfold follows in tt)
+    | inr down ↦
+      let back : 𝟘 ≤ neg x = lin (ℚ_algebra.total _ _ down) (reify atom) unfold follows in tt in
+      (lin (back ✕ less & low) (reify atom) unfold follows in tt, lin (back ✕ s0 & back ✕ less & low & high) (reify atom) unfold follows in tt)
+  ]
+
+first_near : (A A' B L L' S r e : ℚ) → A' ≡ A → L' ≡ L → 𝟘 ≤ r → r ≤ 𝟙 → Small (L - (A + (B - A) * S)) e → Small ((A' + (L' - A') * r) - (A + (B - A) * (r * S))) e
+first_near A A' B L L' S r e a_is l_is r0 r1 near =
+    let it = part_small (L - (A + (B - A) * S)) r 𝟙 e r0 r1 (lin near.0 (reify atom) unfold follows in tt, lin near.1 (reify atom) unfold follows in tt) in
+    let moved : A' + (L' - A') * r ≡ A + (L - A) * r = ap (λ z. z + (L' - z) * r) a_is ∙ ap (λ z. A + (z - A) * r) l_is in
+    (lin (it.0 & moved) (reify atom) unfold follows in tt, lin (it.1 & moved) (reify atom) unfold follows in tt)
+
+last_near : (A B L L' S r e : ℚ) → L' ≡ L → 𝟘 ≤ r → r ≤ 𝟙 → Small (L - (A + (B - A) * S)) e → Small ((L' + (B - L') * r) - (A + (B - A) * (S + (𝟙 - S) * r))) e
+last_near A B L L' S r e l_is r0 r1 near =
+    let it = part_small (L - (A + (B - A) * S)) (𝟙 - r) 𝟙 e (lin r1 (reify atom) unfold follows in tt) (lin r0 (reify atom) unfold follows in tt)
+          (lin near.0 (reify atom) unfold follows in tt, lin near.1 (reify atom) unfold follows in tt) in
+    let moved : L' + (B - L') * r ≡ L + (B - L) * r = ap (λ z. z + (B - z) * r) l_is in
+    (lin (it.0 & moved) (reify atom) unfold follows in tt, lin (it.1 & moved) (reify atom) unfold follows in tt)
+
+-- Where the start of the part and its end are one point, all points of the part are near.
+first_short : (A B L S t e : ℚ) → A ≡ L → 𝟘 ≤ t → t ≤ S → Small (L - (A + (B - A) * S)) e → Small ((A + (B - A) * t) - (A + (B - A) * S)) e
+first_short A B L S t e same t0 less near =
+    let it = part_small (B - A) (S - t) S e (lin less (reify atom) unfold follows in tt) (lin t0 (reify atom) unfold follows in tt)
+          (lin (near.1 & same) (reify atom) unfold follows in tt, lin (near.0 & same) (reify atom) unfold follows in tt) in
+    (lin it.1 (reify atom) unfold follows in tt, lin it.0 (reify atom) unfold follows in tt)
+
+last_short : (A B L S t e : ℚ) → L ≡ B → t ≤ 𝟙 → S ≤ t → Small (L - (A + (B - A) * S)) e → Small ((A + (B - A) * t) - (A + (B - A) * S)) e
+last_short A B L S t e same t1 more near =
+    let it = part_small (B - A) (t - S) (𝟙 - S) e (lin more (reify atom) unfold follows in tt) (lin t1 (reify atom) unfold follows in tt)
+          (lin (near.0 & same) (reify atom) unfold follows in tt, lin (near.1 & same) (reify atom) unfold follows in tt) in
+    (lin it.0 (reify atom) unfold follows in tt, lin it.1 (reify atom) unfold follows in tt)
+
+-- The part `r` of a length `S` that ends at `t`
+part_of : (t S : ℚ) → 𝟘 ≤ t → t ≤ S → 𝟘 < S → (r : ℚ) × (𝟘 ≤ r) × (r ≤ 𝟙) × (r * S ≡ t)
+part_of t S t0 less some' =
+    let is : t * inv S * S ≡ t = lin (ap (λ z. t * z) (mul-inv_of_pos S some')) (reify atom) unfold follows in tt in
+    (t * inv S
+      , Order.mul_cancel ℚ_algebra 𝟘 (t * inv S) S some' (lin (is & t0) (reify atom) unfold follows in tt)
+      , Order.mul_cancel ℚ_algebra (t * inv S) 𝟙 S some' (lin (is & less) (reify atom) unfold follows in tt), is)
+
+-- What was kept stays kept.
+pub kept_old : (P : Piece → Type 0) (a b : Point2 Float) (part : Part) (runs : List (List (Point2 Float))) → Has P (pieces_of runs) → Has P (pieces_of (kept_of a b part runs))
+kept_old P a b none runs h = keep_old P a b runs h
+kept_old P a b (some (enter, exit)) runs h = after (lt exit one) (before (lt zero enter))
+  where
+    before : (c : Bool) → Has P (pieces_of (cond c (keep runs a (lerp2 a b enter)) runs))
+    before true = keep_old P a (lerp2 a b enter) runs h
+    before false = h
+    after : (c : Bool) → {now : List (List (Point2 Float))} → Has P (pieces_of now) → Has P (pieces_of (cond c (keep now (lerp2 a b exit) b) now))
+    after true {now} h = keep_old P (lerp2 a b exit) b now h
+    after false h = h
+
+is_above : (x : Float) → IsFinite x → 𝟘 < val x → lt zero x ≡ true
+is_above x fine above = true_of_T _ ((lt_iff zero x zero_is.0 fine).1 λ less. above (lin (less & zero_is.1) (reify atom) unfold follows in tt))
+
+is_below : (x : Float) → IsFinite x → val x < 𝟙 → lt x one ≡ true
+is_below x fine below = true_of_T _ ((lt_iff x one fine one_is.0).1 λ less. below (lin (less & one_is.1) (reify atom) unfold follows in tt))
+
+known_map : (In In' Out Out' : ℚ → Type 0) (part : Part) → ((t : ℚ) → In t → In' t) → ((t : ℚ) → Out t → Out' t) → Known In Out part → Known In' Out' part
+known_map In In' Out Out' none f g known = λ t t0 t1. g t (known t t0 t1)
+known_map In In' Out Out' (some (enter, exit)) f g known =
+    (known.0, (λ t low high. f t (known.1 t low high)), (λ t t0 low above. g t (known.2 t t0 low above)), (λ t t1 high below. g t (known.3 t t1 high below)))
+
+mod _ (o c₁ c₂ : Point2 Float) (M D₁ D₂ : ℚ) (top : M ≤ nat (2 ^ 450)) (o_in : Sized M o) (c₁_in : Sized M c₁) (c₂_in : Sized M c₂)
+    (length₁ : IsSideLength (place o) (place c₁) D₁) (length₂ : IsSideLength (place o) (place c₂) D₂)
+    (u₁ u₂ : UnitVec2) (w₁ w₂ gap : Float) (u₁_is : IsUnit2 (gap2 c₁ o) u₁.field-0) (u₂_is : IsUnit2 (gap2 c₂ o) u₂.field-0)
+    (w₁_is : IsHypot (gap2 c₁ o) w₁) (w₂_is : IsHypot (gap2 c₂ o) w₂) (gap_fin : IsFinite gap) (gap_in : Small (val gap) M)
+    (a b : Point2 Float) (a_in : Sized M a) (b_in : Sized M b) where
+  few : 1 // (2 ^ 400) ≤ M
+  few = Sides.few o c₁ M D₁ top o_in c₁_in (Sides.long_side o c₁ D₁ length₁)
+  abbrev e : ℚ
+  e = nat 10 * (1 // (2 ^ 45) * M)
+  abbrev d : ℚ
+  d = nat 8 * (u * M)
+  d0 : 𝟘 ≤ d
+  d0 = lin few (reify atom) unfold follows in tt
+  enough : e + nat 3 * d ≤ cut_limit M
+  enough = lin few (reify atom) unfold follows in tt
+  d_top : d ≤ cut_limit M
+  d_top = lin few (reify atom) unfold follows in tt
+
+  abbrev here : ℚ → Place
+  here = at (place a) (place b)
+
+  -- The place `t` is in the rectangle with its space, or past one of its sides.
+  abbrev In : ℚ → Type 0
+  In t = 𝟘 ≤ D₁ + nat 2 * val gap → 𝟘 ≤ D₂ + nat 2 * val gap → InStrip (val gap) e (place o) (place c₁) D₁ (here t) × InStrip (val gap) e (place o) (place c₂) D₂ (here t)
+  abbrev Out : ℚ → Type 0
+  Out t = PastStrip (val gap) e (place o) (place c₁) D₁ (here t) ⊎ PastStrip (val gap) e (place o) (place c₂) D₂ (here t)
+
+  abbrev part : Part
+  part = inside o gap ((u₁, Ops.◌+◌ w₁ gap) ∷ (u₂, Ops.◌+◌ w₂ gap) ∷ []) a b
+
+  known : Known In Out part
+  known = known_map _ In _ Out part
+      (λ t h full₁ full₂.
+        ( among_in o c₁ M D₁ top o_in c₁_in length₁ (val gap) a b t full₁ h.0.1
+        , among_in o c₂ M D₂ top o_in c₂_in length₂ (val gap) a b t full₂ h.1 ))
+      (λ t h. elim h [
+        | inl (inl never') ↦ absurd never'
+        | inl (inr one') ↦ inl (apart_past o c₁ M D₁ top o_in c₁_in length₁ (val gap) a b t one')
+        | inr two ↦ inr (apart_past o c₂ M D₂ top o_in c₂_in length₂ (val gap) a b t two)
+      ])
+      (side_known o c₂ M D₂ top o_in c₂_in length₂ u₂ w₂ gap u₂_is w₂_is gap_fin gap_in a b a_in b_in _ _ (cut_by o gap a b (some (zero, one)) (u₁, Ops.◌+◌ w₁ gap))
+        (side_known o c₁ M D₁ top o_in c₁_in length₁ u₁ w₁ gap u₁_is w₁_is gap_fin gap_in a b a_in b_in (λ _. Unit) (λ _. ⊥) (some (zero, one))
+          ( ((zero_is.0, one_is.0), lin zero_is.1 (reify atom) unfold follows in tt
+              , (λ less. never (lin (less & zero_is.1 & one_is.1) (reify atom) unfold follows in tt)), lin one_is.1 (reify atom) unfold follows in tt)
+          , (λ _ _ _. tt), (λ _ _ _ above. above (lin zero_is.1 (reify atom) unfold follows in tt)), (λ _ _ _ below. below (lin one_is.1 (reify atom) unfold follows in tt)))))
+
+  wide : {p q : Place} → Near2 d p q → Near2 (cut_limit M) p q
+  wide ((l, h), (l', h')) = ((lin (l & d_top) (reify atom) unfold follows in tt, lin (h & d_top) (reify atom) unfold follows in tt), (lin (l' & d_top) (reify atom) unfold follows in tt, lin (h' & d_top) (reify atom) unfold follows in tt))
+
+  -- The point of the code at the part `s`
+  lerp_at : (s : Float) → IsFinite s → 𝟘 ≤ val s → val s ≤ 𝟙 → Close (lerp2 a b s).x (here (val s)).0 d × Close (lerp2 a b s).y (here (val s)).1 d
+  lerp_at s = lerp_near a b M s few top a_in b_in
+
+  -- ---- Each point of the piece
+
+  mod _ (moving : IsMoving (a, b)) (full₁ : 𝟘 ≤ D₁ + nat 2 * val gap) (full₂ : 𝟘 ≤ D₂ + nat 2 * val gap) (t : ℚ) (t0 : 𝟘 ≤ t) (t1 : t ≤ 𝟙) where
+    abbrev Covered : Piece → Type 0
+    Covered piece = (p : Place) × OnPiece p piece × Near2 (cut_limit M) p (here t)
+    abbrev InBoth : Type 0
+    InBoth = InStrip (val gap) (cut_limit M) (place o) (place c₁) D₁ (here t) × InStrip (val gap) (cut_limit M) (place o) (place c₂) D₂ (here t)
+
+    -- A place of the piece that is near a place in the rectangle
+    in_too : (s : ℚ) → Near2 d (here t) (here s) → In s → InBoth
+    in_too s near is =
+        let (one', two) = is full₁ full₂ in
+        ( in_near o c₁ M D₁ top o_in c₁_in length₁ (val gap) e (cut_limit M) d (here t) (here s) d0 enough near one'
+        , in_near o c₂ M D₂ top o_in c₂_in length₂ (val gap) e (cut_limit M) d (here t) (here s) d0 enough near two )
+    itself_near : Near2 d (here t) (here t)
+    itself_near = ((lin d0 (reify atom) unfold follows in tt, lin d0 (reify atom) unfold follows in tt), (lin d0 (reify atom) unfold follows in tt, lin d0 (reify atom) unfold follows in tt))
+
+    differ : same_point2 a b ≡ false
+    differ = by_way (same_point2 a b) refl
+      where
+        by_way : (c : Bool) → same_point2 a b ≡ c → c ≡ false
+        by_way true is = absurd (moving (same_is a b b_in.0 is))
+        by_way false _ = refl
+
+    -- All of the piece stays.
+    all_stays : (runs : List (List (Point2 Float))) → Has Covered (pieces_of (keep runs a b))
+    all_stays runs = keep_new Covered a b runs differ
+        ( (here t, (t, t0, t1, refl, refl), wide itself_near)
+        , λ a' is. let (x_is, y_is) = same_is a' a a_in.0 is in
+          (here t, (t, t0, t1, ap (λ z. z + (val b.x - z) * t) (sym x_is), ap (λ z. z + (val b.y - z) * t) (sym y_is)), wide itself_near) )
+
+    -- The part before `s` stays.
+    first_stays : (runs : List (List (Point2 Float))) (s : Float) → IsFinite s → 𝟘 < val s → val s ≤ 𝟙 → t ≤ val s → In (val s) → Has Covered (pieces_of (keep runs a (lerp2 a b s))) ⊎ InBoth
+    first_stays runs s s_fin s0 s1 less is = by_way (same_point2 a (lerp2 a b s)) refl
+      where
+        near : Close (lerp2 a b s).x (here (val s)).0 d × Close (lerp2 a b s).y (here (val s)).1 d
+        near = lerp_at s s_fin (ℚ_algebra.total _ _ s0) s1
+        by_way : (c : Bool) → same_point2 a (lerp2 a b s) ≡ c → Has Covered (pieces_of (keep runs a (lerp2 a b s))) ⊎ InBoth
+        by_way true same =
+            let (x_is, y_is) = same_is a (lerp2 a b s) (near.0.0, near.1.0) same in
+            inr (in_too (val s) (first_short _ _ _ (val s) t d x_is t0 less near.0.1, first_short _ _ _ (val s) t d y_is t0 less near.1.1) is)
+        by_way false other =
+            let (r, r0, r1, r_is) = part_of t (val s) t0 less s0 in
+            let point : (a' : Point2 Float) → (val a'.x ≡ val a.x) × (val a'.y ≡ val a.y) → Covered (a', lerp2 a b s) = λ a' (x_is, y_is).
+                (at (place a') (place (lerp2 a b s)) r, (r, r0, r1, refl, refl)
+                  , wide (subst (λ t. Near2 d (at (place a') (place (lerp2 a b s)) r) (here t)) r_is
+                      ( first_near (val a.x) (val a'.x) (val b.x) _ _ (val s) r d x_is refl r0 r1 near.0.1
+                      , first_near (val a.y) (val a'.y) (val b.y) _ _ (val s) r d y_is refl r0 r1 near.1.1 ))) in
+            inl (keep_new Covered a (lerp2 a b s) runs other (point a (refl, refl), λ a' same. point a' (same_is a' a a_in.0 same)))
+
+    -- The part from `s` on stays.
+    last_stays : (runs : List (List (Point2 Float))) (s : Float) → IsFinite s → 𝟘 ≤ val s → val s < 𝟙 → val s ≤ t → In (val s) → Has Covered (pieces_of (keep runs (lerp2 a b s) b)) ⊎ InBoth
+    last_stays runs s s_fin s0 s1 more is = by_way (same_point2 (lerp2 a b s) b) refl
+      where
+        near : Close (lerp2 a b s).x (here (val s)).0 d × Close (lerp2 a b s).y (here (val s)).1 d
+        near = lerp_at s s_fin s0 (ℚ_algebra.total _ _ s1)
+        by_way : (c : Bool) → same_point2 (lerp2 a b s) b ≡ c → Has Covered (pieces_of (keep runs (lerp2 a b s) b)) ⊎ InBoth
+        by_way true same =
+            let (x_is, y_is) = same_is (lerp2 a b s) b b_in.0 same in
+            inr (in_too (val s) (last_short _ _ _ (val s) t d x_is t1 more near.0.1, last_short _ _ _ (val s) t d y_is t1 more near.1.1) is)
+        by_way false other =
+            let (r, r0, r1, r_is) = part_of (t - val s) (𝟙 - val s) (lin more (reify atom) unfold follows in tt) (lin t1 (reify atom) unfold follows in tt) (λ flat. s1 (lin flat (reify atom) unfold follows in tt)) in
+            let point : (l : Point2 Float) → (val l.x ≡ val (lerp2 a b s).x) × (val l.y ≡ val (lerp2 a b s).y) → Covered (l, b) = λ l (x_is, y_is).
+                (at (place l) (place b) r, (r, r0, r1, refl, refl)
+                  , wide (subst (λ t. Near2 d (at (place l) (place b) r) (here t)) (lin r_is (reify atom) unfold follows in tt)
+                      ( last_near (val a.x) (val b.x) _ (val l.x) (val s) r d x_is r0 r1 near.0.1
+                      , last_near (val a.y) (val b.y) _ (val l.y) (val s) r d y_is r0 r1 near.1.1 ))) in
+            inl (keep_new Covered (lerp2 a b s) b runs other (point (lerp2 a b s) (refl, refl), λ l same. point l (same_is l (lerp2 a b s) (near.0.0, near.1.0) same)))
+
+    -- Each point of the piece is near a part that stays, or it is in the rectangle.
+    covered_by : (runs : List (List (Point2 Float))) (part : Part) → Known In Out part → Has Covered (pieces_of (kept_of a b part runs)) ⊎ InBoth
+    covered_by runs none known' = inl (all_stays runs)
+    covered_by runs (some (enter, exit)) (((e_fin, x_fin), e0, apart', x1), inside', _, _) =
+        elim (≤_dec (val enter) t) [
+          | inr early ↦
+            let less : t ≤ val enter = ℚ_algebra.total _ _ early in
+            let above : 𝟘 < val enter = λ low. early (lin (low & t0) (reify atom) unfold follows in tt) in
+            elim (first_stays runs enter e_fin above (lin (order & x1) (reify atom) unfold follows in tt) less (inside' (val enter) (Order.≤_refl ℚ_algebra _) order)) [
+              | inr is ↦ inr is
+              | inl has ↦ inl (after (lt exit one) (cond (lt zero enter) (keep runs a (lerp2 a b enter)) runs) (before (lt zero enter) (is_above enter e_fin above) has))
+            ]
+          | inl from ↦ elim (≤_dec t (val exit)) [
+            | inl to ↦ inr (in_too t itself_near (inside' t from to))
+            | inr late ↦
+              let more : val exit ≤ t = ℚ_algebra.total _ _ late in
+              let below : val exit < 𝟙 = λ high. late (lin (high & t1) (reify atom) unfold follows in tt) in
+              last (cond (lt zero enter) (keep runs a (lerp2 a b enter)) runs) more below
+          ]
+        ]
+      where
+        order : val enter ≤ val exit
+        order = ℚ_algebra.total _ _ apart'
+        before : (c : Bool) → c ≡ true → Has Covered (pieces_of (keep runs a (lerp2 a b enter))) → Has Covered (pieces_of (cond c (keep runs a (lerp2 a b enter)) runs))
+        before true _ h = h
+        before false never' _ = absurd (false≢true never')
+        after : (c : Bool) (now : List (List (Point2 Float))) → Has Covered (pieces_of now) → Has Covered (pieces_of (cond c (keep now (lerp2 a b exit) b) now))
+        after true now h = keep_old Covered (lerp2 a b exit) b now h
+        after false now h = h
+        last : (now : List (List (Point2 Float))) → val exit ≤ t → val exit < 𝟙 → Has Covered (pieces_of (cond (lt exit one) (keep now (lerp2 a b exit) b) now)) ⊎ InBoth
+        last now more below = elim (last_stays now exit x_fin (lin (e0 & order) (reify atom) unfold follows in tt) below more (inside' (val exit) order (Order.≤_refl ℚ_algebra _))) [
+            | inr is ↦ inr is
+            | inl has ↦ inl (by_way (lt exit one) (is_below exit x_fin below) has)
+          ]
+          where
+            by_way : (c : Bool) → c ≡ true → Has Covered (pieces_of (keep now (lerp2 a b exit) b)) → Has Covered (pieces_of (cond c (keep now (lerp2 a b exit) b) now))
+            by_way true _ h = h
+            by_way false never' _ = absurd (false≢true never')
+
+    pub piece_covered : (runs : List (List (Point2 Float))) → Has Covered (pieces_of (kept_of a b part runs)) ⊎ InBoth
+    piece_covered runs = covered_by runs part known
+
+  -- ---- Each point of a part that stays
+
+  -- `q` is near a point of the piece, and it is not deep in the rectangle.
+  abbrev pub IsRight : Place → Type 0
+  IsRight q = ((p : Place) × OnPiece p (a, b) × Near2 (cut_limit M) p q)
+      × (PastStrip (val gap) (cut_limit M) (place o) (place c₁) D₁ q ⊎ PastStrip (val gap) (cut_limit M) (place o) (place c₂) D₂ q)
+
+  -- A point near a place of the piece that is past a side
+  right_by : (q : Place) (t : ℚ) → 𝟘 ≤ t → t ≤ 𝟙 → Near2 d q (here t) → Out t → IsRight q
+  right_by q t t0 t1 near is =
+      ( (here t, (t, t0, t1, refl, refl), back (wide near))
+      , elim is [
+        | inl one' ↦ inl (past_near o c₁ M D₁ top o_in c₁_in length₁ (val gap) e (cut_limit M) d q (here t) d0 enough near one')
+        | inr two ↦ inr (past_near o c₂ M D₂ top o_in c₂_in length₂ (val gap) e (cut_limit M) d q (here t) d0 enough near two)
+      ] )
+    where
+      back : Near2 (cut_limit M) q (here t) → Near2 (cut_limit M) (here t) q
+      back ((l, h), (l', h')) = ((lin h (reify atom) unfold follows in tt, lin l (reify atom) unfold follows in tt), (lin h' (reify atom) unfold follows in tt, lin l' (reify atom) unfold follows in tt))
+
+  mod _ (P : Piece → Type 0) (fits : (piece : Piece) → ((q : Place) → OnPiece q piece → IsRight q) → P piece) where
+    -- What `extended` can add for a start `l` and an end `m`
+    abbrev Adds : (l m : Point2 Float) → Type 0
+    Adds l m = P (l, m) × ((p : Point2 Float) → same_point2 p l ≡ true → P (p, m))
+
+    adds : (l m : Point2 Float) → IsFinite l.x × IsFinite l.y → ((p : Point2 Float) → (val p.x ≡ val l.x) × (val p.y ≡ val l.y) → (q : Place) → OnPiece q (p, m) → IsRight q) → Adds l m
+    adds l m l_fin right = (fits (l, m) (right l (refl, refl)), λ p same. fits (p, m) (right p (same_is p l l_fin same)))
+
+    all_right : ((t : ℚ) → 𝟘 ≤ t → t ≤ 𝟙 → Out t) → Adds a b
+    all_right out = adds a b a_in.0 λ p (x_is, y_is) q (r, r0, r1, qx_is, qy_is).
+        right_by q r r0 r1
+          ( first_near' q.0 (val a.x) (val p.x) (val b.x) r x_is qx_is, first_near' q.1 (val a.y) (val p.y) (val b.y) r y_is qy_is ) (out r r0 r1)
+      where
+        first_near' : (q A A' B r : ℚ) → A' ≡ A → q ≡ A' + (B - A') * r → Small (q - (A + (B - A) * r)) d
+        first_near' q A A' B r is q_is =
+            let all = q_is ∙ ap (λ z. z + (B - z) * r) is in (lin (all & d0) (reify atom) unfold follows in tt, lin (all & d0) (reify atom) unfold follows in tt)
+
+    first_right : (s : Float) → IsFinite s → 𝟘 ≤ val s → val s ≤ 𝟙 → ((t : ℚ) → 𝟘 ≤ t → t ≤ val s → Out t) → Adds a (lerp2 a b s)
+    first_right s s_fin s0 s1 out = adds a (lerp2 a b s) a_in.0 λ p (x_is, y_is) q (r, r0, r1, qx_is, qy_is).
+        let less : r * val s ≤ val s = lin (r1 ✕ s0) (reify atom) unfold follows in tt in
+        let from : 𝟘 ≤ r * val s = lin (r0 ✕ s0) (reify atom) unfold follows in tt in
+        right_by q (r * val s) from (lin (less & s1) (reify atom) unfold follows in tt)
+          ( moved _ _ _ qx_is (first_near (val a.x) (val p.x) (val b.x) _ _ (val s) r d x_is refl r0 r1 near.0.1)
+          , moved _ _ _ qy_is (first_near (val a.y) (val p.y) (val b.y) _ _ (val s) r d y_is refl r0 r1 near.1.1) ) (out (r * val s) from less)
+      where
+        near : Close (lerp2 a b s).x (here (val s)).0 d × Close (lerp2 a b s).y (here (val s)).1 d
+        near = lerp_at s s_fin s0 s1
+        moved : (q q' h : ℚ) → q ≡ q' → Small (q' - h) d → Small (q - h) d
+        moved q q' h is (low, high) = (lin (low & is) (reify atom) unfold follows in tt, lin (high & is) (reify atom) unfold follows in tt)
+
+    last_right : (s : Float) → IsFinite s → 𝟘 ≤ val s → val s ≤ 𝟙 → ((t : ℚ) → t ≤ 𝟙 → val s ≤ t → Out t) → Adds (lerp2 a b s) b
+    last_right s s_fin s0 s1 out = adds (lerp2 a b s) b (near.0.0, near.1.0) λ p (x_is, y_is) q (r, r0, r1, qx_is, qy_is).
+        let rest : 𝟘 ≤ 𝟙 - val s = lin s1 (reify atom) unfold follows in tt in
+        let less : val s + (𝟙 - val s) * r ≤ 𝟙 = lin (r1 ✕ rest) (reify atom) unfold follows in tt in
+        let from : val s ≤ val s + (𝟙 - val s) * r = lin (r0 ✕ rest) (reify atom) unfold follows in tt in
+        right_by q (val s + (𝟙 - val s) * r) (lin (from & s0) (reify atom) unfold follows in tt) less
+          ( moved _ _ _ qx_is (last_near (val a.x) (val b.x) _ (val p.x) (val s) r d x_is r0 r1 near.0.1)
+          , moved _ _ _ qy_is (last_near (val a.y) (val b.y) _ (val p.y) (val s) r d y_is r0 r1 near.1.1) ) (out _ less from)
+      where
+        near : Close (lerp2 a b s).x (here (val s)).0 d × Close (lerp2 a b s).y (here (val s)).1 d
+        near = lerp_at s s_fin s0 s1
+        moved : (q q' h : ℚ) → q ≡ q' → Small (q' - h) d → Small (q - h) d
+        moved q q' h is (low, high) = (lin (low & is) (reify atom) unfold follows in tt, lin (high & is) (reify atom) unfold follows in tt)
+
+    right_after : (part : Part) → Known In Out part → (runs : List (List (Point2 Float))) → Each P (pieces_of runs) → Each P (pieces_of (kept_of a b part runs))
+    right_after none out runs all = keep_each P a b runs (all_right out) all
+    right_after (some (enter, exit)) (((e_fin, x_fin), e0, apart', x1), _, starts, ends) runs all = after (lt exit one) refl (before (lt zero enter) refl)
+      where
+        order : val enter ≤ val exit
+        order = ℚ_algebra.total _ _ apart'
+        before : (c : Bool) → lt zero enter ≡ c → Each P (pieces_of (cond c (keep runs a (lerp2 a b enter)) runs))
+        before true is =
+            let above : 𝟘 < val enter = λ low. (lt_iff zero enter zero_is.0 e_fin).0 (T_of_true _ is) (lin (low & zero_is.1) (reify atom) unfold follows in tt) in
+            keep_each P a (lerp2 a b enter) runs (first_right enter e_fin e0 (lin (order & x1) (reify atom) unfold follows in tt) λ t t0 low. starts t t0 low above) all
+        before false _ = all
+        after : (c : Bool) → lt exit one ≡ c → {now : List (List (Point2 Float))} → Each P (pieces_of now) → Each P (pieces_of (cond c (keep now (lerp2 a b exit) b) now))
+        after true is {now} all =
+            let below : val exit < 𝟙 = λ high. (lt_iff exit one x_fin one_is.0).0 (T_of_true _ is) (lin (high & one_is.1) (reify atom) unfold follows in tt) in
+            keep_each P (lerp2 a b exit) b now (last_right exit x_fin (lin (order & e0) (reify atom) unfold follows in tt) x1 λ t t1 high. ends t t1 high below) all
+        after false _ all = all
+
+    pub piece_right : (runs : List (List (Point2 Float))) → Each P (pieces_of runs) → Each P (pieces_of (kept_of a b part runs))
+    piece_right = right_after part known

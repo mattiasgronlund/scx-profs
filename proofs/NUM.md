@@ -117,7 +117,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
   period 2, gives no [2.5, 3]). Only tests call it.
 - `Extent1d::contains_periodic_value`: 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-boolean` and `scx-local` call it with angles, where this cannot
-  occur. For an interval longer than the period, the distance to the maximum can be below -period.
+  occur. For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
+  wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. No clause says what `contained: false` means, and the contract
+  of `are_disjoint_periodic` is only the formula of the code.
 - `ParamDomain::negated`: "exact" is false by a rounding (the end is a rounded sum). `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
   extreme periods.
 - `Extent1d::snap_value` gives 5 for [0, 1], v = 5 and a tolerance that is negative or NaN, and with a tolerance above half of the length it can take the farther end.
@@ -175,9 +177,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, and 1e-103 gives `NotFinite`.
   - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
     `rect_of_aspect` refuses the finite edge (1e155, 0, 0).
-- `Matrix::jacobi` (repeated with the real Rust code): `is_zero((h.abs() + g) - h.abs())` is true for each entry below about 1e-14, thus `t = x / h` can be very large. A 5x5
-  matrix with entries below 1.7e-8 (the block [[2e-12, 1e-14], [1e-14, 2.0000000000000004e-12]] and a 3x3 block that needs four sweeps) gives `Ok` with the values
-  +-0.2476. For 3 rows the accuracy is proved (`JacobiResult`) with the condition `Gentle`, which is proved for at most three sweeps. No bad case with 3 rows is known.
+- `Matrix::jacobi`: repaired on SCX `main` (#970). The old test `is_zero((h.abs() + g) - h.abs())` was true for each entry below about 1e-14, thus a
+  5x5 matrix with entries below 1.7e-8 gave `Ok` with the values +-0.2476. The new test is `h.abs() + g == h.abs()`. For 3 rows and entries of at most
+  2^437, `JacobiResult` now limits `A V - V D` and `VᵀV - I` without a condition on the rotations. There is no limit for the error of an eigenvalue.
 - `Matrix::eigen_system_jacobi` stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
   wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). `ALGO.md` has the cases for `geom/fit.rs`.
 - `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it.
@@ -258,7 +260,8 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   allocation can fail at each time. `ordered_solve/specs/Results.antt` says what each other result means.
 - The full line as the result: repaired in `taylor` (the product, `sqrt_tm`, `recip`, `/`, `from_poly` and `from_points`: the contracts fix the case,
   the coefficients and how the remainder is made; `specs/Witness.antt` refuses the full line for small examples) and for `sqrt` of `Ivl` in `series` (`RootEnds`).
-  No contract limits the width of a result. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
+  No contract of `taylor` or `series` limits the width of a result. `Trig::sin_cos` for `Ivl` in `trig` does: for finite ends in order that are at most `M` in size, the sine
+  and the cosine are finite, in order, and at most `(1 + M) / 2^48` wider than the argument. The law refuses [-1, 1] for each point whose size is less than 2^49 - 1. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
   those that `wide` makes from the two function values, finite and from -1 to 4 or from -1 to 2 (`ArcLimits`, `QuarterLimits`). So is `exact_radius_nearest` in `arcs2d`, where the tries were not connected to the code.
 - Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
 - `wrapped_anywhere` (`ranges`) permits another place in the interval than the exact one.
@@ -299,10 +302,11 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 - `affine`: open are `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding.
 - `ranges`: open are `wrap` between 2^50 and 2^52 periods (to 2^50 the answer is in the interval: `wrapped_inside`; just above 2^52 that is false:
   `outside_counterexample`), and results that overflow.
-- `sv_decompose`: the text here is the one before #950, and no promise connects `U`, `w` and `V` to the matrix. For the text of #950, a proof that is not in this
-  repository yet has all steps. On exact numbers they give `A = U diag(w) V^T` with orthonormal columns if each value converged. Open there: the rounding errors
-  and the convergence.
-- `ordered_solve`: the two storages refuse the same entries (`Marks.antt`). Open: that they have a solution for the same matrices, as the doc comment of `Dense`
+- `sv_decompose`: the text is that of #950, which is on SCX `main`. The contract has all steps from the matrix to `U`, `w` and `V`. On exact numbers they give
+  `A = U diag(w) V^T` with orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence.
+- `ordered_solve`: `specs/Halves.antt` says which entries each storage reads: `Band` reads the upper half, `Dense` reads the lower half, and `BlockNormal` reads a set that depends
+  on the owners. `BlockNormal` does not read an entry with a shared row and an inner column. `OneOfTwo` proves that no storage loses an entry of a caller who adds both halves.
+- `ordered_solve`: `Band` and `Dense` refuse the same entries (`Marks.antt`). `BlockNormal` also refuses a 0 outside the matrix; https://github.com/tangency-labs/scx/pull/1070 repairs this. Open: that they have a solution for the same matrices, as the doc comment of `Dense`
   says; 2,000,000 random cases show no difference. `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
