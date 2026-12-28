@@ -31,7 +31,6 @@ UNIT = Unit(
     # - Finite points: `check_finite` in `check_net` of `new`, and `check_finite(&points, NotFinite)` of `from_homogeneous`.
     # - Finite products: `check_finite(&weighted, WeightedNotFinite)` of `new`, and `check_net` of `from_homogeneous`.
     # - Weights that are finite and above 0: `check_weights` in the two.
-    # Its invariant `short` is a fact of `Vec`: a length is a `usize`. The contract of `KnotVector` in the crate `knots` does not say it.
     # `from_valid_parts` and `set_point` are only for the crate, and they check nothing: their callers must give the same.
     structs={("lib", "NurbsSurface"): "surface", ("lib", "Rational"): "surface"},
     enums={("lib", "ParamAxis"): "surface"},
