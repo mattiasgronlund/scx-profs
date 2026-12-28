@@ -14,7 +14,7 @@ FRAME2 = ("new", "from_axis", "moved_to", "origin", "x", "y")
 # The functions of `Affine` that `crates/scx-algo/src/geom` does not call
 REST = (
     "reflection", "into_plane_frame", "uniform_scaling", "apply_line", "pivot_displacement",
-    "axis_lengths", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
+    "axis_lengths", "keeps_sizes", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
 
 )
 OPERATORS = ("Add", "Sub", "Mul", "Div")
@@ -109,14 +109,12 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`"),
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "fn <Vec3 as AxisDirection>::canonical_axis_direction"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "trait AxisDirection"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
-        ("lib", "const TURN_ROUNDINGS"): "`Affine::keeps_sizes` uses it. It has the value `MaybeNan::new(4.0 * f64::EPSILON)`",
     },
     complete=("frame",),
     # `exponents_in_range` has a predicate for each call of an operator of `Wide` on the way of `inverse_wide`: the sums of that call are in range.
