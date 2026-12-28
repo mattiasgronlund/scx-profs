@@ -1,0 +1,215 @@
+-- What `seams` and the functions that it calls return: the bounds of all that is between the two sides of the lines of a closed net.
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.mass_strip.types use Dir, ParamAxis, past-seam-Extent2d as Extent2d
+from Rattle.ranges.types use ParamDomain
+from Rattle.ranges.specs.Formulas use period
+from Rattle.mass_sum.specs.Bounds use Pads
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
+from RattleFloats.Support.Numbers use T
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option, none, some
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use AtMostQ, Holds, HoldsQ
+from Rattle.interval.specs.Rounded use Multiplies, Whole
+from Rattle.interval.types use Ivl
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp
+from Rattle.mass_strip.types use past-seam-Axis as Axis, past-seam-Extent3d as Extent3d, past-seam-Flux as Flux, past-seam-Point3 as Point3
+from RattleFloats.Ieee use binary64
+from Rattle.mass_strip.specs.Passed use Longest, Point, Runs, Slipped, Taylor, near, nil
+from Rattle.mass_strip.specs.Vectors use Vector
+from Rattle.mass_strip.types use past-Patch as Patch, past-Point2 as Point2
+from RattleFloats.Ieee use Float, eq, inf, lt
+from reals.Dedekind use ℝ
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use abs, nat, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub twice_of : ℚ → ℚ
+twice_of p = p + p
+
+abbrev pub square_of : ℚ → ℚ
+square_of p = p * p
+
+-- ---- `speeds`
+
+-- A coefficient of the formula of `q` at any place of the box
+abbrev pub OfBox : (F : Point2 → ℝ → ℝ → Taylor) (u v : Ivl) (q : Patch) (i j : ℕ) → Vector → Type 1
+OfBox F u v q i j d = (a : ℝ) × (b : ℝ) × Holds u a × Holds v b × (d ≡ F (near q) a b i j)
+
+abbrev pub Quickens : (F : Point2 → ℝ → ℝ → Taylor) (u v : Ivl) → Ivl × Ivl → Patch → Ivl × Ivl → Type 1
+Quickens F u v (a, b) q (c, d) =
+    ((r : Ivl) × Longest (OfBox F u v q 1 0) r × Joins a r c) × ((r : Ivl) × Longest (OfBox F u v q 0 1) r × Joins b r d)
+
+-- The two bounds are for the formula of each patch that the box meets, over all of the box. Where the patches cannot be read, they are whole.
+abbrev pub IsSpeeds : (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (at out : List Ivl) → Type 1
+IsSpeeds F Parts (u ∷ v ∷ []) (a ∷ b ∷ []) =
+    Lift {0, 1} (Whole a × Whole b) ⊎ ((parts : List Patch) × Parts u v parts × Runs (Quickens F u v) (nil, nil) parts (a, b))
+IsSpeeds _ _ _ _ = Lift ⊥
+
+-- ---- `reach`
+
+abbrev pub coord : Axis → Point3 → Float
+coord axis p = elim axis [ Axis.X ↦ p.x | Axis.Y ↦ p.y | Axis.Z ↦ p.z ]
+
+-- Each number between the two coordinates of the box is `r` from the plane of the field, at most.
+abbrev pub HoldsReach : Extent3d → Flux → Float → Type 0
+HoldsReach b f r = IsFinite (coord f.axis b.lo) → IsFinite (coord f.axis b.hi) → IsFinite f.at → (z : ℚ) → val (coord f.axis b.lo) ≤ z → z ≤ val (coord f.axis b.hi)
+    → AtMostQ r (abs (z - val f.at))
+
+-- ---- The next double
+
+abbrev pub NextUp : Float → Float → Type 0
+NextUp x r = (n : Float) × IsNextUp binary64 x n × (r ≡ forget_nan_bits n)
+
+abbrev pub NextDown : Float → Float → Type 0
+NextDown x r = (n : Float) × IsNextDown binary64 x n × (r ≡ forget_nan_bits n)
+
+-- ---- `seams`
+
+-- A premise on the length of a list of lines: the product of two such lengths is exact as a double.
+abbrev pub Few : List Float → Type 0
+Few l = length l ≤ℕ 2 ^ 26
+
+pub record Sweep : Type 0 where
+  pub area : Ivl
+  pub wide_u : Ivl
+  pub wide_v : Ivl
+
+abbrev pub starts : Sweep
+starts = record { area = nil; wide_u = nil; wide_v = nil }
+
+abbrev pub in_order : {A : Type 0} (first : Bool) (x y : A) → List A
+in_order first x y = cond first (x ∷ y ∷ []) (y ∷ x ∷ [])
+
+-- What the slit of the line `c` between `a` and `b` adds. `first` is true for a line of `u`.
+pub record Slits (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (first : Bool) (pad c a b : Float) (s t : Sweep) : Type 1 where
+  pub line : Ivl
+  pub across : Ivl
+  pub along : Ivl
+  pub fast : Ivl
+  pub slow : Ivl
+  pub gap : Ivl
+  pub sheet : Ivl
+  pub from_ : Ivl
+  pub to : Ivl
+  pub run : Ivl
+  pub part : Ivl
+  pub at : Point c line
+  pub pads : Pads line pad across
+  pub between : (along.lo ≡ a) × (along.hi ≡ b)
+  pub speeds : IsSpeeds F Parts (in_order first across along) (in_order first fast slow)
+  pub gap_is : Slipped pad fast gap
+  pub sheet_is : Multiplies gap slow sheet
+  pub begins_at : Point a from_
+  pub ends_at : Point b to
+  pub run_is : SubsQ to from_ run
+  pub part_is : Multiplies sheet run part
+  pub area : AddsQ s.area part t.area
+  pub wide : cond first (Joins s.wide_u gap t.wide_u × (t.wide_v ≡ s.wide_v)) (Joins s.wide_v gap t.wide_v × (t.wide_u ≡ s.wide_u))
+
+-- One pair of neighbours
+abbrev pub OnPair : (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (first : Bool) (pad c : Float) → Sweep → List Float → Sweep → Type 1
+OnPair F Parts first pad c s (a ∷ b ∷ []) t = Slits F Parts first pad c a b s t
+OnPair F Parts first pad c s _ t = Lift (s ≡ t)
+
+abbrev pub pairs : List Float → List (List Float)
+pairs [] = []
+pairs (a ∷ l) = from_first a l
+  where
+    from_first : Float → List Float → List (List Float)
+    from_first a [] = []
+    from_first a (b ∷ l) = (a ∷ b ∷ []) ∷ from_first b l
+
+abbrev pub inside : (lo hi : Float) → List Float → List Float
+inside lo hi [] = []
+inside lo hi (x ∷ l) = cond (lt lo x && lt x hi) (x ∷ inside lo hi l) (inside lo hi l)
+
+-- The ends of the pieces of a line: `lo`, the lines of the other direction between, and `hi`
+abbrev pub ends_of : (along : List Float) (lo hi : Float) → List Float
+ends_of along lo hi = lo ∷ (inside lo hi along ++ (hi ∷ []))
+
+abbrev pub OnLine : (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (first : Bool) (pad : Float) (ends : List Float) → Sweep → Float → Sweep → Type 1
+OnLine F Parts first pad ends s c t = Runs (OnPair F Parts first pad c) s (pairs ends) t
+
+-- All lines of one direction. A pad of 0 adds nothing.
+abbrev pub OnSide : (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (first : Bool) (pad : Float) (across along : List Float) (range : Float × Float)
+    → Sweep → Sweep → Type 1
+OnSide F Parts first pad across along range s t =
+    cond (eq pad (lit 0)) (Lift (s ≡ t)) (Runs (OnLine F Parts first pad (ends_of along range.0 range.1)) s across t)
+
+abbrev pub low : Extent2d → Float × Float
+low uv = (uv.lo.0, uv.hi.0)
+
+abbrev pub high : Extent2d → Float × Float
+high uv = (uv.lo.1, uv.hi.1)
+
+-- The corner of a hole: the square of the two steps together
+abbrev pub HoldsCap : (gu gv corner : Ivl) → Type 0
+HoldsCap gu gv corner = (a b : ℚ) → HoldsQ gu a → HoldsQ gv b → HoldsQ corner ((a + b) * (a + b))
+
+pub record Crossed (n : ℕ) (s : Sweep) (area : Ivl) : Type 0 where
+  pub corner : Ivl
+  pub count : Ivl
+  pub part : Ivl
+  pub cap : HoldsCap s.wide_u s.wide_v corner
+  pub count_is : HoldsQ count (nat n)
+  pub part_is : Multiplies corner count part
+  pub all : AddsQ s.area part area
+
+pub record Swept (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (Slips : Dir → Float × Float → Float → Type 0)
+    (Tall : Extent2d → Extent3d → Type 0) (Lines : Dir → Float → Float → List Float → Type 0) (flux : Flux) (uv : Extent2d) (pad_u pad_v : Float) (area : Ivl) (far : Float) : Type 1 where
+  pub box : Extent3d
+  pub tall : Tall uv box
+  pub lines_u : List Float
+  pub lines_v : List Float
+  pub few_u : Few lines_u
+  pub few_v : Few lines_v
+  pub u0 : Float
+  pub u1 : Float
+  pub v0 : Float
+  pub v1 : Float
+  pub before_u : NextDown uv.lo.0 u0
+  pub after_u : NextUp uv.hi.0 u1
+  pub before_v : NextDown uv.lo.1 v0
+  pub after_v : NextUp uv.hi.1 v1
+  pub all_u : Lines Dir.U u0 u1 lines_u
+  pub all_v : Lines Dir.V v0 v1 lines_v
+  pub middle : Sweep
+  pub last : Sweep
+  pub over_u : OnSide F Parts true pad_u lines_u lines_v (high uv) starts middle
+  pub over_v : OnSide F Parts false pad_v lines_v lines_u (low uv) middle last
+  pub crossed : Crossed (length lines_u *ℕ length lines_v) last area
+  pub over : Float
+  pub over_is : HoldsReach box flux over
+  pub far_from : Ivl
+  pub far_one : Ivl
+  pub far_all : Ivl
+  pub far_at : Point over far_from
+  pub far_u : AddsQ far_from last.wide_u far_one
+  pub far_v : AddsQ far_one last.wide_v far_all
+  pub far_is : far ≡ far_all.hi
+
+pub data Seams (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (Domain : ParamAxis → ParamDomain) (Covers : Extent2d → Type 0)
+    (Slips : Dir → Float × Float → Float → Type 0) (Tall : Extent2d → Extent3d → Type 0) (Lines : Dir → Float → Float → List Float → Type 0) (flux : Flux)
+    : (pad_u pad_v : Float) (area : Ivl) (far : Float) → Type 1 where
+  -- The surface has no copies.
+  single : period (Domain ParamAxis.U) ≡ none → period (Domain ParamAxis.V) ≡ none → Seams F Parts Domain Covers Slips Tall Lines flux (lit 0) (lit 0) nil (lit 0)
+  -- The two sides of each line agree exactly.
+  exact : {uv : Extent2d} {pad_u pad_v : Float} → Covers uv → Slips Dir.U (low uv) pad_u → Slips Dir.V (high uv) pad_v → T (eq pad_u (lit 0)) → T (eq pad_v (lit 0))
+      → Seams F Parts Domain Covers Slips Tall Lines flux (lit 0) (lit 0) nil (lit 0)
+  -- No bound
+  all : {area : Ivl} → Whole area → Seams F Parts Domain Covers Slips Tall Lines flux (inf false) (inf false) area (inf false)
+  swept : {uv : Extent2d} {pad_u pad_v far : Float} {area : Ivl} → Covers uv → Slips Dir.U (low uv) pad_u → Slips Dir.V (high uv) pad_v
+      → Swept F Parts Slips Tall Lines flux uv pad_u pad_v area far → Seams F Parts Domain Covers Slips Tall Lines flux pad_u pad_v area far
+
+abbrev pub IsSeams : (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (Domain : ParamAxis → ParamDomain) (Covers : Extent2d → Type 0)
+    (Slips : Dir → Float × Float → Float → Type 0) (Tall : Extent2d → Extent3d → Type 0) (Lines : Dir → Float → Float → List Float → Type 0) (flux : Flux)
+    (out : List Float × Ivl × Float) → Type 1
+IsSeams F Parts Domain Covers Slips Tall Lines flux out =
+    (pad_u : Float) × (pad_v : Float) × (out.0 ≡ (pad_u ∷ pad_v ∷ [])) × Seams F Parts Domain Covers Slips Tall Lines flux pad_u pad_v out.1 out.2

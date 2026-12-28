@@ -1,0 +1,220 @@
+-- The laws `CallHalf` and `OneOfTwo` of `specs/Halves.antt`
+from RattleGenerated.Prelude use None, Option, Some, ThisTarget
+mod Calls ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.ordered_solve.crate.proofs.Keeping use gather_no, gather_up, gather_yes
+from Rattle.ordered_solve.crate.proofs.Pairs use outside_same
+from Rattle.ordered_solve.crate.proofs.Picking use same_test
+from Rattle.ordered_solve.crate.proofs.Splitting use block_half
+from Rattle.ordered_solve.crate.proofs.Sums use same_pair_key
+from Rattle.ordered_solve.specs.Blocks use Key, gather, key_cmp, owner_of
+from Rattle.ordered_solve.specs.Contracts use BlockAdds, doubles, in_range, zero
+from Rattle.ordered_solve.specs.Halves use CallHalf, Mirrored, OneOfTwo, block_owners, block_reads, is_pair, kept, paired, put_reads, reads_by, stored
+from Rattle.ordered_solve.specs.Marks use BlockPuts, Put
+from Rattle.ordered_solve.types use BlockNormal, Storage
+from Rattle.std.specs.Collections.BTree use Ascends, altered, keys, pick
+from RattleFloats.Ieee use Float, eq
+from RattleLanguage.Options use any
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One of the two
+
+one_read : (own : List (Option ℕ)) (r s : ℕ) → (block_reads own (r, s) || block_reads own (s, r)) ≡ true
+one_read own r s = by (owner_of own r) (owner_of own s) where
+  by : (o o' : Option ℕ) → (reads_by o o' (r, s) || reads_by o' o (s, r)) ≡ true
+  by None None = grind only tt
+  by None (Some _) = refl
+  by (Some _) None = refl
+  by (Some _) (Some _) = grind only tt
+
+both_read : (own : List (Option ℕ)) (r s : ℕ) → (block_reads own (r, s) && block_reads own (s, r)) ≡ true → r ≡ s
+both_read own r s = by (owner_of own r) (owner_of own s) where
+  by : (o o' : Option ℕ) → (reads_by o o' (r, s) && reads_by o' o (s, r)) ≡ true → r ≡ s
+  by None None is = let up : r ≤ s = grind only is in let down : s ≤ r = grind only is in omega only (up, down)
+  by None (Some _) is = grind only is
+  by (Some _) None is = grind only is
+  by (Some _) (Some _) is = let up : r ≤ s = grind only is in let down : s ≤ r = grind only is in omega only (up, down)
+
+pub one_of_two : OneOfTwo
+one_of_two (Storage.Band m) r s v v' =
+    (grind only tt, λ there is. let up : r ≤ s = grind only (there, is) in let down : s ≤ r = grind only (there, is) in omega only (up, down))
+one_of_two (Storage.Dense m) r s v v' =
+    (grind only tt, λ there is. let up : r ≤ s = grind only (there, is) in let down : s ≤ r = grind only (there, is) in omega only (up, down))
+one_of_two (Storage.Blocks m) r s v v' =
+    let own = block_owners m in
+    let one = one_read own r s in
+    (grind only one, λ there is. both_read own r s (grind only (there, is)))
+
+-- ---- The keys of the map after the calls
+
+key_new : (f : Key → Bool) (k : Key) (z : Float) (l : List (Key × Float)) → any f (keys (altered (key_cmp k) (Some (k, z)) (Some z) l)) ≡ (f k || any f (keys l))
+key_new f k z [] = refl
+key_new f k z (e ∷ l) = by (key_cmp k e.0) refl (key_new f k z l) where
+  by : (c : Ordering) → key_cmp k e.0 ≡ c → any f (keys (altered (key_cmp k) (Some (k, z)) (Some z) l)) ≡ (f k || any f (keys l))
+      → any f (keys (pick c ((k, z) ∷ e ∷ l) ((e.0, z) ∷ l) (e ∷ altered (key_cmp k) (Some (k, z)) (Some z) l))) ≡ (f k || any f (keys (e ∷ l)))
+  by Less is later = refl
+  by Equal is later = let same : f k ≡ f e.0 = ap f (same_pair_key k e.0 is) in grind only same
+  by Greater is later = grind only later
+
+abbrev stores : ℕ → Put → Bool
+stores n p = in_range n p.0 p.1 && not (eq p.2 zero)
+
+abbrev has : (n : ℕ) (f : Key → Bool) → Put → Bool
+has n f p = f (p.0, p.1) && stores n p
+
+keys_after : (f : Key → Bool) (l : List Put) (a b : BlockNormal) → BlockPuts l a b → any f (keys b.entries) ≡ (any f (keys a.entries) || any (has (length a.owner) f) l)
+keys_after f [] a b is = ap (λ m. any f (keys m.entries)) is ∙ grind only tt
+keys_after f ((r, s, v) ∷ l) a b (m, (owner_is, _, off, on), puts) =
+    keys_after f l m b puts ∙ (λ i. any f (keys m.entries) || any (has (length (owner_is i)) f) l) ∙ by (stores (length a.owner) (r, s, v)) refl
+  where
+    rest : Bool
+    rest = any (has (length a.owner) f) l
+    by : (t : Bool) → stores (length a.owner) (r, s, v) ≡ t → (any f (keys m.entries) || rest) ≡ (any f (keys a.entries) || ((f (r, s) && stores (length a.owner) (r, s, v)) || rest))
+    by false is = let one : any f (keys m.entries) ≡ any f (keys a.entries) = ap (λ e. any f (keys e)) (off is) in grind only (one, is)
+    by true is = let one = ap (λ e. any f (keys e)) (on is) ∙ key_new f (r, s) _ a.entries in grind only (one, is)
+
+-- ---- The calls that are read
+
+mod _ (own : List (Option ℕ)) (n : ℕ) where
+  abbrev test : Put → Bool
+  test (r, s, v) = block_reads own (r, s) || not (in_range n r s)
+
+  abbrev part : List (Key × Float) → List (Key × Float)
+  part = kept (λ e. block_reads own e.0)
+
+  abbrev Like : (a a' : BlockNormal) → Type 0
+  Like a a' =
+      (length a.owner ≡ n) × (a.owner ≡ a'.owner) × (a.invalid_shape ≡ a'.invalid_shape)
+      × (part a.entries ≡ part a'.entries) × Ascends key_cmp a.entries × Ascends key_cmp a'.entries
+
+  ascends_add : (r s : ℕ) (v : Float) (a b : BlockNormal) → BlockAdds r s v a b → Ascends key_cmp a.entries → Ascends key_cmp b.entries
+  ascends_add r s v a b (_, _, off, on) up = by (stores (length a.owner) (r, s, v)) refl where
+    by : (t : Bool) → stores (length a.owner) (r, s, v) ≡ t → Ascends key_cmp b.entries
+    by false is = subst (Ascends key_cmp) (sym (off is)) up
+    by true is = subst (Ascends key_cmp) (sym (on is)) (gather_up doubles (r, s) v a.entries up)
+
+  both_get : (r s : ℕ) (v : Float) (a a' b b' : BlockNormal) → test (r, s, v) ≡ true → Like a a' → BlockAdds r s v a b → BlockAdds r s v a' b' → Like b b'
+  both_get r s v a a' b b' read (long, owner_is, mark_is, same, up, up') adds adds' =
+      let (owner_, mark_, off, on) = adds in
+      let (owner_', mark_', off', on') = adds' in
+      ( ap length owner_ ∙ long, owner_ ∙ owner_is ∙ sym owner_'
+      , mark_ ∙ (λ i. mark_is i || not (in_range (length (owner_is i)) r s)) ∙ sym mark_'
+      , by (stores (length a.owner) (r, s, v)) refl, ascends_add r s v a b adds up, ascends_add r s v a' b' adds' up' )
+    where
+      there : stores (length a'.owner) (r, s, v) ≡ stores (length a.owner) (r, s, v)
+      there = λ i. stores (length (sym owner_is i)) (r, s, v)
+      by : (t : Bool) → stores (length a.owner) (r, s, v) ≡ t → part b.entries ≡ part b'.entries
+      by false is = ap part (adds.2 is) ∙ same ∙ sym (ap part (adds'.2 (there ∙ is)))
+      by true is =
+          let in_ : in_range n r s ≡ true = (λ i. in_range (sym long i) r s) ∙ grind only is in
+          let yes_ : block_reads own (r, s) ≡ true = grind only (read, in_) in
+          ap part (adds.3 is) ∙ gather_yes doubles (r, s) v a.entries (block_reads own) yes_ up ∙ ap (gather doubles (r, s) v) same
+          ∙ sym (ap part (adds'.3 (there ∙ is)) ∙ gather_yes doubles (r, s) v a'.entries (block_reads own) yes_ up')
+
+  one_gets : (r s : ℕ) (v : Float) (a a' b : BlockNormal) → test (r, s, v) ≡ false → Like a a' → BlockAdds r s v a b → Like b a'
+  one_gets r s v a a' b read (long, owner_is, mark_is, same, up, up') adds =
+      let (owner_, mark_, off, on) = adds in
+      let in_ : in_range (length a.owner) r s ≡ true = (λ i. in_range (long i) r s) ∙ grind only read in
+      ( ap length owner_ ∙ long, owner_ ∙ owner_is, mark_ ∙ (λ i. a.invalid_shape || not (in_ i)) ∙ stays a.invalid_shape ∙ mark_is
+      , by (stores (length a.owner) (r, s, v)) refl, ascends_add r s v a b adds up, up' )
+    where
+      stays : (o : Bool) → (o || false) ≡ o
+      stays true = refl
+      stays false = refl
+      by : (t : Bool) → stores (length a.owner) (r, s, v) ≡ t → part b.entries ≡ part a'.entries
+      by false is = ap part (adds.2 is) ∙ same
+      by true is = ap part (adds.3 is) ∙ gather_no doubles (r, s) v a.entries (block_reads own) (grind only read) ∙ same
+
+  calls : (l : List Put) (a a' b b' : BlockNormal) → Like a a' → BlockPuts l a b → BlockPuts (kept test l) a' b' → Like b b'
+  calls [] a a' b b' like one two = subst (λ b. Like b b') (sym one) (subst (Like a) (sym two) like)
+  calls ((r, s, v) ∷ l) a a' b b' like (m, adds, puts) puts' = by (λ m' near rest. calls l m m' b b' near puts rest) (test (r, s, v)) refl puts'
+    where
+      by : ((m' : BlockNormal) → Like m m' → BlockPuts (kept test l) m' b' → Like b b') → (t : Bool) → test (r, s, v) ≡ t
+          → BlockPuts (cond t ((r, s, v) ∷ kept test l) (kept test l)) a' b' → Like b b'
+      by next true read (m', adds', rest) = next m' (both_get r s v a a' m m' read like adds adds') rest
+      by next false read rest = next a' (one_gets r s v a a' m read like adds) rest
+
+  -- ---- Each pair of places stays
+
+  abbrev Held_ : (f : Key → Bool) → List Put → Type 0
+  Held_ f l = any (has n f) l ≡ true
+
+  less_ : (f : Key → Bool) (l : List Put) → Held_ f (kept test l) → Held_ f l
+  less_ f [] is = is
+  less_ f (p ∷ l) is = by (less_ f l) (test p) is where
+    by : (Held_ f (kept test l) → Held_ f l) → (t : Bool) → Held_ f (cond t (p ∷ kept test l) (kept test l)) → Held_ f (p ∷ l)
+    by later true is = go (has n f p) is where
+      go : (t : Bool) → (t || any (has n f) (kept test l)) ≡ true → (t || any (has n f) l) ≡ true
+      go true _ = refl
+      go false is = later is
+    by later false is = let one = later is in grind only one
+
+  -- A call that is there and is read stays.
+  stays_ : (f g : Key → Bool) → ((k : Key) → f k ≡ true → (g k && block_reads own k) ≡ true) → (l : List Put) → Held_ f l → Held_ g (kept test l)
+  stays_ f g reads [] is = absurd (grind only is)
+  stays_ f g reads (p ∷ l) is = by (stays_ f g reads l) (has n f p) refl is where
+    by : (Held_ f l → Held_ g (kept test l)) → (t : Bool) → has n f p ≡ t → (t || any (has n f) l) ≡ true → Held_ g (kept test (p ∷ l))
+    by later true here _ =
+        let read = reads (p.0, p.1) (grind only here) in
+        let yes_ : test p ≡ true = grind only read in
+        ap (λ t. any (has n g) (cond t (p ∷ kept test l) (kept test l))) yes_ ∙ grind only (read, here)
+    by later false off is = go (test p) where
+      go : (t : Bool) → Held_ g (cond t (p ∷ kept test l) (kept test l))
+      go true = let one = later is in grind only one
+      go false = later is
+
+  abbrev only : (r s : ℕ) → Key → Bool
+  only r s k = eqb k.0 r && eqb k.1 s
+
+  one_there : (f : Key → Bool) (l : List Put) → Held_ f l → (r : ℕ) × (s : ℕ) × (f (r, s) ≡ true) × Held_ (only r s) l
+  one_there f [] is = absurd (grind only is)
+  one_there f (p ∷ l) is = by (one_there f l) (has n f p) refl is where
+    by : (Held_ f l → (r : ℕ) × (s : ℕ) × (f (r, s) ≡ true) × Held_ (only r s) l) → (t : Bool) → has n f p ≡ t → (t || any (has n f) l) ≡ true
+        → (r : ℕ) × (s : ℕ) × (f (r, s) ≡ true) × Held_ (only r s) (p ∷ l)
+    by later true here _ = (p.0, p.1, grind only here, grind only here)
+    by later false off is = let (r, s, holds, there) = later is in (r, s, holds, grind only there)
+
+  only_is : (r s : ℕ) (g : Key → Bool) → (g (r, s) && block_reads own (r, s)) ≡ true → (k : Key) → only r s k ≡ true → (g k && block_reads own k) ≡ true
+  only_is r s g holds k is =
+      let one : k.0 ≡ r = grind only is in let two : k.1 ≡ s = grind only is in (λ i. g (one i, two i) && block_reads own (one i, two i)) ∙ holds
+
+  pairs_stay : (l : List Put) → Mirrored n l → (k : Key) → any (has n (is_pair k)) l ≡ any (has n (is_pair k)) (kept test l)
+  pairs_stay l mirrored k = same_test _ _ there (less_ (is_pair k) l) where
+    there : Held_ (is_pair k) l → Held_ (is_pair k) (kept test l)
+    there is =
+        let (r, s, pair, held) = one_there (is_pair k) l is in
+        by r s pair held (block_reads own (r, s)) refl
+      where
+        by : (r s : ℕ) → is_pair k (r, s) ≡ true → Held_ (only r s) l → (t : Bool) → block_reads own (r, s) ≡ t → Held_ (is_pair k) (kept test l)
+        by r s pair held true read = stays_ (only r s) (is_pair k) (only_is r s (is_pair k) (grind only (pair, read))) l held
+        by r s pair held false read =
+            let one = one_read own r s in
+            let read' : block_reads own (s, r) ≡ true = grind only (one, read) in
+            let pair' : is_pair k (s, r) ≡ true = grind only pair in
+            stays_ (only s r) (is_pair k) (only_is s r (is_pair k) (grind only (pair', read'))) l (sym (mirrored r s) ∙ held)
+
+pub call_half : CallHalf
+call_half l a b b' none mirrored puts puts' =
+    let own = block_owners b in
+    let n = length a.owner in
+    let up : Ascends key_cmp a.entries = subst (Ascends key_cmp) (sym none) tt in
+    let owner_is : b.owner ≡ a.owner = owners_stay l a b puts in
+    let puts'' : BlockPuts (kept (test own n) l) a b' = subst (λ o. BlockPuts (kept (test own (length o)) l) a b') owner_is puts' in
+    let (_, owners_, marks, same, _, _) = calls own n l a a b b' (refl, refl, refl, refl, up, up) puts puts'' in
+    let pairs : (k : Key) → paired k (keys b.entries) ≡ paired k (keys b'.entries) = λ k.
+      keys_after (is_pair k) l a b puts ∙ (λ i. any (is_pair k) (keys a.entries) || pairs_stay own n l mirrored k i)
+      ∙ sym (keys_after (is_pair k) (kept (test own n) l) a b' puts'') in
+    block_half b b' owners_ marks
+      (outside_same (length b.owner) b.entries b'.entries pairs ∙ (λ i. any (λ (k : Key). not (in_range (length (owners_ i)) k.0 k.1)) (keys b'.entries)))
+      (λ k _. pairs k)
+      same
+  where
+    owners_stay : (l : List Put) (a b : BlockNormal) → BlockPuts l a b → b.owner ≡ a.owner
+    owners_stay [] a b is = ap (λ m. m.owner) is
+    owners_stay ((r, s, v) ∷ l) a b (m, adds, puts) = owners_stay l m b puts ∙ adds.0

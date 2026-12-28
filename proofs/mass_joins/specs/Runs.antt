@@ -1,0 +1,440 @@
+-- THE THEOREM ON THE RUNS OF A CELL. The code gives a cell the list `runs_of (inner t0 t1 l) n (t0, t1) rest`, where `l` is the list of the
+-- joins of its trim. No corner of the trim is inside a run: a corner is a knot across which the trim is less than `n` times smooth.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌ as ◌<ⁿ◌, ◌-◌ as ◌-ⁿ◌
+from Rattle.mass_cuts.specs.Lines use Climbs, Every, Inside
+from Rattle.mass_cuts.specs.Missed use Rising
+from Rattle.mass_joins.specs.Cells use CellJoins, ListsKnots, TrimJoins, cuts_of, inside_only, knots_of, SureJoins, runs_from, runs_of
+from Rattle.mass_joins.specs.Joins use Apart, Centred, Each, KnotsWell, FromLow, HasJoin, InOrder, IsKnot, Join, JoinsOf, Mounts, inner, smoothness, times
+from Rattle.mass_joins.specs.Moved use ShiftWell, moved_of
+from Rattle.mass_joins.specs.Strips use Keeps
+from Rattle.mass_joins.types use cells-Curve2, cells-Set, cells-FaceData, cells-Kind, cells-Path, cells-Piece, knots-KnotVector, moved-ParamShift
+from RattleFloats.Ieee use Float, eq, lt
+from RattleFloats.Proofs.Compare use eq_iff, lt_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from native.Bool use ltb
+from native.List use get_elem?
+from reals.Rational.Rat use ℚ, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_dec, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- The statement
+abbrev pub Run : Type 0
+Run = Float × Float
+
+-- No knot across which the trim is less than `n` times smooth is strictly inside [a, b].
+abbrev pub NoCorner : (knots : List Float) (p n : ℕ) (a b : Float) → Type 0
+NoCorner knots p n a b = (x : Float) → IsKnot knots x → smoothness knots p x <ⁿ n → val a < val x → val x < val b → ⊥
+
+-- The runs go from `a` to `b`: each is longer than nothing, and starts where the one before it stops.
+abbrev pub Follow : (a : Float) → List (Float × Float) → (b : Float) → Type 0
+Follow a [] b = ⊥
+Follow a ((u, v) ∷ l) b = (u ≡ a) × Apart u v × (((l ≡ []) × (v ≡ b)) ⊎ Follow v l b)
+
+-- What `slivers` leaves of a cell, where it takes something off. This is a premise.
+abbrev pub PartOfCell : (cell : Float × Float) → Option (Float × Float) → Type 0
+PartOfCell _ none = Unit {0}
+PartOfCell (t0, t1) (some (a, b)) = Apart a b × (val t0 ≤ val a) × (val b ≤ val t1)
+
+abbrev pub low_of : (cell : Float × Float) → Option (Float × Float) → Float
+low_of cell none = cell.0
+low_of _ (some r) = r.0
+
+abbrev pub high_of : (cell : Float × Float) → Option (Float × Float) → Float
+high_of cell none = cell.1
+high_of _ (some r) = r.1
+
+-- ---- Numbers
+chain : (x y z : ℚ) → x ≤ y → y ≤ z → x ≤ z
+chain x y z h k = lin (h & k) (reify atom) unfold follows in tt
+
+pub less_on : (x y z : ℚ) → x < y → y ≤ z → x < z
+less_on x y z h k = lin (h & k) (reify atom) unfold follows in tt
+
+pub on_less : (x y z : ℚ) → x ≤ y → y < z → x < z
+on_less x y z h k = lin (h & k) (reify atom) unfold follows in tt
+
+weak : (x y : ℚ) → x < y → x ≤ y
+weak x y h = lin h (reify atom) unfold follows in tt
+
+pub moved_up : (x y z : ℚ) → x ≡ y → z < y → z < x
+moved_up x y z e h = subst (λ v. z < v) (sym e) h
+
+pub moved_down : (x y z : ℚ) → x ≡ y → y < z → x < z
+moved_down x y z e h = subst (λ v. v < z) (sym e) h
+
+is_true : (t : Bool) → T t → t ≡ true
+is_true true _ = refl
+is_true false bad = absurd bad
+
+both : (s t : Bool) → s ≡ true → t ≡ true → s && t ≡ true
+both true t _ is = is
+both false t is _ = absurd (grind only is)
+
+pub inside_true : (a b x : Float) → IsFinite a → IsFinite b → IsFinite x → val a < val x → val x < val b → lt a x && lt x b ≡ true
+inside_true a b x A B X h k = both _ _ (is_true _ ((lt_iff a x A X).1 h)) (is_true _ ((lt_iff x b X B).1 k))
+
+halves : (s t : Bool) → s && t ≡ true → T s × T t
+halves true true _ = (tt, tt)
+halves true false is = absurd (grind only is)
+halves false t is = absurd (grind only is)
+
+-- ---- The multiplicity is that of the place.
+same_bool : (s t : Bool) → (T s → T t) → (T t → T s) → s ≡ t
+same_bool true true _ _ = refl
+same_bool false false _ _ = refl
+same_bool true false h _ = absurd (h tt)
+same_bool false true _ h = absurd (h tt)
+
+pub times_place : (l : List Float) (x y : Float) → Every IsFinite l → IsFinite x → IsFinite y → val x ≡ val y → times l x ≡ times l y
+times_place [] x y _ _ _ _ = refl
+times_place (k ∷ l) x y (K, F) X Y e =
+    let one : eq k x ≡ eq k y = same_bool _ _ (λ h. (eq_iff k y K Y).1 ((eq_iff k x K X).0 h ∙ e)) (λ h. (eq_iff k x K X).1 ((eq_iff k y K Y).0 h ∙ sym e)) in
+    (λ i. cond (one i) 1 0 + times_place l x y F X Y e i)
+
+pub knot_finite : (l : List Float) → Every IsFinite l → (x : Float) → IsKnot l x → IsFinite x
+knot_finite [] _ x (i, at) = absurd (grind only at)
+knot_finite (k ∷ l) (K, _) x (zero, at) = subst IsFinite (some_inj.0 at) K
+knot_finite (k ∷ l) (_, F) x (suc i, at) = knot_finite l F x (i, at)
+
+-- ---- The lists
+pub each_get : {P : Join → Type 0} (l : List Join) → Each P l → (i : ℕ) (x : Join) → get_elem? l i ≡ some x → P x
+each_get [] _ i x is = absurd (grind only is)
+each_get {P = P} (y ∷ l) (p, _) zero x is = subst P (some_inj.0 is) p
+each_get (y ∷ l) (_, g) (suc i) x is = each_get l g i x is
+
+each_map : {P Q : Join → Type 0} (l : List Join) → ((j : Join) → P j → Q j) → Each P l → Each Q l
+each_map [] f _ = tt
+each_map (x ∷ l) f (p, g) = (f x p, each_map l f g)
+
+-- The list of `joins` is one that `within` can search.
+pub joins_order : (knots : List Float) (p : ℕ) (lo hi : Float) (l : List Join) → Rising knots → JoinsOf knots p lo hi l → InOrder l
+joins_order knots p lo hi l (F, _) (each, up, _) = (each_map l (λ j (_, own, _). knot_finite knots F j.0 own) each, up)
+
+unfoldable pub Has : List Float → ℚ → Type 0
+Has [] q = ⊥
+Has (c ∷ l) q = (val c ≡ q) ⊎ Has l q
+
+abbrev pub Up : List Float → Type 0
+Up [] = Unit {0}
+Up (c ∷ l) = IsFinite c × Every (λ d. val c < val d) l × Up l
+
+abbrev pub Between : (a b : Float) → List Float → Type 0
+Between a b l = Every (λ c. (val a < val c) × (val c < val b)) l
+
+pub every_map : {P Q : Float → Type 0} (l : List Float) → ((x : Float) → P x → Q x) → Every P l → Every Q l
+every_map [] f _ = tt
+every_map (x ∷ l) f (p, g) = (f x p, every_map l f g)
+
+-- A list that a test makes shorter
+each_inner : {P : Join → Type 0} (t0 t1 : Float) (l : List Join) → Each P l → Each P (inner t0 t1 l)
+each_inner t0 t1 [] _ = tt
+each_inner {P = P} t0 t1 (j ∷ l) (p, g) = go (lt t0 j.0 && lt j.0 t1) (each_inner t0 t1 l g)
+  where
+    go : (t : Bool) → Each P (inner t0 t1 l) → Each P (cond t (j ∷ inner t0 t1 l) (inner t0 t1 l))
+    go true more = (p, more)
+    go false more = more
+
+pub inner_order : (t0 t1 : Float) (l : List Join) → InOrder l → InOrder (inner t0 t1 l)
+inner_order t0 t1 [] _ = (tt, tt)
+inner_order t0 t1 (j ∷ l) ((J, F), (first, up)) = go (lt t0 j.0 && lt j.0 t1) (inner_order t0 t1 l (F, up))
+  where
+    go : (t : Bool) → InOrder (inner t0 t1 l) → InOrder (cond t (j ∷ inner t0 t1 l) (inner t0 t1 l))
+    go true (F', up') = ((J, F'), (each_inner t0 t1 l first, up'))
+    go false more = more
+
+pub inner_between : (t0 t1 : Float) (l : List Join) → Each (λ j. Inside t0 t1 j.0) (inner t0 t1 l)
+inner_between t0 t1 [] = tt
+inner_between t0 t1 (j ∷ l) = go (lt t0 j.0 && lt j.0 t1) refl (inner_between t0 t1 l)
+  where
+    go : (t : Bool) → lt t0 j.0 && lt j.0 t1 ≡ t → Each (λ j. Inside t0 t1 j.0) (inner t0 t1 l) → Each (λ j. Inside t0 t1 j.0) (cond t (j ∷ inner t0 t1 l) (inner t0 t1 l))
+    go true is more = (halves _ _ is, more)
+    go false is more = more
+
+every_cuts : {P : Float → Type 0} (n : ℕ) (l : List Join) → Each (λ j. P j.0) l → Every P (cuts_of n l)
+every_cuts n [] _ = tt
+every_cuts {P = P} n (j ∷ l) (p, g) = go (ltb j.1 n) (every_cuts n l g)
+  where
+    go : (t : Bool) → Every P (cuts_of n l) → Every P (cond t (j.0 ∷ cuts_of n l) (cuts_of n l))
+    go true more = (p, more)
+    go false more = more
+
+pub cuts_up : (n : ℕ) (l : List Join) → InOrder l → Up (cuts_of n l)
+cuts_up n [] _ = tt
+cuts_up n (j ∷ l) ((J, F), (first, up)) = go (ltb j.1 n) (cuts_up n l (F, up))
+  where
+    go : (t : Bool) → Up (cuts_of n l) → Up (cond t (j.0 ∷ cuts_of n l) (cuts_of n l))
+    go true more = (J, every_cuts n l first, more)
+    go false more = more
+
+every_inside : {P : Float → Type 0} (a b : Float) (l : List Float) → Every P l → Every P (inside_only a b l)
+every_inside a b [] _ = tt
+every_inside {P = P} a b (c ∷ l) (p, g) = go (lt a c && lt c b) (every_inside a b l g)
+  where
+    go : (t : Bool) → Every P (inside_only a b l) → Every P (cond t (c ∷ inside_only a b l) (inside_only a b l))
+    go true more = (p, more)
+    go false more = more
+
+inside_up : (a b : Float) (l : List Float) → Up l → Up (inside_only a b l)
+inside_up a b [] _ = tt
+inside_up a b (c ∷ l) (C, first, up) = go (lt a c && lt c b) (inside_up a b l up)
+  where
+    go : (t : Bool) → Up (inside_only a b l) → Up (cond t (c ∷ inside_only a b l) (inside_only a b l))
+    go true more = (C, every_inside a b l first, more)
+    go false more = more
+
+inside_between : (a b : Float) → IsFinite a → IsFinite b → (l : List Float) → Up l → Between a b (inside_only a b l)
+inside_between a b A B [] _ = tt
+inside_between a b A B (c ∷ l) (C, _, up) = go (lt a c && lt c b) refl (inside_between a b A B l up)
+  where
+    go : (t : Bool) → lt a c && lt c b ≡ t → Between a b (inside_only a b l) → Between a b (cond t (c ∷ inside_only a b l) (inside_only a b l))
+    go true is more = let (h, k) = halves _ _ is in (((lt_iff a c A C).0 h, (lt_iff c b C B).0 k), more)
+    go false is more = more
+
+-- ---- No corner is lost.
+pub cut_kept : (n : ℕ) (t0 t1 : Float) (l : List Join) (i : ℕ) (j : Join) → get_elem? l i ≡ some j → lt t0 j.0 && lt j.0 t1 ≡ true → ltb j.1 n ≡ true
+    → Has (cuts_of n (inner t0 t1 l)) (val j.0)
+unfolding Has
+cut_kept n t0 t1 [] i j at _ _ = absurd (grind only at)
+cut_kept n t0 t1 (k ∷ l) zero j at on low =
+    let same : k ≡ j = some_inj.0 at in
+    subst (λ t. Has (cuts_of n (cond t (k ∷ inner t0 t1 l) (inner t0 t1 l))) (val j.0)) (sym (ap (λ k. lt t0 k.0 && lt k.0 t1) same ∙ on))
+      (subst (λ t. Has (cond t (k.0 ∷ cuts_of n (inner t0 t1 l)) (cuts_of n (inner t0 t1 l))) (val j.0)) (sym (ap (λ k. ltb k.1 n) same ∙ low)) (inl (ap (λ k. val k.0) same)))
+cut_kept n t0 t1 (k ∷ l) (suc i) j at on low = one (lt t0 k.0 && lt k.0 t1) (cut_kept n t0 t1 l i j at on low)
+  where
+    two : (t : Bool) → Has (cuts_of n (inner t0 t1 l)) (val j.0) → Has (cond t (k.0 ∷ cuts_of n (inner t0 t1 l)) (cuts_of n (inner t0 t1 l))) (val j.0)
+    two true h = inr h
+    two false h = h
+    one : (t : Bool) → Has (cuts_of n (inner t0 t1 l)) (val j.0) → Has (cuts_of n (cond t (k ∷ inner t0 t1 l) (inner t0 t1 l))) (val j.0)
+    one true h = two (ltb k.1 n) h
+    one false h = h
+
+inside_kept : (a b : Float) → IsFinite a → IsFinite b → (l : List Float) → Up l → (q : ℚ) → val a < q → q < val b → Has l q → Has (inside_only a b l) q
+unfolding Has
+inside_kept a b A B [] _ q _ _ h = absurd h
+inside_kept a b A B (c ∷ l) (C, _, up) q low high (inl is) =
+    subst (λ t. Has (cond t (c ∷ inside_only a b l) (inside_only a b l)) q) (sym (inside_true a b c A B C (moved_up _ _ _ is low) (moved_down _ _ _ is high))) (inl is)
+inside_kept a b A B (c ∷ l) (C, _, up) q low high (inr more) = go (lt a c && lt c b) (inside_kept a b A B l up q low high more)
+  where
+    go : (t : Bool) → Has (inside_only a b l) q → Has (cond t (c ∷ inside_only a b l) (inside_only a b l)) q
+    go true h = inr h
+    go false h = h
+
+-- ---- The runs
+pub follow_runs : (a : Float) (l : List Float) (b : Float) → Apart a b → Up l → Between a b l → Follow a (runs_from a l b) b
+follow_runs a [] b open_ _ _ = (refl, open_, inl (refl, refl))
+follow_runs a (c ∷ l) b (A, B, _) (C, first, up) ((low, high), more) =
+    (refl, (A, C, low), inr (follow_runs c l b (C, B, high) up (join l first more)))
+  where
+    join : (l : List Float) → Every (λ d. val c < val d) l → Between a b l → Between c b l
+    join [] _ _ = tt
+    join (d ∷ l) (h, g) ((_, k), f) = ((h, k), join l g f)
+
+-- All cuts are after `c`.
+not_before : (c : Float) (l : List Float) (q : ℚ) → Every (λ d. val c < val d) l → Has l q → val c < q
+unfolding Has
+not_before c [] q _ never = absurd never
+not_before c (d ∷ l) q (h, _) (inl is) = subst (λ q. val c < q) is h
+not_before c (d ∷ l) q (_, g) (inr more) = not_before c l q g more
+
+-- A place that is a cut, or that is not after `a`, is not inside a run.
+clear_runs : (a : Float) (l : List Float) (b : Float) → Up l → Every (λ d. val a < val d) l → (q : ℚ) → (q ≤ val a) ⊎ Has l q
+    → (i : ℕ) (u v : Float) → get_elem? (runs_from a l b) i ≡ some (u, v) → val u < q → q < val v → ⊥
+unfolding Has
+clear_runs a [] b _ _ q (inl low) zero u v at h k = subst (λ r. val r.0 < q) (sym (some_inj.0 at)) h low
+clear_runs a [] b _ _ q (inl low) (suc i) u v at h k = absurd (grind only at)
+clear_runs a [] b _ _ q (inr never) i u v at h k = absurd never
+clear_runs a (c ∷ l) b (_, first, up) _ q (inl low) zero u v at h k = subst (λ r. val r.0 < q) (sym (some_inj.0 at)) h low
+clear_runs a (c ∷ l) b (_, first, up) _ q (inr (inl is)) zero u v at h k = subst (λ r. q < val r.1) (sym (some_inj.0 at)) k (subst (λ q. val c ≤ q) is (≤_refl ℚ_algebra _))
+clear_runs a (c ∷ l) b (_, first, up) _ q (inr (inr more)) zero u v at h k = subst (λ r. q < val r.1) (sym (some_inj.0 at)) k (weak _ _ (not_before c l q first more))
+clear_runs a (c ∷ l) b (_, first, up) (low', _) q (inl low) (suc i) u v at h k = clear_runs c l b up first q (inl (chain _ _ _ low (weak _ _ low'))) i u v at h k
+clear_runs a (c ∷ l) b (_, first, up) _ q (inr (inl is)) (suc i) u v at h k = clear_runs c l b up first q (inl (subst (λ q. q ≤ val c) is (≤_refl ℚ_algebra _))) i u v at h k
+clear_runs a (c ∷ l) b (_, first, up) _ q (inr (inr more)) (suc i) u v at h k = clear_runs c l b up first q (inr more) i u v at h k
+
+-- Each cut is where one run stops, and where the next one starts.
+ends_runs : (a : Float) (l : List Float) (b : Float) (q : ℚ) → Has l q
+    → (i : ℕ) × (u v w : Float) × (get_elem? (runs_from a l b) i ≡ some (u, v)) × (get_elem? (runs_from a l b) (suc i) ≡ some (v, w)) × (val v ≡ q)
+unfolding Has
+ends_runs a [] b q never = absurd never
+ends_runs a (c ∷ []) b q (inl is) = (0, a, c, b, refl, refl, is)
+ends_runs a (c ∷ d ∷ l) b q (inl is) = (0, a, c, d, refl, refl, is)
+ends_runs a (c ∷ l) b q (inr more) = let (i, u, v, w, one, two, is) = ends_runs c l b q more in (suc i, u, v, w, one, two, is)
+
+-- No run is after the end.
+high_runs : (a : Float) (l : List Float) (b : Float) → Every (λ d. val d < val b) l → (i : ℕ) (u v : Float) → get_elem? (runs_from a l b) i ≡ some (u, v) → val v ≤ val b
+high_runs a [] b _ zero u v at = subst (λ r. val r.1 ≤ val b) (some_inj.0 at) (≤_refl ℚ_algebra _)
+high_runs a [] b _ (suc i) u v at = absurd (grind only at)
+high_runs a (c ∷ l) b (h, _) zero u v at = subst (λ r. val r.1 ≤ val b) (some_inj.0 at) (weak _ _ h)
+high_runs a (c ∷ l) b (_, g) (suc i) u v at = high_runs c l b g i u v at
+
+every_low : (a b : Float) (l : List Float) → Between a b l → Every (λ d. val a < val d) l
+every_low a b l h = every_map l (λ _ k. k.0) h
+
+every_high : (a b : Float) (l : List Float) → Between a b l → Every (λ d. val d < val b) l
+every_high a b l h = every_map l (λ _ k. k.1) h
+
+-- A place with the cuts below it, for a range [a, b]
+clear_at : (a b : Float) (l : List Float) → Up l → Between a b l → (q : ℚ) → (val a < q → q < val b → Has l q)
+    → (i : ℕ) (u v : Float) → get_elem? (runs_from a l b) i ≡ some (u, v) → val u < q → q < val v → ⊥
+clear_at a b l up on q has i u v at h k = elim (≤_dec q (val a)) [
+    | inl low ↦ clear_runs a l b up (every_low a b l on) q (inl low) i u v at h k
+    | inr over ↦ clear_runs a l b up (every_low a b l on) q (inr (has over (less_on _ _ _ k (high_runs a l b (every_high a b l on) i u v at)))) i u v at h k ]
+
+-- ---- The theorem
+mod _ (knots : List Float) (p n : ℕ) (lo hi : Float) (l : List Join) (rising : Rising knots) (made : JoinsOf knots p lo hi l)
+    (t0 t1 : Float) (open_ : Apart t0 t1) (low : val lo ≤ val t0) (high : val t1 ≤ val hi) (Lo : IsFinite lo) (Hi : IsFinite hi) where
+  order : InOrder (inner t0 t1 l)
+  order = inner_order t0 t1 l (joins_order knots p lo hi l rising made)
+
+  -- A corner in the cell is a cut.
+  corner_cut : (x : Float) → IsKnot knots x → smoothness knots p x <ⁿ n → val t0 < val x → val x < val t1 → Has (cuts_of n (inner t0 t1 l)) (val x)
+  corner_cut x own small after before =
+      let (A, B, _) = open_ in
+      let X = knot_finite knots rising.0 x own in
+      let (each, _, all) = made in
+      let (i, j, at, is) = all x own ((lt_iff lo x Lo X).1 (on_less _ _ _ low after), (lt_iff x hi X Hi).1 (less_on _ _ _ before high)) in
+      let (_, own', is') = each_get l each i j at in
+      let J = knot_finite knots rising.0 j.0 own' in
+      let less : j.1 <ⁿ n = subst (λ s. s <ⁿ n) (sym (is' ∙ ap (λ t. p -ⁿ t) (times_place knots j.0 x rising.0 J X is))) small in
+      subst (Has (cuts_of n (inner t0 t1 l))) is
+        (cut_kept n t0 t1 l i j at (inside_true t0 t1 j.0 A B J (moved_up _ _ _ is after) (moved_down _ _ _ is before)) (grind only less))
+
+  cuts_between : Between t0 t1 (cuts_of n (inner t0 t1 l))
+  cuts_between =
+      let (A, B, _) = open_ in
+      every_cuts n (inner t0 t1 l) (both_each (inner t0 t1 l) order.0 (inner_between t0 t1 l))
+    where
+      both_each : (l : List Join) → Each (λ j. IsFinite j.0) l → Each (λ j. Inside t0 t1 j.0) l → Each (λ j. (val t0 < val j.0) × (val j.0 < val t1)) l
+      both_each [] _ _ = tt
+      both_each (j ∷ l) (J, F) ((h, k), g) = (((lt_iff t0 j.0 open_.0 J).0 h, (lt_iff j.0 t1 J open_.1).0 k), both_each l F g)
+
+  mod _ (rest : Option (Float × Float)) (part : PartOfCell (t0, t1) rest) where
+    -- The runs go from the start of the cell to its end, without a gap. Each one is longer than nothing.
+    pub runs_follow : Follow (low_of (t0, t1) rest) (runs_of (inner t0 t1 l) n (t0, t1) rest) (high_of (t0, t1) rest)
+    runs_follow = follow rest part
+      where
+        follow : (rest : Option (Float × Float)) → PartOfCell (t0, t1) rest → Follow (low_of (t0, t1) rest) (runs_of (inner t0 t1 l) n (t0, t1) rest) (high_of (t0, t1) rest)
+        follow none _ = follow_runs t0 _ t1 open_ (cuts_up n _ order) cuts_between
+        follow (some (a, b)) (own, _, _) = follow_runs a _ b own (inside_up a b _ (cuts_up n _ order)) (inside_between a b own.0 own.1 _ (cuts_up n _ order))
+
+    -- NO CORNER IS INSIDE A RUN.
+    pub runs_clear : (i : ℕ) (u v : Float) → get_elem? (runs_of (inner t0 t1 l) n (t0, t1) rest) i ≡ some (u, v) → NoCorner knots p n u v
+    runs_clear i u v at x own small = clear rest part at
+      where
+        clear : (rest : Option (Float × Float)) → PartOfCell (t0, t1) rest → get_elem? (runs_of (inner t0 t1 l) n (t0, t1) rest) i ≡ some (u, v) → val u < val x → val x < val v → ⊥
+        clear none _ at = clear_at t0 t1 _ (cuts_up n _ order) cuts_between (val x) (corner_cut x own small) i u v at
+        clear (some (a, b)) (part, one, two) at =
+            clear_at a b _ (inside_up a b _ (cuts_up n _ order)) (inside_between a b part.0 part.1 _ (cuts_up n _ order)) (val x)
+              (λ h k. inside_kept a b part.0 part.1 _ (cuts_up n _ order) (val x) h k (corner_cut x own small (on_less _ _ _ one h) (less_on _ _ _ k two))) i u v at
+
+    -- Each corner in the cell is where one run stops and the next one starts.
+    pub runs_ends : (x : Float) → IsKnot knots x → smoothness knots p x <ⁿ n → val (low_of (t0, t1) rest) < val x → val x < val (high_of (t0, t1) rest)
+        → (i : ℕ) × (u v w : Float) × (get_elem? (runs_of (inner t0 t1 l) n (t0, t1) rest) i ≡ some (u, v))
+          × (get_elem? (runs_of (inner t0 t1 l) n (t0, t1) rest) (suc i) ≡ some (v, w)) × (val v ≡ val x)
+    runs_ends x own small = ends rest part
+      where
+        ends : (rest : Option (Float × Float)) → PartOfCell (t0, t1) rest → val (low_of (t0, t1) rest) < val x → val x < val (high_of (t0, t1) rest)
+            → (i : ℕ) × (u v w : Float) × (get_elem? (runs_of (inner t0 t1 l) n (t0, t1) rest) i ≡ some (u, v))
+              × (get_elem? (runs_of (inner t0 t1 l) n (t0, t1) rest) (suc i) ≡ some (v, w)) × (val v ≡ val x)
+        ends none _ after before = ends_runs t0 _ t1 (val x) (corner_cut x own small after before)
+        ends (some (a, b)) (part, one, two) after before =
+            ends_runs a _ b (val x) (inside_kept a b part.0 part.1 _ (cuts_up n _ order) (val x) after before (corner_cut x own small (on_less _ _ _ one after) (less_on _ _ _ before two)))
+
+-- ---- For the users of the theorem
+-- The runs `r` of a trim with the knots `knots` and the degree `p` go over the cell, no corner is inside one, and each corner is an end.
+pub record RunsRight (knots : List Float) (p n : ℕ) (cell : Float × Float) (rest : Option (Float × Float)) (r : List (Float × Float)) : Type 0 where
+  pub follow : Follow (low_of cell rest) r (high_of cell rest)
+  pub clear : (i : ℕ) (u v : Float) → get_elem? r i ≡ some (u, v) → NoCorner knots p n u v
+  pub ends : (x : Float) → IsKnot knots x → smoothness knots p x <ⁿ n → val (low_of cell rest) < val x → val x < val (high_of cell rest)
+      → (i : ℕ) × (u v w : Float) × (get_elem? r i ≡ some (u, v)) × (get_elem? r (suc i) ≡ some (v, w)) × (val v ≡ val x)
+
+-- A cell in the range [lo, hi] of its piece
+abbrev pub InPiece : (lo hi : Float) → (cell : Float × Float) → Type 0
+InPiece lo hi (t0, t1) = IsFinite lo × IsFinite hi × Apart t0 t1 × (val lo ≤ val t0) × (val t1 ≤ val hi)
+
+pub runs_right : (knots : List Float) (p n : ℕ) (lo hi : Float) (l : List Join) → Rising knots → JoinsOf knots p lo hi l
+    → (t0 t1 : Float) → InPiece lo hi (t0, t1) → (rest : Option (Float × Float)) → PartOfCell (t0, t1) rest
+    → RunsRight knots p n (t0, t1) rest (runs_of (inner t0 t1 l) n (t0, t1) rest)
+runs_right knots p n lo hi l rising made t0 t1 (Lo, Hi, open_, low, high) rest part = record {
+  follow = runs_follow knots p n lo hi l rising made t0 t1 open_ low high Lo Hi rest part;
+  clear = runs_clear knots p n lo hi l rising made t0 t1 open_ low high Lo Hi rest part;
+  ends = runs_ends knots p n lo hi l rising made t0 t1 open_ low high Lo Hi rest part;
+}
+
+-- For each list of places in order, also that of a moved pcurve: the runs go over the cell without a gap.
+pub runs_in_order : (l : List Join) → InOrder l → (n : ℕ) (t0 t1 : Float) → Apart t0 t1 → (rest : Option (Float × Float)) → PartOfCell (t0, t1) rest
+    → Follow (low_of (t0, t1) rest) (runs_of (inner t0 t1 l) n (t0, t1) rest) (high_of (t0, t1) rest)
+runs_in_order l ordered n t0 t1 open_ none _ = follow_runs t0 _ t1 open_ (cuts_up n _ (inner_order t0 t1 l ordered)) (between l ordered)
+  where
+    on : (j : Join) → IsFinite j.0 → Inside t0 t1 j.0 → (val t0 < val j.0) × (val j.0 < val t1)
+    on j J (h, k) = ((lt_iff t0 j.0 open_.0 J).0 h, (lt_iff j.0 t1 J open_.1).0 k)
+    pairs : (l : List Join) → Each (λ j. IsFinite j.0) l → Each (λ j. Inside t0 t1 j.0) l → Each (λ j. (val t0 < val j.0) × (val j.0 < val t1)) l
+    pairs [] _ _ = tt
+    pairs (j ∷ l) (J, F) (h, g) = (on j J h, pairs l F g)
+    between : (l : List Join) → InOrder l → Between t0 t1 (cuts_of n (inner t0 t1 l))
+    between l ordered = every_cuts n (inner t0 t1 l) (pairs (inner t0 t1 l) (inner_order t0 t1 l ordered).0 (inner_between t0 t1 l))
+runs_in_order l ordered n t0 t1 open_ (some (a, b)) (own, _, _) =
+    let up = cuts_up n _ (inner_order t0 t1 l ordered) in
+    follow_runs a _ b own (inside_up a b _ up) (inside_between a b own.0 own.1 _ up)
+
+-- A cell without a join has no knot inside: `coarse` of a strip is false only then.
+pub no_join : (knots : List Float) (p : ℕ) (lo hi : Float) (l : List Join) → Rising knots → JoinsOf knots p lo hi l
+    → (t0 t1 : Float) → InPiece lo hi (t0, t1) → inner t0 t1 l ≡ [] → (x : Float) → IsKnot knots x → val t0 < val x → val x < val t1 → ⊥
+unfolding Has
+no_join knots p lo hi l rising made t0 t1 (Lo, Hi, open_, low, high) empty x own after before =
+    subst (λ m. Has (cuts_of (suc (smoothness knots p x)) m) (val x)) empty
+      (corner_cut knots p (suc (smoothness knots p x)) lo hi l rising made t0 t1 open_ low high Lo Hi x own omega after before)
+
+-- The cell that `Engine::joins` reads after `keep_joins`: the list is that of its own trim.
+pub listed : (t0 t1 : Float) (r : List Join) (o : Option (List Join)) (l : List Join) → o ≡ some l → InOrder l → IsFinite t0 → IsFinite t1
+    → elim o [ none ↦ r ≡ [] | some l ↦ IsFinite t0 → IsFinite t1 → InOrder l → r ≡ inner t0 t1 l ] → r ≡ inner t0 t1 l
+listed t0 t1 r o l is ordered A B has = subst (λ o. elim o [ none ↦ r ≡ [] | some l ↦ IsFinite t0 → IsFinite t1 → InOrder l → r ≡ inner t0 t1 l ]) is has A B ordered
+
+mod _ (e : cells-Set) (before after : cells-FaceData) (face : ℕ) (here : get_elem? e.faces face ≡ some after) (kept : Keeps before after) (t0 t1 : Float) (r : List Join)
+    (c : cells-Curve2) (i : ℕ) (q : cells-Piece) (at : get_elem? before.pieces i ≡ some q) (along : q.path ≡ cells-Path.Curve (record { now = c })) (order : ℕ)
+    (got : CellJoins e (cells-Kind.Span face i order) t0 t1 r) (inside : InPiece q.lo q.hi (t0, t1)) where
+  own_joins : (l : List Join) × (get_elem? after.piece_joins i ≡ some l) × SureJoins c q.lo q.hi l
+  own_joins =
+      let (l, there, own) = kept.2 i q at in
+      (l, there, subst (λ w. elim w [ cells-Path.Curve c ↦ SureJoins c.now q.lo q.hi l | cells-Path.Segment ↦ l ≡ [] ]) along own)
+
+  read_from : (l : List Join) → get_elem? after.piece_joins i ≡ some l → InOrder l → r ≡ inner t0 t1 l
+  read_from l there ordered =
+      listed t0 t1 r _ l (ap (λ o. elim o [ none ↦ none | some f ↦ get_elem? f.piece_joins i ]) here ∙ there) ordered inside.2.0 inside.2.1 got
+
+  -- A span cell or a column of the piece `i`, which goes along the trim `c`. Its parameter is not moved.
+  pub piece_cell : (knots : List Float) (p : ℕ) → moved_of c ≡ none → knots_of c ≡ some (knots, p) → Rising knots → (l : List Join) × JoinsOf knots p q.lo q.hi l × (r ≡ inner t0 t1 l)
+  piece_cell knots p still has rising =
+      let (l, there, own) = own_joins in
+      let trim : TrimJoins c q.lo q.hi l = subst (λ o. elim o [ none ↦ TrimJoins c q.lo q.hi l | some (kv, m) ↦ KnotsWell kv → ShiftWell m → IsFinite q.lo → IsFinite q.hi → InOrder l × Each (λ j. Inside q.lo q.hi j.0) l ]) still own in
+      let made : JoinsOf knots p q.lo q.hi l = subst (λ o. ListsKnots o q.lo q.hi l) has trim rising in
+      (l, made, read_from l there (joins_order knots p q.lo q.hi l rising made))
+
+  -- The same for a moved parameter: the list is only one of places in order. `order_in` promises that no true corner is
+  -- inside a run of the order `n`, and `runs_in_order` that the runs go over the cell.
+  pub moved_cell : (kv : knots-KnotVector) (m : moved-ParamShift) → moved_of c ≡ some (kv, m) → KnotsWell kv → ShiftWell m → (l : List Join) × InOrder l × (r ≡ inner t0 t1 l)
+  moved_cell kv m moves well shift =
+      let (l, there, own) = own_joins in
+      let (ordered, _) = subst (λ o. elim o [ none ↦ TrimJoins c q.lo q.hi l | some (kv, m) ↦ KnotsWell kv → ShiftWell m → IsFinite q.lo → IsFinite q.hi → InOrder l × Each (λ j. Inside q.lo q.hi j.0) l ]) moves own well shift inside.0 inside.1 in
+      (l, ordered, read_from l there ordered)
+
+-- The place that a run's power form is taken about: its span has all of the run. If there is none, a knot is inside, and the trim is `n` times
+-- smooth across it: then the code takes another enclosure, which reads both sides of a knot.
+abbrev pub RunRead : knots-KnotVector → (n : ℕ) (u v : Float) → Option (Float × ℕ) → Type 0
+RunRead kv n u v none = (x : Float) × IsKnot kv.knots x × Inside u v x × ((smoothness kv.knots kv.degree x <ⁿ n) → ⊥)
+RunRead kv n u v (some (m, i)) = FromLow u v m
+    × ((a b : Float) × (get_elem? kv.knots i ≡ some a) × (get_elem? kv.knots (suc i) ≡ some b) × (val a ≤ val u) × (val v ≤ val b))
+
+pub run_read : (kv : knots-KnotVector) (n : ℕ) (u v : Float) (o : Option (Float × ℕ)) → Rising kv.knots → Apart u v → NoCorner kv.knots kv.degree n u v → Centred kv u v o
+    → val kv.domain.min ≤ val u → val v ≤ val kv.domain.max → RunRead kv n u v o
+run_read kv n u v none (F, _) (U, V, less) clear got _ _ =
+    let (x, own, on) = got (U, V, less) in
+    let X = knot_finite kv.knots F x own in
+    (x, own, on, λ small. clear x own small ((lt_iff u x U X).0 on.0) ((lt_iff x v X V).0 on.1))
+run_read kv n u v (some (m, i)) _ _ _ (_, from, _, holds) low high = (from, holds low high)

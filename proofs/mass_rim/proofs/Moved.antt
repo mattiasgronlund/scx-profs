@@ -1,0 +1,280 @@
+-- The two results of `rim` on a cell.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use Holds, HoldsQ
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.specs.Reals use muls
+from Rattle.interval.specs.Rounded use Multiplies, cmax, cmin
+from Rattle.interval.specs.Meeting use real_holds
+from Rattle.interval.specs.Shapes use hull_first, hull_second
+from Rattle.interval.types use Ivl
+from Rattle.mass_rim.crate.proofs.Carrying use
+    holds_prop, not_down, not_up, Lost, at_least, at_most, finite?, holds_point, lost_first, lost_left, lost_less, lost_right, lost_second, lost_taken, point_kept,
+    real_least, real_most, size_under
+from Rattle.mass_rim.specs.Contracts use HoldsCell, HoldsFormula, HoldsRim, PartOf, Reads, Runs, Tame, near_of
+from Rattle.mass_rim.specs.Rim use Across, Cell, Near, Path, Same, Up, across, claim_one, flux, rim_steady, rim_turning
+from Rattle.mass_rim.types use Patch
+from Rattle.mass_sum.specs.Bounds use Covers
+from Rattle.vectors.types use Point2
+from RattleFloats.Ieee use Float, fin, inf, nan, is_nan, lt, finite
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Rat as Z
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use In, abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono
+from Rattle.mass_cell.specs.Powers use size_nonneg
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from reals.Field.Size use ≤±_more, ≤±_nonneg, abs-≤
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.List use List
+from std.Logic use inl, inr, ∥∥₁_elim, ∥∥₁_map, ◌⊎◌
+from std.Option use some
+from std.Bool use false, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each part of the box has its formula in `g`.
+abbrev pub Gathered : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (g : Ivl) → Type 1
+Gathered formula parts g = (i : ℕ) (q : Patch) → get_elem? parts i ≡ some q → (x y : ℝ) → Holds q.u x → Holds q.v y → Holds g (formula (near_of q) x y)
+
+-- The rational lengths of the cell as real numbers
+pub real_length : (i : Ivl) (a b : ℚ) → HoldsQ i (Q.◌-◌ b a) → Holds i (rat b - rat a)
+real_length i a b h = subst (Holds i) (rat-sub b a) ((real_holds i _).0 h)
+
+mod _ (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (u v du long dt ds g : Ivl) (all_in : Gathered formula parts g)
+    (a b c d : ℚ) (p p' y z : ℝ → ℝ) (f : ℝ → ℝ → ℝ) (cell : Runs u v du long dt ds a b c d p p' y z)
+    (reads : Reads formula parts a b c d p y z f) where
+  in_g : (t s : ℝ) → In (rat a) (rat b) t → In (rat c) (rat d) s → Holds g (f t s)
+  in_g t s T S = ∥∥₁_elim (reads t s T S) (holds_prop g _) λ (i, q, at, x, y, is). subst (Holds g) (sym is) (all_in i q at _ _ x y)
+
+  pub value_holds : (m₁ m₂ m₃ all : Ivl) → Multiplies du dt m₁ → Multiplies g m₁ m₂ → Multiplies long ds m₃ → Multiplies m₂ m₃ all
+      → (x : ℝ) → Cell (rat a) (rat b) (rat c) (rat d) (flux f p' y z) x → Holds all x
+  value_holds m₁ m₂ m₃ all e₁ e₂ e₃ e₄ x whole =
+      claim_one (rat a) (rat b) (rat c) (rat d) (rat_mono _ _ cell.t_up) (rat_mono _ _ cell.s_up) f p' y z x g du long all in_g cell.speed cell.length
+        (λ k q r K Q R. muls m₂ m₃ all e₄ _ _ (muls g m₁ m₂ e₂ _ _ K (muls du dt m₁ e₁ _ _ Q (real_length dt a b cell.t_size)))
+          (muls long ds m₃ e₃ _ _ R (real_length ds c d cell.s_size)))
+        whole
+
+-- ---- What the two readings of the cell are apart
+
+-- How far `x` passes the part `of`
+abbrev pub past_by : (x of : Ivl) → ℚ
+past_by x of = Q.◌+◌ (Q.◌-◌ (val x.hi) (val of.hi)) (Q.◌-◌ (val of.lo) (val x.lo))
+
+abbrev pub IsPoint : Float → Ivl → Type 0
+IsPoint f p = (p.lo ≡ f) × (p.hi ≡ f)
+
+pub past_holds : (x of f₁ f₂ s₁ f₃ f₄ s₂ r : Ivl) → Ordered x.lo x.hi → Ordered of.lo of.hi
+    → IsPoint x.hi f₁ → IsPoint of.hi f₂ → SubsQ f₁ f₂ s₁ → IsPoint of.lo f₃ → IsPoint x.lo f₄ → SubsQ f₃ f₄ s₂ → AddsQ s₁ s₂ r
+    → HoldsQ r (past_by x of)
+past_holds x of f₁ f₂ s₁ f₃ f₄ s₂ r (xl, xh, _) (ol, oh, _) e₁ e₂ m₁ e₃ e₄ m₂ m₃ =
+    m₃.0 _ _ (m₁.0 _ _ (holds_point f₁ _ e₁.0 e₁.1 xh) (holds_point f₂ _ e₂.0 e₂.1 oh))
+      (m₂.0 _ _ (holds_point f₃ _ e₃.0 e₃.1 ol) (holds_point f₄ _ e₄.0 e₄.1 xl))
+
+image : (w p l e r m d : ℚ) → rat {R = ℝ} (Q.◌*◌ w (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ p l) e) (Q.◌*◌ r (Q.◌*◌ m d))))
+    ≡ rat w * (rat p * rat l * rat e + rat r * (rat m * rat d))
+image w p l e r m d =
+    rat-mul w _ ∙ ap (λ q. rat w * q)
+      (rat-add _ _ ∙ ap₂ (λ x y. x + y) (rat-mul _ e ∙ ap (λ q. q * rat e) (rat-mul p l)) (rat-mul r _ ∙ ap (λ q. rat r * q) (rat-mul m d)))
+
+past_real : (x of : Ivl) → rat {R = ℝ} (val x.hi) - rat (val of.hi) + (rat (val of.lo) - rat (val x.lo)) ≡ rat (past_by x of)
+past_real x of = sym (rat-add _ _ ∙ ap₂ (λ x y. x + y) (rat-sub _ _) (rat-sub _ _))
+
+-- Two numbers of an interval with finite ends
+pub near_in : (i : Ivl) → IsFinite i.lo → IsFinite i.hi → (x y : ℝ) → Holds i x → Holds i y → x - y ≤± rat (Q.◌-◌ (val i.hi) (val i.lo))
+near_in i l h x y (xl, xh) (yl, yh) =
+    subst (λ w. x - y ≤± w) (sym (rat-sub (val i.hi) (val i.lo)))
+      (go _ _ _ _ (real_least _ _ l xl) (real_most _ _ h xh) (real_least _ _ l yl) (real_most _ _ h yh))
+  where
+    go : (l h x y : ℝ) → l ≤ x → x ≤ h → l ≤ y → y ≤ h → x - y ≤± h - l
+    go l h x y a b c d = (lin (a & d) (reify atom) unfold follows in tt, lin (b & c) (reify atom) unfold follows in tt)
+
+ends_up : (f : Float) → IsFinite (cmax f (inf false)) → ⊥
+ends_up (fin s m e) h = h
+ends_up (inf true) h = h
+ends_up (inf false) h = h
+ends_up (nan _ _ _) h = h
+
+ends_down : (f : Float) → IsFinite (cmin f (inf true)) → ⊥
+ends_down (fin s m e) h = h
+ends_down (inf true) h = h
+ends_down (inf false) h = h
+ends_down (nan _ _ _) h = h
+
+-- A formula with an unbounded end makes the hull unbounded.
+pub hull_new : (g r both : Ivl) → Joins g r both → Tame r → IsFinite both.lo → IsFinite both.hi → (x : ℝ) → Holds r x → Holds both x
+hull_new g r both joins (low_, high_) l h x on =
+    hull_second g r both joins
+      (λ is. top_open g.hi (subst IsFinite (joins.1 ∙ ap (cmax g.hi) (low_ is)) h))
+      (λ is. low_open g.lo (subst IsFinite (joins.0 ∙ ap (cmin g.lo) (high_ is)) l)) x on
+  where
+    top_open : (f : Float) → IsFinite (cmax f (inf false)) → ⊥
+    top_open = ends_up
+    low_open : (f : Float) → IsFinite (cmin f (inf true)) → ⊥
+    low_open = ends_down
+
+-- The steps of `rim` from `both` on. `r` is the range of the formula of the one patch, and `ru` is the length past the part or the run.
+pub record Steps (u v du long dt ds g r both : Ivl) (part : Patch) (md run past_u ru past_v ml x₄ by_u by_v area f₁ f₂ df out : Ivl) : Type 0 where
+  pub joins : Joins g r both
+  pub speed : Covers du md
+  pub speed_point : md.lo ≡ md.hi
+  pub runs : Multiplies md dt run
+  pub which : (ru ≡ run) ⊎ ((ru ≡ past_u) × ((lt du.lo (lit 0) ≡ false) ⊎ (lt (lit 0) du.hi ≡ false)))
+  pub holds_u : HoldsQ past_u (past_by u part.u)
+  pub holds_v : HoldsQ past_v (past_by v part.v)
+  pub length : Covers long ml
+  pub long_point : ml.lo ≡ ml.hi
+  pub made₄ : Multiplies ru ml x₄
+  pub made_u : Multiplies x₄ ds by_u
+  pub made_v : Multiplies past_v run by_v
+  pub made_area : AddsQ by_u by_v area
+  pub top_ : IsPoint both.hi f₁
+  pub low_ : IsPoint both.lo f₂
+  pub made_df : SubsQ f₁ f₂ df
+  pub made_out : Multiplies df area out
+  pub fine : Ordered out.lo out.hi
+
+mod _ (u v du long dt ds g r both : Ivl) (part : Patch) (md run past_u ru past_v ml x₄ by_u by_v area f₁ f₂ df out : Ivl)
+    (st : Steps u v du long dt ds g r both part md run past_u ru past_v ml x₄ by_u by_v area f₁ f₂ df out) where
+  kept : ¬ Lost out
+  kept far = far.0 st.fine.0
+
+  area_kept : ¬ Lost area
+  area_kept far = kept (lost_right _ _ _ st.made_out far)
+
+  df_kept : ¬ Lost df
+  df_kept far = kept (lost_left _ _ _ st.made_out far)
+
+  pub top_fine : IsFinite both.hi
+  top_fine = point_kept f₁ _ st.top_.0 st.top_.1 λ far. df_kept (lost_less _ _ _ st.made_df far)
+
+  pub low_fine : IsFinite both.lo
+  low_fine = point_kept f₂ _ st.low_.0 st.low_.1 λ far. df_kept (lost_taken _ _ _ st.made_df far)
+
+  pub long_fine : IsFinite ml.hi
+  long_fine = point_kept ml _ st.long_point refl λ far. area_kept (lost_first _ _ _ st.made_area (lost_left _ _ _ st.made_u (lost_right _ _ _ st.made₄ far)))
+
+  pub speed_fine : IsFinite md.hi
+  speed_fine = point_kept md _ st.speed_point refl λ far. area_kept (lost_second _ _ _ st.made_area (lost_right _ _ _ st.made_v (lost_left _ _ _ st.runs far)))
+
+  abbrev W : ℚ
+  W = Q.◌-◌ (val both.hi) (val both.lo)
+
+  -- `out` holds the bound for each length `p` of `ru`.
+  out_holds : (p d e : ℚ) → HoldsQ ru p → HoldsQ dt d → HoldsQ ds e
+      → HoldsQ out (Q.◌*◌ W (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ p (val ml.hi)) e) (Q.◌*◌ (past_by v part.v) (Q.◌*◌ (val md.hi) d))))
+  out_holds p d e on D E =
+      st.made_out.0 _ _
+        (st.made_df.0 _ _ (holds_point f₁ _ st.top_.0 st.top_.1 top_fine) (holds_point f₂ _ st.low_.0 st.low_.1 low_fine))
+        (st.made_area.0 _ _
+          (st.made_u.0 _ _ (st.made₄.0 _ _ on (holds_point ml _ st.long_point refl long_fine)) E)
+          (st.made_v.0 _ _ st.holds_v (st.runs.0 _ _ (holds_point md _ st.speed_point refl speed_fine) D)))
+
+  mod _ (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (all_in : Gathered formula parts g)
+      (reading : HoldsFormula (formula (near_of part)) u v r)
+      (u_box : Ordered u.lo u.hi) (v_box : Ordered v.lo v.hi) (u_part : PartOf u part.u) (v_part : PartOf v part.v)
+      (a b c d : ℚ) (p p' y z : ℝ → ℝ) (f : ℝ → ℝ → ℝ) (x w : ℝ) (cell : Runs u v du long dt ds a b c d p p' y z)
+      (reads : Reads formula parts a b c d p y z f) where
+    abbrev pub own : ℝ → ℝ → ℝ
+    own t s = formula (near_of part) (p t) (across y z t s)
+
+    h : rat {R = ℝ} a ≤ rat b
+    h = rat_mono _ _ cell.t_up
+
+    k : rat {R = ℝ} c ≤ rat d
+    k = rat_mono _ _ cell.s_up
+
+    abbrev M : ℝ
+    M = rat (val md.hi)
+
+    abbrev L : ℝ
+    L = rat (val ml.hi)
+
+    fast : Up (rat a) (rat b) p' M
+    fast t T = abs-≤ _ _ (size_under du md st.speed cell.speed_well speed_fine _ (cell.speed t T))
+
+    wide : Up (rat a) (rat b) (λ t. z t - y t) L
+    wide t T = abs-≤ _ _ (size_under long ml st.length cell.length_well long_fine _ (cell.length t T))
+
+    near : Near (rat a) (rat b) (rat c) (rat d) f own (rat W)
+    near t s T S = near_in both low_fine top_fine _ _
+      (hull_first g r both st.joins _ (in_g formula parts u v du long dt ds g all_in a b c d p p' y z f cell reads t s T S))
+      (let (tame, on) = reading _ _ (cell.on_u t T) (cell.on_v t s T S) in hull_new g r both st.joins tame low_fine top_fine _ on)
+
+    W₊ : 𝟘 {R = ℝ} ≤ rat W
+    W₊ = go _ _ (near (rat a) (rat c) (≤_refl _, h) (≤_refl _, k))
+      where
+        go : (x w : ℝ) → x ≤± w → 𝟘 ≤ w
+        go = ≤±_nonneg
+
+    path : Path (rat a) (rat b) p p' (rat (val u.lo)) (rat (val u.hi))
+    path = record { deriv = cell.deriv; range = λ t T. (real_least _ _ u_box.0 (cell.on_u t T).0, real_most _ _ u_box.1 (cell.on_u t T).1) }
+
+    over : Across (rat a) (rat b) (rat c) (rat d) y z (rat (val v.lo)) (rat (val v.hi))
+    over t s T S = (real_least _ _ v_box.0 (cell.on_v t s T S).0, real_most _ _ v_box.1 (cell.on_v t s T S).1)
+
+    abbrev E : ℚ
+    E = Q.◌-◌ d c
+    abbrev D : ℚ
+    D = Q.◌-◌ b a
+
+    pub moved_holds : Same (rat a) (rat b) (rat c) (rat d) p y z (rat (val part.u.lo)) (rat (val part.u.hi)) (rat (val part.v.lo)) (rat (val part.v.hi)) f own
+        → Cell (rat a) (rat b) (rat c) (rat d) (flux f p' y z) x
+        → Cell (rat a) (rat b) (rat c) (rat d) (flux own p' y z) w
+        → ∥ ((e : ℚ) × HoldsQ out e × (x - w ≤± rat e)) ∥₁
+    moved_holds same i j = elim st.which [
+        | inl is ↦
+            let q = Q.◌*◌ (val md.hi) D in
+            ∣ ( bound q
+              , out_holds q D E (subst (λ r. HoldsQ r q) (sym is) (st.runs.0 _ _ (holds_point md _ st.speed_point refl speed_fine) cell.t_size)) cell.t_size cell.s_size
+              , subst (λ e. x - w ≤± e) (sym (turning_image q refl))
+                  (≤±_more _ _ _ (rim_turning' x w i j) (extra _ _ _ W₊ rest₊)) ) ∣₁
+        | inr (is, way) ↦
+            let q = past_by u part.u in
+            ∣ ( bound q
+              , out_holds q D E (subst (λ r. HoldsQ r q) (sym is) st.holds_u) cell.t_size cell.s_size
+              , subst (λ e. x - w ≤± e) (sym (steady_image q refl)) (rim_steady' x w (one_way way) i j) ) ∣₁
+      ]
+      where
+        bound : ℚ → ℚ
+        bound q = Q.◌*◌ W (Q.◌+◌ (Q.◌*◌ (Q.◌*◌ q (val ml.hi)) E) (Q.◌*◌ (past_by v part.v) (Q.◌*◌ (val md.hi) D)))
+        PV : ℝ
+        PV = rat (val v.hi) - rat (val part.v.hi) + (rat (val part.v.lo) - rat (val v.lo))
+        PU : ℝ
+        PU = rat (val u.hi) - rat (val part.u.hi) + (rat (val part.u.lo) - rat (val u.lo))
+        rest₊ : 𝟘 ≤ PV * (M * (rat b - rat a))
+        rest₊ = go _ _ _ _ _ _ _ (rat_mono _ _ v_part.1) (rat_mono _ _ v_part.2) (≤_trans _ _ _ (size_nonneg _) (fast (rat a) (≤_refl _, h))) h
+          where
+            go : (a b ph vh pl vl m : ℝ) → vl ≤ pl → ph ≤ vh → 𝟘 ≤ m → a ≤ b → 𝟘 ≤ (vh - ph + (pl - vl)) * (m * (b - a))
+            go a b ph vh pl vl m x y n t = lin ((x & y) ✕ (n ✕ t)) (reify atom) unfold follows in tt
+        extra : (w p r : ℝ) → 𝟘 ≤ w → 𝟘 ≤ r → w * p ≤ w * (p + r)
+        extra w p r h k = lin (h ✕ k) (reify atom) unfold follows in tt
+        rests : rat (past_by v part.v) * (M * rat D) ≡ PV * (M * (rat b - rat a))
+        rests = ap₂ (λ x y. x * (M * y)) (sym (past_real v part.v)) (rat-sub b a)
+        turning_image : (q : ℚ) → q ≡ Q.◌*◌ (val md.hi) D → rat (bound q) ≡ rat W * (M * (rat b - rat a) * L * (rat d - rat c) + PV * (M * (rat b - rat a)))
+        turning_image q is =
+            image W q (val ml.hi) E (past_by v part.v) (val md.hi) D
+              ∙ ap (λ s. rat W * s) (ap₂ (λ x y. x + y) (ap₂ (λ x y. x * L * y) (ap rat is ∙ rat-mul (val md.hi) D ∙ ap (λ s. M * s) (rat-sub b a)) (rat-sub d c)) rests)
+        steady_image : (q : ℚ) → q ≡ past_by u part.u → rat (bound q) ≡ rat W * (PU * L * (rat d - rat c) + PV * (M * (rat b - rat a)))
+        steady_image q is =
+            image W q (val ml.hi) E (past_by v part.v) (val md.hi) D
+              ∙ ap (λ s. rat W * s) (ap₂ (λ x y. x + y) (ap₂ (λ x y. x * L * y) (ap rat is ∙ sym (past_real u part.u)) (rat-sub d c)) rests)
+        C : (ℝ → ℝ → ℝ) → ℝ → Type 1
+        C = Cell (rat a) (rat b) (rat c) (rat d)
+        rim_turning' : (v' w' : ℝ) → C (flux f p' y z) v' → C (flux own p' y z) w' → v' - w' ≤± rat W * (M * (rat b - rat a) * L * (rat d - rat c))
+        rim_turning' = rim_turning (rat a) (rat b) (rat c) (rat d) h k p p' y z _ _ _ _ _ _ _ _ M L (rat W) path over fast wide W₊
+          (rat_mono _ _ u_part.1) (rat_mono _ _ u_part.2) (rat_mono _ _ v_part.1) (rat_mono _ _ v_part.2) f own same near
+        rim_steady' : (v' w' : ℝ) → ((t : ℝ) → In (rat a) (rat b) t → 𝟘 ≤ p' t) ⊎ ((t : ℝ) → In (rat a) (rat b) t → p' t ≤ 𝟘)
+            → C (flux f p' y z) v' → C (flux own p' y z) w' → v' - w' ≤± rat W * (PU * L * (rat d - rat c) + PV * (M * (rat b - rat a)))
+        rim_steady' = rim_steady (rat a) (rat b) (rat c) (rat d) h k p p' y z _ _ _ _ _ _ _ _ M L (rat W) path over fast wide W₊
+          (rat_mono _ _ u_part.1) (rat_mono _ _ u_part.2) (rat_mono _ _ v_part.1) (rat_mono _ _ v_part.2) f own same near
+        one_way : (lt du.lo (lit 0) ≡ false) ⊎ (lt (lit 0) du.hi ≡ false)
+            → ((t : ℝ) → In (rat a) (rat b) t → 𝟘 ≤ p' t) ⊎ ((t : ℝ) → In (rat a) (rat b) t → p' t ≤ 𝟘)
+        one_way (inl low) = inl λ t T. not_down du md st.speed cell.speed_well speed_fine low _ (cell.speed t T)
+        one_way (inr high) = inr λ t T. not_up du md st.speed cell.speed_well speed_fine high _ (cell.speed t T)

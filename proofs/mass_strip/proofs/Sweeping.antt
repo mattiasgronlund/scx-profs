@@ -1,0 +1,195 @@
+-- The three loops of `seams`: over the two directions, the lines of one direction, and the pieces of one line.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Listing.Forms use Lists
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Sequences.Array use Steps as Made
+from Rattle.core.specs.Sequences.Slice use Gets, GetsOr, HasAt, LendsAt
+from Rattle.core.specs.Sequences.Slice.Chunks use Cutting, Slides
+from Rattle.core.specs.Traits.Iterator use Drains, Enumerates, Enumerating, Lifted, Steps, YieldsFirst
+from Rattle.core.specs.Traits.Iterator.Drained use kept
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.types use Ivl
+from Rattle.mass_strip.specs.Passed use Runs, Taylor, nil
+from Rattle.mass_strip.specs.Seams use OnLine, OnPair, OnSide, Sweep, ends_of, inside, pairs, starts
+from Rattle.mass_strip.types use past-Patch as Patch, past-Point2 as Point2
+from RattleFloats.Ieee use Float, eq, lt
+from RattleGenerated.Prelude use ThisTarget
+from RattleOwnership.References use MutValue, RefValue
+from native.List use drop, get_elem?, length, set, take
+from reals.Dedekind use ℝ
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub is0 : ℕ → Bool
+is0 zero = true
+is0 (suc _) = false
+
+-- The state that the two variables of the loops have
+abbrev pub sweep_of : Ivl → List Ivl → Sweep
+sweep_of area (u ∷ v ∷ []) = record { area = area; wide_u = u; wide_v = v }
+sweep_of area _ = record { area = area; wide_u = nil; wide_v = nil }
+
+abbrev pub Side : Type 0
+Side = RefValue (List Float) × RefValue (List Float) × (Float × Float)
+
+pub head_is : {A : Type 0} {x y : A} {l m : List A} → x ∷ l ≡ y ∷ m → x ≡ y
+head_is is = some_inj.0 (ap (λ l. get_elem? l 0) is)
+
+pub tail_is : {A : Type 0} {x y : A} {l m : List A} → x ∷ l ≡ y ∷ m → l ≡ m
+tail_is is = ap (drop 1) is
+
+mod _ (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) where
+  abbrev pub PieceAt : (k : ℕ) (pad c : Float) (ends : List Float) (area0 : Ivl) (wide0 : List Ivl) (area : Ivl) (wide : List Ivl) (it : Cutting Float) → Type 1
+  PieceAt k pad c ends area0 wide0 area wide it = Lift {0, 1} (it.size ≡ 2)
+      × ((r : Sweep) → Runs (OnPair F Parts (is0 k) pad c) (sweep_of area wide) (pairs it.rest) r → Runs (OnPair F Parts (is0 k) pad c) (sweep_of area0 wide0) (pairs ends) r)
+
+  abbrev pub LineAt : (k : ℕ) (pad : Float) (ends across : List Float) (area0 : Ivl) (wide0 : List Ivl) (area : Ivl) (wide : List Ivl) (rest : List Float) → Type 1
+  LineAt k pad ends across area0 wide0 area wide rest =
+      (r : Sweep) → Runs (OnLine F Parts (is0 k) pad ends) (sweep_of area wide) rest r → Runs (OnLine F Parts (is0 k) pad ends) (sweep_of area0 wide0) across r
+
+  pub piece_next : (k : ℕ) (pad c : Float) (ends : List Float) (area0 : Ivl) (wide0 : List Ivl) (area : Ivl) (wide : List Ivl) (it : Cutting Float) (area' : Ivl) (wide' : List Ivl)
+      (after : Cutting Float) (x : List Float) → PieceAt k pad c ends area0 wide0 area wide it → pairs it.rest ≡ x ∷ pairs after.rest → after.size ≡ 2
+      → OnPair F Parts (is0 k) pad c (sweep_of area wide) x (sweep_of area' wide') → PieceAt k pad c ends area0 wide0 area' wide' after
+  piece_next k pad c ends area0 wide0 area wide it area' wide' after x (_, go) moved size step =
+      (record { lower = size }, λ r runs. go r (subst (λ l. Runs (OnPair F Parts (is0 k) pad c) (sweep_of area wide) l r) (sym moved) (sweep_of area' wide', step, runs)))
+
+  pub line_next : (k : ℕ) (pad c : Float) (ends across : List Float) (area0 : Ivl) (wide0 : List Ivl) (area : Ivl) (wide : List Ivl) (rest after : List Float) (area' : Ivl)
+      (wide' : List Ivl) (it : Cutting Float) → LineAt k pad ends across area0 wide0 area wide rest → rest ≡ c ∷ after
+      → PieceAt k pad c ends area wide area' wide' it → pairs it.rest ≡ [] → LineAt k pad ends across area0 wide0 area' wide' after
+  line_next k pad c ends across area0 wide0 area wide rest after area' wide' it go moved (_, piece) done = λ r runs.
+      go r (subst (λ l. Runs (OnLine F Parts (is0 k) pad ends) (sweep_of area wide) l r) (sym moved)
+        (sweep_of area' wide', piece (sweep_of area' wide') (subst (λ l. Runs (OnPair F Parts (is0 k) pad c) (sweep_of area' wide') l (sweep_of area' wide')) (sym done) (record { lower = refl })), runs))
+
+  -- All lines of a direction with a pad that is not 0
+  pub line_end : (k : ℕ) (pad : Float) (ends across along : List Float) (range : Float × Float) (area0 : Ivl) (wide0 : List Ivl) (area : Ivl) (wide : List Ivl) (rest : List Float)
+      → LineAt k pad ends across area0 wide0 area wide rest → rest ≡ [] → ends ≡ ends_of along range.0 range.1 → eq pad (lit 0) ≡ false
+      → OnSide F Parts (is0 k) pad across along range (sweep_of area0 wide0) (sweep_of area wide)
+  line_end k pad ends across along range area0 wide0 area wide rest go done ends_is some_ =
+      subst (λ b. cond b (Lift (sweep_of area0 wide0 ≡ sweep_of area wide)) (Runs (OnLine F Parts (is0 k) pad (ends_of along range.0 range.1)) (sweep_of area0 wide0) across (sweep_of area wide)))
+        (sym some_)
+        (subst (λ e. Runs (OnLine F Parts (is0 k) pad e) (sweep_of area0 wide0) across (sweep_of area wide)) ends_is
+          (go (sweep_of area wide) (subst (λ l. Runs (OnLine F Parts (is0 k) pad ends) (sweep_of area wide) l (sweep_of area wide)) (sym done) (record { lower = refl }))))
+
+  pub line_none : (k : ℕ) (pad : Float) (across along : List Float) (range : Float × Float) (s : Sweep) → eq pad (lit 0) ≡ true → OnSide F Parts (is0 k) pad across along range s s
+  line_none k pad across along range s zero_ =
+      subst (λ b. cond b (Lift (s ≡ s)) (Runs (OnLine F Parts (is0 k) pad (ends_of along range.0 range.1)) s across s)) (sym zero_) (record { lower = refl })
+
+  mod _ (pad_u pad_v : Float) (lu lv : List Float) (us vs : Float × Float) where
+    abbrev pub side_u : Side
+    side_u = (record { now = lu }, record { now = lv }, vs)
+
+    abbrev pub side_v : Side
+    side_v = (record { now = lv }, record { now = lu }, us)
+
+    pub data SideAt : (s : Sweep) (count : ℕ) (rest : List Side) → Type 1 where
+      none_yet : SideAt starts 0 (side_u ∷ side_v ∷ [])
+      one_done : {s : Sweep} → OnSide F Parts true pad_u lu lv vs starts s → SideAt s 1 (side_v ∷ [])
+      both_done : {m s : Sweep} {n : ℕ} → OnSide F Parts true pad_u lu lv vs starts m → OnSide F Parts false pad_v lv lu us m s → SideAt s n []
+
+    -- One turn for a direction
+    pub side_step : (s t : Sweep) (count next : ℕ) (rest after : List Side) (x : Side) (pad : Float)
+        → SideAt s count rest → rest ≡ x ∷ after → next ≡ count + 1 → (count ≡ 0 → pad ≡ pad_u) → (count ≡ 1 → pad ≡ pad_v)
+        → OnSide F Parts (is0 count) pad x.0.now x.1.now x.2 s t → SideAt t next after
+    side_step _ t _ next _ after x pad none_yet is n p _ h =
+        subst₂ (SideAt t) (sym n) (tail_is is)
+          (one_done (subst₂ (λ (x : Side) p. OnSide F Parts true p x.0.now x.1.now x.2 starts t) (sym (head_is is)) (p refl) h))
+    side_step s t _ next _ after x pad (one_done first) is n _ p h =
+        subst (SideAt t next) (tail_is is)
+          (both_done first (subst₂ (λ (x : Side) p. OnSide F Parts false p x.0.now x.1.now x.2 s t) (sym (head_is is)) (p refl) h))
+    side_step _ _ _ _ _ _ _ _ (both_done _ _) is _ _ _ _ = absurd (grind only is)
+
+    pub side_few : (s : Sweep) (count : ℕ) (rest after : List Side) (x : Side) → SideAt s count rest → rest ≡ x ∷ after → count < 2
+    side_few _ _ _ _ _ none_yet _ = omega
+    side_few _ _ _ _ _ (one_done _) _ = omega
+    side_few _ _ _ _ _ (both_done _ _) is = absurd (grind only is)
+
+    pub side_end : (s : Sweep) (count : ℕ) (rest : List Side) → SideAt s count rest → rest ≡ []
+        → (m : Sweep) × OnSide F Parts true pad_u lu lv vs starts m × OnSide F Parts false pad_v lv lu us m s
+    side_end _ _ _ none_yet is = absurd (grind only is)
+    side_end _ _ _ (one_done _) is = absurd (grind only is)
+    side_end _ _ _ (both_done {m} a b) _ = (m, a, b)
+
+-- ---- The windows of two
+
+pub window_step : (it after : Cutting Float) (w : RefValue (List Float)) → it.size ≡ 2 → Slides it (some w) after
+    → (after.size ≡ 2) × (a : Float) × (b : Float) × (w.now ≡ a ∷ b ∷ []) × (pairs it.rest ≡ (a ∷ b ∷ []) ∷ pairs after.rest)
+window_step it after w two (long, is, (rest, size)) = go it.rest refl
+  where
+    go : (l : List Float) → it.rest ≡ l → (after.size ≡ 2) × (a : Float) × (b : Float) × (w.now ≡ a ∷ b ∷ []) × (pairs it.rest ≡ (a ∷ b ∷ []) ∷ pairs after.rest)
+    go [] e = absurd (omega only (long, two, ap length e))
+    go (_ ∷ []) e = absurd (omega only (long, two, ap length e))
+    go (a ∷ b ∷ l) e = (size ∙ two, a, b, is ∙ ap₂ take two e, ap pairs e ∙ ap (λ r. (a ∷ b ∷ []) ∷ pairs r) (sym (rest ∙ ap (drop 1) e)))
+
+pub window_end : (it after : Cutting Float) → it.size ≡ 2 → Slides it none after → pairs it.rest ≡ []
+window_end it after two (short, _) = go it.rest (omega only (short, two))
+  where
+    go : (l : List Float) → length l < 2 → pairs l ≡ []
+    go [] _ = refl
+    go (_ ∷ []) _ = refl
+    go (_ ∷ _ ∷ _) h = absurd (omega only h)
+
+-- ---- What `extend` adds
+
+pub drained {ℓ} : {S A B : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B} (lists : Lists steps view source list)
+    (at : S) (left : List B) (xs : List A) → lists.Has at left → Drains steps at xs → map view xs ≡ left
+drained lists at left [] has (after, ended) = sym (lists.ends at left after has ended)
+drained {view = view} lists at left (x ∷ xs) has (next, step, others) =
+    let (rest, has_rest, parts) = lists.gives at left x next has step in
+    ap (λ l. view x ∷ l) (drained lists next rest xs has_rest others) ∙ sym parts
+
+-- ---- The two entries of the lists
+
+pub entry : (slips : List Float) (a b : Float) (k : ℕ) (r : Option (RefValue Float)) (c : Option Float) (pad other : Float) → slips ≡ a ∷ b ∷ []
+    → Gets (k < length slips) (λ (part : RefValue Float). HasAt slips k part.now) r → c ≡ elim r [ some v ↦ some v.now | none ↦ none ]
+    → pad ≡ elim c [ some v ↦ v | none ↦ other ] → (k ≡ 0 → pad ≡ a) × (k ≡ 1 → pad ≡ b)
+entry slips a b k none c pad other is gets _ _ = (λ h. absurd (gets (omega only (h, ap length is))), λ h. absurd (gets (omega only (h, ap length is))))
+entry slips a b k (some v) c pad other is (_, at) c_is p_is =
+    let same : pad ≡ v.now = p_is ∙ ap (λ c. elim c [ some v ↦ v | none ↦ other ]) c_is in
+    ( (λ h. same ∙ some_inj.0 (sym at ∙ ap₂ get_elem? is h)), (λ h. same ∙ some_inj.0 (sym at ∙ ap₂ get_elem? is h)) )
+
+-- ---- The state after one piece
+
+pub widen : (k : ℕ) (a b : Ivl) (wide new : List Ivl) (old gap hull : Ivl) → length wide ≡ 2 → k < 2 → HasAt wide k old → new ≡ set wide k hull → Joins old gap hull
+    → cond (is0 k) (Joins (sweep_of a wide).wide_u gap (sweep_of b new).wide_u × ((sweep_of b new).wide_v ≡ (sweep_of a wide).wide_v))
+        (Joins (sweep_of a wide).wide_v gap (sweep_of b new).wide_v × ((sweep_of b new).wide_u ≡ (sweep_of a wide).wide_u))
+widen zero a b (u ∷ v ∷ []) new old gap hull _ _ at is joins =
+    subst (λ n. Joins u gap (sweep_of b n).wide_u × ((sweep_of b n).wide_v ≡ v)) (sym is) (subst (λ o. Joins o gap hull) (sym (some_inj.0 at)) joins, refl)
+widen (suc zero) a b (u ∷ v ∷ []) new old gap hull _ _ at is joins =
+    subst (λ n. Joins v gap (sweep_of b n).wide_v × ((sweep_of b n).wide_u ≡ u)) (sym is) (subst (λ o. Joins o gap hull) (sym (some_inj.0 at)) joins, refl)
+widen (suc (suc _)) _ _ _ _ _ _ _ _ few _ _ _ = absurd (omega only few)
+widen _ a b [] _ _ _ _ n _ _ _ _ = absurd (omega only n)
+widen _ a b (_ ∷ []) _ _ _ _ n _ _ _ _ = absurd (omega only n)
+widen _ a b (_ ∷ _ ∷ _ ∷ _) _ _ _ _ n _ _ _ _ = absurd (omega only n)
+
+pub area_of : (a : Ivl) (wide : List Ivl) → (sweep_of a wide).area ≡ a
+area_of a [] = refl
+area_of a (_ ∷ []) = refl
+area_of a (_ ∷ _ ∷ []) = refl
+area_of a (_ ∷ _ ∷ _ ∷ _) = refl
+
+pub inside_is : (lo hi : Float) (l : List Float) → kept (λ x. lt lo x && lt x hi) l ≡ inside lo hi l
+inside_is lo hi [] = refl
+inside_is lo hi (x ∷ l) = ap (λ r. cond (lt lo x && lt x hi) (x ∷ r) r) (inside_is lo hi l)
+
+pub is0_yes : (k : ℕ) → k ≡ 0 → is0 k ≡ true
+is0_yes zero _ = refl
+is0_yes (suc _) h = absurd (omega only h)
+
+pub is0_no : (k : ℕ) → ¬ (k ≡ 0) → is0 k ≡ false
+is0_no zero h = absurd (h refl)
+is0_no (suc _) _ = refl
+
+-- `map` over two items: each result has the property of its item.
+pub made_two {ℓ} : {S A B : Type 0} (post : S → A → B → S → Type ℓ) (P : A → B → Type 0) (f : S) (x y : A) (made : List B)
+    → Made post f (x ∷ y ∷ []) made → ((k : A) (r : B) (t : S) → post f k r t → (t ≡ f) × P k r)
+    → (p : B) × (q : B) × (made ≡ (p ∷ q ∷ [])) × P x p × P y q
+made_two post P f x y (p ∷ q ∷ []) (f1, a, (f2, b, _)) says =
+    let (e1, A) = says x p f1 a in
+    let (_, B) = says y q f2 (subst (λ g. post g y q f2) e1 b) in
+    (p, q, refl, A, B)
+made_two post P f x y [] never says = absurd never.lower
+made_two post P f x y (_ ∷ []) (_, _, never) says = absurd never.lower
+made_two post P f x y (_ ∷ _ ∷ _ ∷ _) (_, _, (_, _, never)) says = absurd never.lower

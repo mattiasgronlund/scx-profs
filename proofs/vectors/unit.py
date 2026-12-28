@@ -361,7 +361,7 @@ UNIT = Unit(
     complete=("vector3d", "vector2d"),
     not_proved=(
         "`Vec3::make_unit_ortho_vectors`: the first and the third axis are within `2^-8` of square for each reference, and within about `3 m / 2^52` when the sine to the reference is at least `1 / m` (`third_is_square`); no fixed bound near `2^-52` is true for an almost parallel reference",
-        "`Vec3::rotate_vec_about_axis`: the bounds are for components up to `2^500`, and for an axis with a finite float square of at least `1e-24` (`rotate_keeps`)",
+        "`Vec3::rotate_vec_about_axis`: the bounds are for components up to `2^500` (`rotate_axis_keeps`); a vector whose squared length overflows gives no number (`rotate_overflows`)",
         "`Vec3::length`, `Point3::distance`: the bound is for a finite float square; the examples `overflows` and `underflows` show the limits",
         "`angle_between` and its users: the contract gives the angle of the rounded sine and cosine, and `specs/Spans.antt` gives its range; no bound on the distance to the exact angle. For two lengths of 1e78 the square of the dot product overflows, and the result is `PI / 2` for two vectors at 45 degrees",
         "`Vec2::ccw_angle_between`: no range; the result can be `2 * PI`, for (1e4, 0) and (1e4, -3e-12)",

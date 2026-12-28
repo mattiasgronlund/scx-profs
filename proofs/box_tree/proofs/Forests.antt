@@ -5,9 +5,11 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.box_tree.specs.Unions use Labels, merged, roots
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set, at_set_other, at_set_same, has_some
 from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.union_find.specs.Forest use Climb, Joins, halve, pass, step, stop
+from Rattle.union_find.specs.Paths use climb_length, climb_roots, step_outside
 from RattleGenerated.Prelude use List, cond, false, max, min, true
 from native.Bool use eqb
-from native.List use length, length-set, set
+from native.List use get_elem?-eq-get_or, length, length-set, set
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -129,12 +131,53 @@ merge_roots ps label r s is at_r at_s other =
 pub merge_same : (ps : List ℕ) (label : ℕ → ℕ) (r s : ℕ) → Labels ps label → r ≡ s → Labels ps (merged label r s)
 merge_same ps label r s is same = like_labels ps label (merged label r s) (λ i. grind only same) is
 
-pub some_root : (from : ℕ) (ps : List ℕ) (i : ℕ) → HasAt ps i (from + i) → 0 < roots from ps
-some_root from [] i at = absurd (grind)
-some_root from (q ∷ ps) zero at =
-    let same : q ≡ from = grind in
-    grind only same
-some_root from (q ∷ ps) (suc i) at =
-    let same : from + suc i ≡ suc from + i = omega in
-    let more = some_root (suc from) ps i (subst (λ n. HasAt ps i n) same at) in
-    omega only more
+-- The parent of an index in the list stands at the index.
+at_step : (ps : List ℕ) (i : ℕ) → i < length ps → HasAt ps i (step ps i)
+at_step ps i inside =
+    let (p, at) = has_some ps i inside in
+    let same : step ps i ≡ p = grind only (at, get_elem?-eq-get_or ps i inside) in
+    subst (HasAt ps i) (sym same) at
+
+side : (ps : List ℕ) (i : ℕ) → (i < length ps) ⊎ (length ps ≤ i)
+side ps i = omega
+
+at_moved : (ps : List ℕ) (i : ℕ) → step ps i ≢ i → HasAt ps i (step ps i)
+at_moved ps i moves = elim (side ps i) [ inl inside ↦ at_step ps i inside | inr far ↦ absurd (moves (step_outside ps i far)) ]
+
+-- The walk of `union_find::root` keeps the labels and the number of roots, and it ends at the label of its first index.
+pub climb_labels : (ps qs : List ℕ) (i r : ℕ) (label : ℕ → ℕ) → Climb ps i qs r → Labels ps label
+    → Labels qs label × (r ≡ label i) × (roots 0 qs ≡ roots 0 ps)
+climb_labels ps _ i _ label (stop fixed) is = (is, own (side ps i), refl)
+  where
+    own : (i < length ps) ⊎ (length ps ≤ i) → i ≡ label i
+    own (inl inside) = sym (is.root i (subst (HasAt ps i) fixed (at_step ps i inside)))
+    own (inr far) = sym (is.outside i far)
+climb_labels ps qs i r label (pass moves rest) is =
+    let at : HasAt ps i (step ps i) = at_moved ps i moves in
+    let next : HasAt ps (step ps i) (step ps (step ps i)) =
+      at_step ps (step ps i) (omega only (at_bound ps i at, is.down i _ at)) in
+    let (kept, found, count) = climb_labels (halve ps i) qs (step ps (step ps i)) r label rest (split_labels ps label i _ _ is at moves next) in
+    ( kept
+    , found ∙ is.along _ _ next ∙ is.along i _ at
+    , count ∙ split_roots ps label i _ _ is at moves next )
+
+pub climb_at_root : (ps qs : List ℕ) (i r : ℕ) (label : ℕ → ℕ) → Climb ps i qs r → Labels ps label → i < length ps → HasAt qs r r
+climb_at_root ps qs i r label walked is inside =
+    let low : r ≤ i = omega only ((climb_labels ps qs i r label walked is).1, is.small i) in
+    subst (HasAt qs r) (climb_roots ps qs i r walked).1 (at_step qs r (omega only (low, inside, climb_length ps qs i r walked)))
+
+-- From a root the walk does nothing.
+still : (ps qs : List ℕ) (i r : ℕ) → Climb ps i qs r → step ps i ≡ i → (qs ≡ ps) × (r ≡ i)
+still ps _ i _ (stop _) _ = (refl, refl)
+still ps qs i r (pass moves _) fixed = absurd (moves fixed)
+
+-- `union_find::join` of two roots is one write.
+pub join_roots : (ps qs : List ℕ) (r s : ℕ) → Joins ps r s qs → HasAt ps r r → HasAt ps s s → qs ≡ set ps (max r s) (min r s)
+join_roots ps qs r s (one, two, r', s', first, second, written) at_r at_s =
+    let (same_one, is_r) = still ps one r r' first (fixed ps r at_r) in
+    let (same_two, is_s) = still one two s s' second (subst (λ l. step l s ≡ s) (sym same_one) (fixed ps s at_s)) in
+    let same : two ≡ ps = same_two ∙ same_one in
+    written ∙ (λ i. set (same i) (max (is_r i) (is_s i)) (min (is_r i) (is_s i)))
+  where
+    fixed : (l : List ℕ) (k : ℕ) → HasAt l k k → step l k ≡ k
+    fixed l k at = grind only (at, get_elem?-eq-get_or l k (at_bound l k at))

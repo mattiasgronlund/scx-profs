@@ -1,0 +1,256 @@
+-- `Affine::inverse_wide` gives the bits of plain doubles where the exact result of each operation on the way in plain doubles is 0 or
+-- a normal number. The signs of the zeros are the same too.
+from Prim.Native.Nat use ◌^◌
+from Rattle.affine.specs.Formulas use first, no_vector, second, third
+from Rattle.affine.specs.Shapes use Map, crossed, determinant
+from Rattle.affine.specs.Wide use Rows, calculated_inverse, each, finished, is_plain, plain_rows, rows_of, turned_back, wide_negated, wide_rows
+from Rattle.affine.specs.WideDouble use double_law, double_nought
+from Rattle.affine.specs.WideFree use free_double, free_product, free_quotient, free_rows, free_sum, free_wide, frees
+from Rattle.affine.specs.WideLaws use
+    HasDigits, IsNought, IsNumber, RoundsTo, amount, fl_none, good_neg, good_of, new_digits, new_nought, negated_law, normal_held, not_least, not_nought, one_good,
+    power_zero, product_law, quotient_law, sum_law
+from Rattle.affine.specs.WideNumber use zero_is
+from Rattle.affine.specs.WideRange use DoublesA, no_overflow
+from Rattle.affine.specs.WideSign use amount_side, as_sum, kept_nought, product_side, product_some, same_zero, sign, sign_product, sign_sum, sum_side, double_side, sign_negated
+from Rattle.affine.types use Affine, Wide
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg as neg_float, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.fmath_dd.specs.Power use power-pos
+from Rattle.fmath_dd.specs.Promises use Some, power
+from Rattle.fmath_shared.specs.Steps use to_abs
+from Rattle.small_matrix.specs.Contracts use float
+from Rattle.vectors.specs use one, zero
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float, binary64, eq, unlike
+from RattleFloats.Proofs.ErrorFree use Good, add-fits, add_good, div-fits, mul-fits, mul_good, sub-fits
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Held use fl_reaches
+from RattleFloats.Proofs.Results use add_rounds, div_rounds, mul_rounds
+from RattleFloats.Proofs.RoundRat use val-round_rat
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, least_normal, val
+from RattleIntegers.Integer use pos, ℤ
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as Laws
+from reals.Rational.RatLaws use ≤_dec
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- An exact result that is 0 or normal
+abbrev pub IsFair : ℚ → Type 0
+IsFair q = (q ≡ 𝟘) ⊎ (least_normal binary64 ≤ abs q)
+
+-- `w` stands for the double `x`, with the sign of a zero.
+abbrev pub Stands : Float → Wide → Type 0
+Stands x w = Good x × IsNumber w × (amount w ≡ val x) × (sign w.m ≡ sign x)
+
+nothing_in : (w : Wide) → amount w ≡ 𝟘 → IsNumber w → IsNought w
+nothing_in w is (inr N) = N
+nothing_in w is (inl D) =
+    absurd (not_nought (val w.m) D.1 (no_factor (val w.m) (power w.e) (power-pos w.e) is))
+  where
+    no_factor : (x p : ℚ) → 𝟘 < p → x * p ≡ 𝟘 → x ≡ 𝟘
+    no_factor x p P is =
+        let one_ : p * inv p ≡ 𝟙 = Laws.mul-inv p (λ z. P (lin z (reify atom) unfold follows in tt)) in
+        lin (multiple (inv p) is & multiple (neg x) one_) (reify atom) unfold follows in tt
+
+pub digits_in : (w : Wide) → ¬ (amount w ≡ 𝟘) → IsNumber w → HasDigits w
+digits_in w some_ (inl D) = D
+digits_in w some_ (inr N) = absurd (some_ (lin (multiple (power w.e) N.1) (reify atom) unfold follows in tt))
+
+-- A finite result has the value of the rounding.
+value_of : (r : Float) (q : ℚ) → IsFinite r → (¬ (q ≡ 𝟘) → r ≡ round_rat binary64 q) → (abs q ≤ nat 1 → val r ≡ fl binary64 q) → IsFair q → val r ≡ fl binary64 q
+value_of r q F some_ none (inl is) = none (to_abs _ _ (lin is (reify atom) unfold follows in tt, lin is (reify atom) unfold follows in tt))
+value_of r q F some_ none (inr more) =
+    let is = some_ (not_least q more) in
+    ap val is ∙ val-round_rat binary64 q (subst IsFinite is F)
+
+-- One operation: the two results are roundings of one exact result.
+landed : (q : ℚ) (w : Wide) (r : Float) → Good r → val r ≡ fl binary64 q → IsFair q → RoundsTo q w → IsNumber w → (q ≡ 𝟘 → sign w.m ≡ sign r) → Stands r w
+landed q w r R is (inl none) W N side =
+    (R, N, lin (multiple (power w.e) (W.0 none) & is & ap (fl binary64) none & fl_none) (reify atom) unfold follows in tt, side none)
+landed q w r R is (inr more) W N _ =
+    let same : q * power (pos 0) ≡ q = lin (multiple q power_zero) (reify atom) unfold follows in tt in
+    let at_one = W.1 (pos 0) (subst (λ z. least_normal binary64 ≤ abs z) (sym same) more) in
+    let number : amount w ≡ val r = lin (multiple (amount w) power_zero & at_one & ap (fl binary64) same & is) (reify atom) unfold follows in tt in
+    let some_ : ¬ (val r ≡ 𝟘) = not_least (val r) (subst (λ z. least_normal binary64 ≤ abs z) (sym is) (fl_reaches binary64 _ q normal_held more)) in
+    (R, N, number, amount_side w r (digits_in w (λ z. some_ (sym number ∙ z)) N) R.0 number)
+
+bounded : (q : ℚ) → abs q ≤ nat 1 → abs q ≤ nat (2 ^ 1020)
+bounded q h = lin h (reify atom) unfold follows in tt
+
+zero_or : (x : Float) → Good x → (val x ≡ 𝟘) ⊎ ¬ (val x ≡ 𝟘)
+zero_or x X = by_cases (eq x zero) refl
+  where
+    by_cases : (b : Bool) → eq x zero ≡ b → (val x ≡ 𝟘) ⊎ ¬ (val x ≡ 𝟘)
+    by_cases true is = inl ((eq_iff x zero X.0 tt).0 (subst T (sym is) tt) ∙ zero_is)
+    by_cases false is = inr (λ none. absurd (subst T is ((eq_iff x zero X.0 tt).1 (none ∙ sym zero_is))))
+
+-- ---- The operations
+pub entry : (x : Float) → Good x → Stands x (free_wide x)
+entry x X = elim (zero_or x X) [
+    | inl none ↦
+        let N = new_nought x (pos 0) X none in
+        (X, inr N, lin (multiple (power (free_wide x).e) N.1 & none) (reify atom) unfold follows in tt, ap sign (kept_nought x (pos 0) X.1 N.1))
+    | inr some_ ↦
+        let (D, is, _) = new_digits x (pos 0) (X, some_) in
+        let number : amount (free_wide x) ≡ val x = is ∙ lin (multiple (val x) power_zero) (reify atom) unfold follows in tt in
+        (X, inl D, number, amount_side _ x D X.0 number)
+  ]
+
+pub times : (x y : Float) (a b : Wide) → Stands x a → Stands y b → IsFinite (x *ᶠ y) → IsFair (val x * val y) → Stands (x *ᶠ y) (free_product a b)
+times x y a b (X, A, xa, sa) (Y, B, yb, sb) F fair =
+    let q = val x * val y in
+    let whole : amount a * amount b ≡ q = λ i. xa i * yb i in
+    let (R, N) = product_law a b A B in
+    landed q (free_product a b) (x *ᶠ y) (F, mul-fits binary64 x y)
+      (value_of _ q F (mul_rounds binary64 x y X.0 Y.0) (λ h. (mul_good x y X Y (bounded q h)).1) fair) fair
+      (subst (λ z. RoundsTo z (free_product a b)) whole R) N
+      (λ none. product_side a b A B (R.0 (whole ∙ none)) ∙ ap₂ unlike sa sb ∙ sym (sign_product x y X.0 Y.0))
+
+pub plus : (x y : Float) (a b : Wide) → Stands x a → Stands y b → IsFinite (x +ᶠ y) → IsFair (val x + val y) → Stands (x +ᶠ y) (free_sum a b)
+plus x y a b (X, A, xa, sa) (Y, B, yb, sb) F fair =
+    let q = val x + val y in
+    let whole : amount a + amount b ≡ q = λ i. xa i + yb i in
+    let (R, N) = sum_law a b A B in
+    landed q (free_sum a b) (x +ᶠ y) (F, add-fits binary64 x y)
+      (value_of _ q F (add_rounds binary64 x y X.0 Y.0) (λ h. (add_good x y X Y (bounded q h)).1) fair) fair
+      (subst (λ z. RoundsTo z (free_sum a b)) whole R) N
+      (λ none. sum_side a b A B (whole ∙ none) ∙ ap₂ ◌&&◌ sa sb ∙ sym (sign_sum x y X.0 Y.0 none))
+
+negated_one : (y : Float) (b : Wide) → Stands y b → Stands (neg_float y) (wide_negated b)
+negated_one y b (Y, B, yb, sb) =
+    let (F, v) = good_neg y Y in
+    let (is, N) = negated_law b B in
+    (F, N, is ∙ ap neg yb ∙ sym v, sign_negated b.m (good_of b B).0 ∙ ap not sb ∙ sym (sign_negated y Y.0))
+
+pub minus : (x y : Float) (a b : Wide) → Stands x a → Stands y b → IsFinite (x -ᶠ y) → IsFair (val x - val y) → Stands (x -ᶠ y) (free_sum a (wide_negated b))
+minus x y a b A B F fair =
+    let is = as_sum x y B.0.0 in
+    let v = (good_neg y B.0).1 in
+    let same : val x - val y ≡ val x + val (neg_float y) = lin v (reify atom) unfold follows in tt in
+    subst (λ z. Stands z (free_sum a (wide_negated b))) (sym is)
+      (plus x (neg_float y) a (wide_negated b) A (negated_one y b B) (subst IsFinite is F) (subst IsFair same fair))
+
+pub over : (x y : Float) (a b : Wide) → Stands x a → Stands y b → ¬ (val x ≡ 𝟘) → ¬ (val y ≡ 𝟘) → IsFinite (x /ᶠ y) → least_normal binary64 ≤ abs (val x / val y)
+    → Stands (x /ᶠ y) (free_quotient a b)
+over x y a b (X, A, xa, _) (Y, B, yb, _) x_some y_some F more =
+    let q = val x / val y in
+    let is = div_rounds binary64 x y X.0 Y.0 y_some (not_least q more) in
+    let DA = digits_in a (λ z. x_some (sym xa ∙ z)) A in
+    let DB = digits_in b (λ z. y_some (sym yb ∙ z)) B in
+    let (R, N) = quotient_law a b DA DB in
+    let one_ : val y * inv (val y) ≡ 𝟙 = Laws.mul-inv (val y) y_some in
+    let back : q * amount b ≡ amount a = lin (multiple q yb & multiple (val x) one_ & xa) (reify atom) unfold follows in tt in
+    landed q (free_quotient a b) (x /ᶠ y) (F, div-fits binary64 x y)
+      (ap val is ∙ val-round_rat binary64 q (subst IsFinite is F)) (inr more)
+      (R q back) N (λ none. absurd (not_least q more none))
+
+-- The last product needs no condition: `Wide::double_of_product` rounds once.
+pub finish : (x s : Float) (w t : Wide) → Stands x w → Stands s t → free_double w t ≡ x *ᶠ s
+finish x s w t (X, W, xw, sw) (S, U, st, su) = go W U
+  where
+    none_at : (IsNought w × HasDigits t) ⊎ ((HasDigits w × IsNought t) ⊎ (IsNought w × IsNought t)) → val x * val s ≡ 𝟘 → free_double w t ≡ x *ᶠ s
+    none_at which none =
+        let (F, v) = double_nought w t which in
+        let (G, g) = mul_good x s X S (bounded _ (to_abs _ _ (lin none (reify atom) unfold follows in tt, lin none (reify atom) unfold follows in tt))) in
+        same_zero _ _ F G v (g ∙ ap (fl binary64) none ∙ fl_none) (double_side w t W U ∙ ap₂ unlike sw su ∙ sym (sign_product x s X.0 S.0))
+    empty : (v : Wide) (y : Float) → IsNought v → amount v ≡ val y → val y ≡ 𝟘
+    empty v y V is = lin (multiple (power v.e) V.1 & is) (reify atom) unfold follows in tt
+    go : IsNumber w → IsNumber t → free_double w t ≡ x *ᶠ s
+    go (inr V) (inl D) = none_at (inl (V, D)) (lin (multiple (val s) (empty w x V xw)) (reify atom) unfold follows in tt)
+    go (inl D) (inr V) = none_at (inr (inl (D, V))) (lin (multiple (val x) (empty t s V st)) (reify atom) unfold follows in tt)
+    go (inr V) (inr V') = none_at (inr (inr (V, V'))) (lin (multiple (val s) (empty w x V xw)) (reify atom) unfold follows in tt)
+    go (inl C) (inl D) =
+        double_law w t C D ∙ ap (round_rat binary64) (λ i. xw i * st i)
+        ∙ sym (mul_rounds binary64 x s X.0 S.0 (λ z. not_nothing (λ i. xw i * st i) z))
+      where
+        not_nothing : amount w * amount t ≡ val x * val s → ¬ (val x * val s ≡ 𝟘)
+        not_nothing is z = product_some w t C D (is ∙ z)
+
+-- ---- The way of `inverse` in plain doubles
+-- One product, and one sum: the exact result is 0 or normal, and the double is finite.
+abbrev pub FairProduct : Float → Float → Type 0
+FairProduct x y = IsFinite (x *ᶠ y) × IsFair (val x * val y)
+
+abbrev pub FairSum : Float → Float → Type 0
+FairSum x y = IsFinite (x +ᶠ y) × IsFair (val x + val y)
+
+abbrev pub FairLess : Float → Float → Type 0
+FairLess x y = IsFinite (x -ᶠ y) × IsFair (val x - val y)
+
+-- `p * q - r * s`
+abbrev pub FairPair : (p q r s : Float) → Type 0
+FairPair p q r s = FairProduct p q × FairProduct r s × FairLess (p *ᶠ q) (r *ᶠ s)
+
+abbrev pub FairCross : Vec3 Float → Vec3 Float → Type 0
+FairCross a b = FairPair a.y b.z a.z b.y × FairPair a.z b.x a.x b.z × FairPair a.x b.y a.y b.x
+
+abbrev pub FairInner : Vec3 Float → Vec3 Float → Type 0
+FairInner a b =
+    FairProduct a.x b.x × FairProduct a.y b.y × FairProduct a.z b.z
+    × FairSum (a.x *ᶠ b.x) (a.y *ᶠ b.y) × FairSum (a.x *ᶠ b.x +ᶠ a.y *ᶠ b.y) (a.z *ᶠ b.z)
+
+abbrev pub determinant_of : Affine → Float
+determinant_of m = determinant float (record { x = first m; y = second m; z = third m; shift = no_vector })
+
+-- The exact result of each operation on the way is 0 or normal, the doubles are finite, and the determinant is not 0. This has no
+-- condition for the nine last products.
+abbrev pub IsFairWay : Affine → Type 0
+IsFairWay m =
+    FairCross (second m) (third m) × FairCross (third m) (first m) × FairCross (first m) (second m)
+    × FairInner (first m) (crossed float (second m) (third m))
+    × ¬ (val (determinant_of m) ≡ 𝟘) × IsFinite (one /ᶠ determinant_of m) × (least_normal binary64 ≤ abs (val one / val (determinant_of m)))
+
+abbrev pub AreGood : Vec3 Float → Type 0
+AreGood v = Good v.x × Good v.y × Good v.z
+
+abbrev pub AllStand : Vec3 Float → Vec3 Wide → Type 0
+AllStand v w = Stands v.x w.x × Stands v.y w.y × Stands v.z w.z
+
+pub entries : (v : Vec3 Float) → AreGood v → AllStand v (each free_wide v)
+entries v (X, Y, Z) = (entry v.x X, entry v.y Y, entry v.z Z)
+
+pair_stands : (p q r s : Float) (a b c d : Wide) → Stands p a → Stands q b → Stands r c → Stands s d → FairPair p q r s
+    → Stands (p *ᶠ q -ᶠ r *ᶠ s) (free_sum (free_product a b) (wide_negated (free_product c d)))
+pair_stands p q r s a b c d A B C D (pq, rs, less) = minus _ _ _ _ (times p q a b A B pq.0 pq.1) (times r s c d C D rs.0 rs.1) less.0 less.1
+
+pub cross_stands : (u v : Vec3 Float) (a b : Vec3 Wide) → AllStand u a → AllStand v b → FairCross u v → AllStand (crossed float u v) (crossed frees a b)
+cross_stands u v a b (ux, uy, uz) (vx, vy, vz) (X, Y, Z) =
+    (pair_stands _ _ _ _ _ _ _ _ uy vz uz vy X, pair_stands _ _ _ _ _ _ _ _ uz vx ux vz Y, pair_stands _ _ _ _ _ _ _ _ ux vy uy vx Z)
+
+pub inner_stands : (u v : Vec3 Float) (a b : Vec3 Wide) → AllStand u a → AllStand v b → FairInner u v
+    → Stands (u.x *ᶠ v.x +ᶠ u.y *ᶠ v.y +ᶠ u.z *ᶠ v.z) (free_sum (free_sum (free_product a.x b.x) (free_product a.y b.y)) (free_product a.z b.z))
+inner_stands u v a b (ux, uy, uz) (vx, vy, vz) (X, Y, Z, S, R) =
+    plus _ _ _ _ (plus _ _ _ _ (times _ _ _ _ ux vx X.0 X.1) (times _ _ _ _ uy vy Y.0 Y.1) S.0 S.1) (times _ _ _ _ uz vz Z.0 Z.1) R.0 R.1
+
+each_finish : (v : Vec3 Float) (s : Float) (w : Vec3 Wide) (t : Wide) → AllStand v w → Stands s t → each (λ x. free_double x t) w ≡ each (λ x. x *ᶠ s) v
+each_finish v s w t (X, Y, Z) S = λ i. record { x = finish v.x s w.x t X S i; y = finish v.y s w.y t Y S i; z = finish v.z s w.z t Z S i }
+
+-- `inverse_wide` gives the bits of plain doubles, with the signs of the zeros.
+pub same_rows : (m : Affine) → AreGood (first m) → AreGood (second m) → AreGood (third m) → IsFairWay m → wide_rows m ≡ plain_rows m
+same_rows m A B C (bc, ca, ab, inner_, some_, F, more) =
+    let a = entries (first m) A in
+    let b = entries (second m) B in
+    let c = entries (third m) C in
+    let BC = cross_stands _ _ _ _ b c bc in
+    let CA = cross_stands _ _ _ _ c a ca in
+    let AB = cross_stands _ _ _ _ a b ab in
+    let (O, o) = one_good in
+    let one_some : ¬ (val one ≡ 𝟘) = λ z. lin (z & o) (reify atom) unfold follows in tt in
+    let S = over one _ _ _ (entry one O) (inner_stands _ _ _ _ a BC inner_) one_some some_ F more in
+    no_overflow m ((A.0.1, A.1.1, A.2.1), (B.0.1, B.1.1, B.2.1), (C.0.1, C.1.1, C.2.1))
+    ∙ (λ i. record { bc = each_finish _ _ _ _ BC S i; ca = each_finish _ _ _ _ CA S i; ab = each_finish _ _ _ _ AB S i; s = one })
+
+-- So the switch between the two ways moves no bit of the inverse.
+pub same_inverse : (m : Affine) → AreGood (first m) → AreGood (second m) → AreGood (third m) → IsFairWay m
+    → (calculated_inverse m ≡ turned_back (plain_rows m) m.shift) × (calculated_inverse m ≡ turned_back (wide_rows m) m.shift)
+same_inverse m A B C W =
+    let is = same_rows m A B C W in
+    (by_case (is_plain m) (plain_rows m) (wide_rows m) is, by_case (is_plain m) (plain_rows m) (wide_rows m) is ∙ ap (λ r. turned_back r m.shift) (sym is))
+  where
+    by_case : (b : Bool) (r w : Rows Float) → w ≡ r → turned_back (cond b r w) m.shift ≡ turned_back r m.shift
+    by_case true r w is = refl
+    by_case false r w is = ap (λ z. turned_back z m.shift) is

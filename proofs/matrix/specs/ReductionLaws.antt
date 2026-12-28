@@ -1,0 +1,842 @@
+-- The reduction and the accumulations of `sv_decompose` on exact numbers: `A = U B V^T`, and the columns of `U` and `V` are orthonormal.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌, ◌-◌ as ◌∸◌, ◌+◌ as ◌+ⁿ◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.matrix.specs.BidiagonalLaws use exacts, piece
+use Rattle.matrix.specs.Reduction as B
+from Rattle.matrix.specs.Reduction use ColStep, Factors, Left, LeftStep, Reduces, Reflecting, Right, RightStep, RowStep
+from Rattle.matrix.specs.SweepLaws use
+    Orthonormal, delta, delta_apart, delta_same, pick, pick_no, pick_yes, product, run_ends, run_orthonormal, same_total, total, total_swap, total_turn, zero_square
+from Rattle.matrix.specs.Steps use sum
+from Rattle.matrix.specs.Bidiagonal use Run
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use inv, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌
+use reals.Rational.RatLaws
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_nonneg, abs_of_nonneg, neg-≤-abs, square_nonneg, ≤-abs
+from std.Bool use Bool, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Sums over a range
+abbrev pub span : (ℕ → ℚ) → (lo hi : ℕ) → ℚ
+span x lo hi = total (λ i. x (lo +ⁿ i)) (hi ∸ lo)
+
+pub spread_is : (x : ℕ → ℚ) (lo hi : ℕ) → B.spread exacts x lo hi ≡ span x lo hi
+unfolding total
+spread_is x lo hi = go (hi ∸ lo)
+  where
+    go : (n : ℕ) → sum exacts.numbers (λ i. x (lo +ⁿ i)) n ≡ total (λ i. x (lo +ⁿ i)) n
+    go zero = refl
+    go (suc n) = ap (λ s. s + x (lo +ⁿ n)) (go n)
+
+pub span_same : (x y : ℕ → ℚ) (lo hi : ℕ) → ((k : ℕ) → lo ≤ k → k < hi → x k ≡ y k) → span x lo hi ≡ span y lo hi
+span_same x y lo hi same = same_total _ _ (hi ∸ lo) (λ i low. same (lo +ⁿ i) omega (omega only (low)))
+
+pub total_first : (x : ℕ → ℚ) (n : ℕ) → total x (suc n) ≡ x 0 + total (λ i. x (suc i)) n
+unfolding total
+total_first x zero = lin tt (reify atom) unfold follows in tt
+total_first x (suc n) = lin (total_first x n) (reify atom) unfold follows in tt
+
+pub span_first : (x : ℕ → ℚ) (lo hi : ℕ) → lo < hi → span x lo hi ≡ x lo + span x (lo +ⁿ 1) hi
+span_first x lo hi low =
+  let more : hi ∸ lo ≡ suc (hi ∸ (lo +ⁿ 1)) = omega only (low) in
+  let at : lo +ⁿ 0 ≡ lo = omega in
+  ap (λ n. total (λ i. x (lo +ⁿ i)) n) more ∙ total_first (λ i. x (lo +ⁿ i)) (hi ∸ (lo +ⁿ 1))
+  ∙ (λ k. ap x at k + same_total (λ i. x (lo +ⁿ suc i)) (λ i. x ((lo +ⁿ 1) +ⁿ i)) (hi ∸ (lo +ⁿ 1)) (λ i _. ap x (step i)) k)
+  where
+    step : (i : ℕ) → lo +ⁿ suc i ≡ (lo +ⁿ 1) +ⁿ i
+    step i = omega
+
+pub total_none : (x : ℕ → ℚ) (n : ℕ) → ((i : ℕ) → i < n → x i ≡ 𝟘) → total x n ≡ 𝟘
+unfolding total
+total_none x zero _ = refl
+total_none x (suc n) none = lin (total_none x n (λ i low. none i (omega only (low))) & none n omega) (reify atom) unfold follows in tt
+
+pub span_none : (x : ℕ → ℚ) (lo hi : ℕ) → ((k : ℕ) → lo ≤ k → k < hi → x k ≡ 𝟘) → span x lo hi ≡ 𝟘
+span_none x lo hi none = total_none _ (hi ∸ lo) (λ i low. none (lo +ⁿ i) omega (omega only (low)))
+
+pub total_up : (x : ℕ → ℚ) (n : ℕ) → ((i : ℕ) → i < n → 𝟘 Q.≤ x i) → 𝟘 Q.≤ total x n
+unfolding total
+total_up x zero _ = lin tt (reify atom) unfold follows in tt
+total_up x (suc n) up = lin (total_up x n (λ i low. up i (omega only (low))) & up n omega) (reify atom) unfold follows in tt
+
+-- A sum of numbers that are not negative is zero only if each number is zero.
+pub total_each : (x : ℕ → ℚ) (n : ℕ) → ((i : ℕ) → i < n → 𝟘 Q.≤ x i) → total x n ≡ 𝟘 → (i : ℕ) → i < n → x i ≡ 𝟘
+unfolding total
+total_each x zero _ _ i low = absurd (omega only (low))
+total_each x (suc n) up none i low =
+  let before = total_up x n (λ i low. up i (omega only (low))) in
+  let here_ = up n omega in
+  elim (same_or_not i n) [
+    | inl is ↦ subst (λ i. x i ≡ 𝟘) (sym is) (RatLaws.≤_antisymm _ _ (lin (none & before) (reify atom) unfold follows in tt) here_)
+    | inr not ↦ total_each x n (λ i low. up i (omega only (low))) (RatLaws.≤_antisymm _ _ (lin (none & here_) (reify atom) unfold follows in tt) before) i
+        (omega only (low, not))
+  ]
+
+pub span_each : (x : ℕ → ℚ) (lo hi : ℕ) → ((k : ℕ) → 𝟘 Q.≤ x k) → span x lo hi ≡ 𝟘 → (k : ℕ) → lo ≤ k → k < hi → x k ≡ 𝟘
+span_each x lo hi up none k above under =
+  let at : lo +ⁿ (k ∸ lo) ≡ k = omega only (above) in
+  sym (ap x at) ∙ total_each (λ i. x (lo +ⁿ i)) (hi ∸ lo) (λ i _. up (lo +ⁿ i)) none (k ∸ lo) (omega only (above, under))
+
+pub abs_none : (x : ℚ) → Q.abs x ≡ 𝟘 → x ≡ 𝟘
+abs_none x none = RatLaws.≤_antisymm _ _ (lin (≤-abs ℚ_algebra x & none) (reify atom) unfold follows in tt)
+    (lin (neg-≤-abs ℚ_algebra x & none) (reify atom) unfold follows in tt)
+
+pub total_add : (x y z : ℕ → ℚ) (s : ℚ) (n : ℕ) → total (λ r. x r * (y r + s * z r)) n ≡ total (λ r. x r * y r) n + s * total (λ r. x r * z r) n
+unfolding total
+total_add x y z s zero = lin tt (reify atom) unfold follows in tt
+total_add x y z s (suc n) = lin (total_add x y z s n) (reify atom) unfold follows in tt
+
+pub total_out : (x : ℕ → ℚ) (a : ℚ) (n : ℕ) → total (λ i. a * x i) n ≡ a * total x n
+unfolding total
+total_out x a zero = lin tt (reify atom) unfold follows in tt
+total_out x a (suc n) = lin (total_out x a n) (reify atom) unfold follows in tt
+
+pub total_sum : (x y : ℕ → ℚ) (n : ℕ) → total (λ i. x i + y i) n ≡ total x n + total y n
+unfolding total
+total_sum x y zero = lin tt (reify atom) unfold follows in tt
+total_sum x y (suc n) = lin (total_sum x y n) (reify atom) unfold follows in tt
+
+-- The order of two sums
+pub total_order : (x : ℕ → ℚ) (b : ℕ → ℚ) (y : ℕ → ℕ → ℚ) (n k : ℕ)
+    → total (λ r. x r * total (λ j. b j * y r j) k) n ≡ total (λ j. b j * total (λ r. x r * y r j) n) k
+unfolding total
+total_order x b y zero k = sym (total_none _ k (λ j _. lin tt (reify atom) unfold follows in tt))
+total_order x b y (suc n) k =
+  (λ i. total_order x b y n k i + sym (total_out (λ j. b j * y n j) (x n) k) i)
+  ∙ sym (total_sum (λ j. b j * total (λ r. x r * y r j) n) (λ j. x n * (b j * y n j)) k)
+  ∙ same_total _ _ k (λ j _. last (b j) (total (λ r. x r * y r j) n) (x n) (y n j))
+  where
+    last : (b t x y : ℚ) → b * t + x * (b * y) ≡ b * (t + x * y)
+    last b t x y = lin tt (reify atom) unfold follows in tt
+
+-- ---- A reflection of a column: `x + f (y . x) y`
+abbrev pub reflect : (f : ℚ) (y : ℕ → ℚ) (lo hi : ℕ) (x : ℕ → ℚ) → ℕ → ℚ
+reflect f y lo hi x r = x r + f * span (λ k. y k * x k) lo hi * y r
+
+-- `f` is `1 / h` for a reflection, and zero if nothing changes.
+abbrev pub Mirror : (f : ℚ) (y : ℕ → ℚ) (lo hi : ℕ) → Type 0
+Mirror f y lo hi = f * f * span (λ k. y k * y k) lo hi + 2 Q.// 1 * f ≡ 𝟘
+
+mod _ (f : ℚ) (y : ℕ → ℚ) (lo hi : ℕ) where
+  pub reflect_same : (x z : ℕ → ℚ) → ((k : ℕ) → lo ≤ k → k < hi → x k ≡ z k) → (r : ℕ) → lo ≤ r → r < hi
+      → reflect f y lo hi x r ≡ reflect f y lo hi z r
+  reflect_same x z same r above under = λ i. same r above under i + f * span_same (λ k. y k * x k) (λ k. y k * z k) lo hi (λ k a u. ap (λ n. y k * n) (same k a u)) i * y r
+
+  dot_reflected : (z x : ℕ → ℚ) → span (λ k. z k * reflect f y lo hi x k) lo hi
+      ≡ span (λ k. z k * x k) lo hi + f * span (λ k. y k * x k) lo hi * span (λ k. z k * y k) lo hi
+  dot_reflected z x = total_add (λ i. z (lo +ⁿ i)) (λ i. x (lo +ⁿ i)) (λ i. y (lo +ⁿ i)) (f * span (λ k. y k * x k) lo hi) (hi ∸ lo)
+
+  -- Two times the same reflection changes nothing.
+  pub reflect_twice : Mirror f y lo hi → (x : ℕ → ℚ) (r : ℕ) → reflect f y lo hi (reflect f y lo hi x) r ≡ x r
+  reflect_twice mirror x r =
+    let s : ℚ = span (λ k. y k * x k) lo hi in
+    ap (λ n. reflect f y lo hi x r + f * n * y r) (dot_reflected y x) ∙ twice (x r) s (span (λ k. y k * y k) lo hi) (y r) mirror
+    where
+      twice : (x s t y : ℚ) → f * f * t + 2 Q.// 1 * f ≡ 𝟘 → x + f * s * y + f * (s + f * s * t) * y ≡ x
+      twice x s t y is = lin (ap (λ n. s * y * n) is) (reify atom) unfold follows in tt
+
+  -- A reflection keeps the inner products.
+  pub reflect_inner : Mirror f y lo hi → (x z : ℕ → ℚ)
+      → span (λ k. reflect f y lo hi x k * reflect f y lo hi z k) lo hi ≡ span (λ k. x k * z k) lo hi
+  reflect_inner mirror x z =
+    let swap = λ (a b : ℕ → ℚ). total_swap (λ i. a (lo +ⁿ i)) (λ i. b (lo +ⁿ i)) (hi ∸ lo) in
+    dot_reflected (reflect f y lo hi x) z
+    ∙ (λ i. swap (reflect f y lo hi x) z i + f * span (λ k. y k * z k) lo hi * swap (reflect f y lo hi x) y i)
+    ∙ (λ i. dot_reflected z x i + f * span (λ k. y k * z k) lo hi * dot_reflected y x i)
+    ∙ (λ i. swap z x i + f * span (λ k. y k * x k) lo hi * swap z y i
+        + f * span (λ k. y k * z k) lo hi * (span (λ k. y k * x k) lo hi + f * span (λ k. y k * x k) lo hi * span (λ k. y k * y k) lo hi))
+    ∙ close (span (λ k. x k * z k) lo hi) (span (λ k. y k * x k) lo hi) (span (λ k. y k * z k) lo hi) (span (λ k. y k * y k) lo hi) mirror
+    where
+      close : (p s t q : ℚ) → f * f * q + 2 Q.// 1 * f ≡ 𝟘 → p + f * s * t + f * t * (s + f * s * q) ≡ p
+      close p s t q is = lin (ap (λ n. s * t * n) is) (reify atom) unfold follows in tt
+
+  -- The reflection of `a x + b z + (the sum of c j X j)`
+  pub reflect_sum : (x : ℕ → ℚ) (a : ℚ) (c : ℕ → ℚ) (X : ℕ → ℕ → ℚ) (from_ to : ℕ) (r : ℕ)
+      → reflect f y lo hi (λ r. a * x r + span (λ j. c j * X r j) from_ to) r
+        ≡ a * reflect f y lo hi x r + span (λ j. c j * reflect f y lo hi (λ r. X r j) r) from_ to
+  reflect_sum x a c X from_ to r =
+    let Y = λ (j : ℕ). span (λ k. y k * X k j) lo hi in
+    let S = λ (k : ℕ). span (λ j. c j * X k j) from_ to in
+    let split_ : span (λ k. y k * (a * x k + S k)) lo hi ≡ a * span (λ k. y k * x k) lo hi + span (λ j. c j * Y j) from_ to =
+      same_total _ _ (hi ∸ lo) (λ i _. shape (y (lo +ⁿ i)) (S (lo +ⁿ i)) a (x (lo +ⁿ i)))
+      ∙ total_add (λ i. y (lo +ⁿ i)) (λ i. S (lo +ⁿ i)) (λ i. x (lo +ⁿ i)) a (hi ∸ lo)
+      ∙ ap (λ n. n + a * span (λ k. y k * x k) lo hi)
+          (total_order (λ i. y (lo +ⁿ i)) (λ j. c (from_ +ⁿ j)) (λ i j. X (lo +ⁿ i) (from_ +ⁿ j)) (hi ∸ lo) (to ∸ from_))
+      ∙ RatLaws.add_comm _ _ in
+    ap (λ n. a * x r + S r + f * n * y r) split_
+    ∙ close (S r) (a * x r) (a * span (λ k. y k * x k) lo hi) (span (λ j. c j * Y j) from_ to) (y r)
+    ∙ ap (λ n. a * x r + f * (a * span (λ k. y k * x k) lo hi) * y r + n)
+        (sym (total_sum (λ j. c (from_ +ⁿ j) * X r (from_ +ⁿ j)) (λ j. f * y r * (c (from_ +ⁿ j) * Y (from_ +ⁿ j))) (to ∸ from_)
+          ∙ ap (λ n. S r + n) (total_out (λ j. c (from_ +ⁿ j) * Y (from_ +ⁿ j)) (f * y r) (to ∸ from_)))
+        ∙ same_total _ _ (to ∸ from_) (λ j _. each (c (from_ +ⁿ j)) (X r (from_ +ⁿ j)) (Y (from_ +ⁿ j)) (y r)))
+    ∙ ap (λ n. n + span (λ j. c j * reflect f y lo hi (λ r. X r j) r) from_ to) (out_ (x r) a (span (λ k. y k * x k) lo hi) (y r))
+    where
+      shape : (y s a x : ℚ) → y * (a * x + s) ≡ y * (s + a * x)
+      shape y s a x = lin tt (reify atom) unfold follows in tt
+      close : (s x t u y : ℚ) → x + s + f * (t + u) * y ≡ x + f * t * y + (s + f * y * u)
+      close s x t u y = lin tt (reify atom) unfold follows in tt
+      each : (c x t y : ℚ) → c * x + f * y * (c * t) ≡ c * (x + f * t * y)
+      each c x t y = lin tt (reify atom) unfold follows in tt
+      out_ : (x a t y : ℚ) → a * x + f * (a * t) * y ≡ a * (x + f * t * y)
+      out_ x a t y = lin tt (reify atom) unfold follows in tt
+
+-- ---- The numbers of a reflection
+pub square_up : (x : ℚ) → 𝟘 Q.≤ x * x
+square_up = square_nonneg ℚ_algebra
+
+pub nothing : 𝟘 ≢ 𝟙
+nothing is = lin is (reify atom) unfold follows in tt
+
+pub delta_first : (y : ℕ → ℚ) (lo hi : ℕ) → lo < hi → span (λ k. y k * delta k lo) lo hi ≡ y lo
+delta_first y lo hi low = span_first (λ k. y k * delta k lo) lo hi low
+  ∙ (λ i. y lo * delta_same lo i + span_none (λ k. y k * delta k lo) (lo +ⁿ 1) hi
+      (λ k above _. ap (λ n. y k * n) (delta_apart k lo (λ is. absurd (omega only (is, above)))) ∙ zero_right (y k)) i)
+  ∙ one_right (y lo)
+  where
+    zero_right : (y : ℚ) → y * 𝟘 ≡ 𝟘
+    zero_right y = lin tt (reify atom) unfold follows in tt
+    one_right : (y : ℚ) → y * 𝟙 + 𝟘 ≡ y
+    one_right y = lin tt (reify atom) unfold follows in tt
+
+pub record Turning (x : ℕ → ℚ) (lo hi : ℕ) (scale g h : ℚ) (y : ℕ → ℚ) : Type 0 where
+  pub scale_some : scale ≢ 𝟘
+  pub g_some : g ≢ 𝟘
+  pub h_some : h ≢ 𝟘
+  pub first_ : y lo * g ≡ h
+  pub mirror : Mirror (inv h) y lo hi
+  pub image_ : (r : ℕ) → lo ≤ r → r < hi → x r ≡ scale * g * (delta r lo + inv h * y lo * y r)
+
+pub turning : (x : ℕ → ℚ) (lo hi : ℕ) (scale g h : ℚ) (y : ℕ → ℚ) → lo < hi → Reflecting exacts x lo hi scale g h y → Turning x lo hi scale g h y
+turning x lo hi scale g h y low R = record {
+    scale_some = R.apart;
+    g_some = g_some;
+    h_some = h_some;
+    first_ = first_;
+    mirror = half_mirror (inv h) h _ one long;
+    image_ = λ r above under. elim (same_or_not r lo) [
+      | inl is ↦ subst (λ r. x r ≡ scale * g * (delta r lo + inv h * y lo * y r)) (sym is)
+          (sym ((R.scaled lo omega low).1) ∙ at_first (R.q lo) (y lo) (delta lo lo) unit_ R.first (delta_same lo))
+      | inr not ↦ sym ((R.scaled r above under).1)
+          ∙ at_later (R.q r) (y lo) (y r) (delta r lo) unit_ (R.later r (omega only (above, not)) under) (delta_apart r lo not)
+    ];
+  }
+  where
+    S : ℚ
+    S = span (λ k. R.q k * R.q k) lo hi
+    root_ : g * g ≡ S
+    root_ = R.image.0 ∙ spread_is (λ k. R.q k * R.q k) lo hi
+    h_is : h ≡ R.q lo * g - S
+    h_is = R.half ∙ ap (λ n. R.q lo * g - n) (spread_is (λ k. R.q k * R.q k) lo hi)
+    g_some : g ≢ 𝟘
+    g_some none =
+      let S_none : S ≡ 𝟘 = sym root_ ∙ ap (λ n. n * n) none ∙ lin tt (reify atom) unfold follows in tt in
+      let q_none = λ (k : ℕ) (above : lo ≤ k) (under : k < hi). zero_square (R.q k) (span_each (λ k. R.q k * R.q k) lo hi (λ k. square_up (R.q k)) S_none k above under) in
+      R.apart (R.total ∙ spread_is (λ k. Q.abs (x k)) lo hi ∙ span_none (λ k. Q.abs (x k)) lo hi (λ k above under.
+        size_none (x k) (sym ((R.scaled k above under).1) ∙ ap (λ n. n * scale) (q_none k above under) ∙ zero_left scale)))
+      where
+        zero_left : (s : ℚ) → 𝟘 * s ≡ 𝟘
+        zero_left s = lin tt (reify atom) unfold follows in tt
+        size_none : (x : ℚ) → x ≡ 𝟘 → Q.abs x ≡ 𝟘
+        size_none x none = abs_of_nonneg ℚ_algebra x (lin none (reify atom) unfold follows in tt) ∙ none
+    h_some : h ≢ 𝟘
+    h_some none = g_some (zero_square g (RatLaws.≤_antisymm _ _ (lin (R.image.1 & h_is & root_ & none) (reify atom) unfold follows in tt) (square_up g)))
+    one : inv h * h ≡ 𝟙
+    one = RatLaws.mul_comm _ _ ∙ RatLaws.mul-inv h h_some
+    first_ : y lo * g ≡ h
+    first_ = ap (λ n. n * g) R.first ∙ lin (h_is & root_) (reify atom) unfold follows in tt
+    long : span (λ k. y k * y k) lo hi ≡ neg (2 Q.// 1) * h
+    long =
+      let T : ℚ = span (λ k. R.q k * R.q k) (lo +ⁿ 1) hi in
+      let a : S ≡ R.q lo * R.q lo + T = span_first (λ k. R.q k * R.q k) lo hi low in
+      let b : span (λ k. y k * y k) lo hi ≡ y lo * y lo + T = span_first (λ k. y k * y k) lo hi low
+        ∙ ap (λ n. y lo * y lo + n) (span_same (λ k. y k * y k) (λ k. R.q k * R.q k) (lo +ⁿ 1) hi
+          (λ k above under i. R.later k (omega only (above)) under i * R.later k (omega only (above)) under i)) in
+      b ∙ (λ i. R.first i * R.first i + T) ∙ lin (a & root_ & h_is) (reify atom) unfold follows in tt
+    half_mirror : (f h t : ℚ) → f * h ≡ 𝟙 → t ≡ neg (2 Q.// 1) * h → f * f * t + 2 Q.// 1 * f ≡ 𝟘
+    half_mirror f h t one is = lin (ap (λ n. f * f * n) is & ap (λ n. 2 Q.// 1 * f * n) one) (reify atom) unfold follows in tt
+    unit_ : inv h * (y lo * g) ≡ 𝟙
+    unit_ = ap (λ n. inv h * n) first_ ∙ one
+    at_first : (q y d : ℚ) → inv h * (y * g) ≡ 𝟙 → y ≡ q - g → d ≡ 𝟙 → q * scale ≡ scale * g * (d + inv h * y * y)
+    at_first q y d one y_is d_is = lin (ap (λ n. neg (scale * y) * n) one & ap (λ n. neg scale * n) y_is & ap (λ n. neg (scale * g) * n) d_is) (reify atom) unfold follows in tt
+    at_later : (q y0 yr d : ℚ) → inv h * (y0 * g) ≡ 𝟙 → yr ≡ q → d ≡ 𝟘 → q * scale ≡ scale * g * (d + inv h * y0 * yr)
+    at_later q y0 yr d one y_is d_is = lin (ap (λ n. neg (scale * yr) * n) one & ap (λ n. neg scale * n) y_is & ap (λ n. neg (scale * g) * n) d_is) (reify atom) unfold follows in tt
+
+-- `v` with the number one at `(i, i)`, and zeros in the rest of the row `i` and of the column `i`
+pub bordered : ℕ → (ℕ → ℕ → ℚ) → ℕ → ℕ → ℚ
+bordered i v r k = pick (same_or_not r i) (delta i k) (pick (same_or_not k i) 𝟘 (v r k))
+
+pub bordered_row : (i : ℕ) (v : ℕ → ℕ → ℚ) (k : ℕ) → bordered i v i k ≡ delta i k
+unfolding bordered
+bordered_row i v k = pick_yes (same_or_not i i) _ _ refl
+
+pub bordered_column : (i : ℕ) (v : ℕ → ℕ → ℚ) (r : ℕ) → bordered i v r i ≡ delta r i
+unfolding bordered
+bordered_column i v r = elim (same_or_not r i) [
+    | inl is ↦ pick_yes (same_or_not r i) (delta i i) (pick (same_or_not i i) 𝟘 (v r i)) is ∙ sym (ap (λ r. delta r i) is)
+    | inr not ↦ pick_no (same_or_not r i) (delta i i) (pick (same_or_not i i) 𝟘 (v r i)) not ∙ pick_yes (same_or_not i i) 𝟘 (v r i) refl ∙ sym (delta_apart r i not)
+  ]
+
+pub bordered_rest : (i : ℕ) (v : ℕ → ℕ → ℚ) (r k : ℕ) → r ≢ i → k ≢ i → bordered i v r k ≡ v r k
+unfolding bordered
+bordered_rest i v r k not_r not_k = pick_no (same_or_not r i) (delta i k) (pick (same_or_not k i) 𝟘 (v r k)) not_r ∙ pick_no (same_or_not k i) 𝟘 (v r k) not_k
+
+-- What stays of a reflection for the accumulation: `store` has `scale * y`, and `w` is `scale * g`.
+abbrev pub Kept : (f w : ℚ) (y store : ℕ → ℚ) (lo hi : ℕ) → Type 0
+Kept f w y store lo hi = ((w ≡ 𝟘) × (f ≡ 𝟘))
+    ⊎ ((scale g : ℚ) × (scale ≢ 𝟘) × (g ≢ 𝟘) × (w ≡ scale * g) × (f * (y lo * g) ≡ 𝟙) × ((r : ℕ) → lo ≤ r → r < hi → store r ≡ y r * scale))
+
+pub unit_of : (h : ℚ) → h ≢ 𝟘 → inv h * h ≡ 𝟙
+unit_of h some_ = RatLaws.mul_comm _ _ ∙ RatLaws.mul-inv h some_
+
+pub no_product : (a b : ℚ) → a ≢ 𝟘 → b ≢ 𝟘 → a * b ≢ 𝟘
+no_product a b a_some b_some none =
+  b_some (lin (ap (λ n. inv a * n) none & ap (λ n. neg b * n) (unit_of a a_some)) (reify atom) unfold follows in tt)
+
+-- `b` is the reflected `a`, with the factor `t` of the code: the reflection of `b` is `a`.
+pub undone : (y a b : ℕ → ℚ) (lo hi : ℕ) (h t s : ℚ) → h ≢ 𝟘 → Mirror (inv h) y lo hi → t * h ≡ s → s ≡ span (λ k. y k * a k) lo hi
+    → ((r : ℕ) → lo ≤ r → r < hi → b r ≡ a r + t * y r) → (r : ℕ) → lo ≤ r → r < hi → a r ≡ reflect (inv h) y lo hi b r
+undone y a b lo hi h t s some_ mirror t_is s_is done r above under =
+  let factor : t ≡ inv h * span (λ k. y k * a k) lo hi = go t (inv h) (unit_of h some_) (t_is ∙ s_is) in
+  sym (reflect_twice (inv h) y lo hi mirror a r)
+  ∙ reflect_same (inv h) y lo hi (reflect (inv h) y lo hi a) b (λ k a_ u_. sym (done k a_ u_ ∙ ap (λ n. a k + n * y k) factor)) r above under
+  where
+    go : (t f : ℚ) {s : ℚ} → f * h ≡ 𝟙 → t * h ≡ s → t ≡ f * s
+    go t f one is = lin (ap (λ n. f * n) is & ap (λ n. neg t * n) one) (reify atom) unfold follows in tt
+
+pub still : (y x : ℕ → ℚ) (lo hi r : ℕ) (f : ℚ) → f ≡ 𝟘 → reflect f y lo hi x r ≡ x r
+still y x lo hi r f none = go (x r) (span (λ k. y k * x k) lo hi) (y r) f none
+  where
+    go : (x s y f : ℚ) → f ≡ 𝟘 → x + f * s * y ≡ x
+    go x s y f none = lin (ap (λ n. s * y * n) none) (reify atom) unfold follows in tt
+
+pub mirror_none : (y : ℕ → ℚ) (lo hi : ℕ) → Mirror 𝟘 y lo hi
+mirror_none y lo hi = go (span (λ k. y k * y k) lo hi)
+  where
+    go : (s : ℚ) → 𝟘 * 𝟘 * s + 2 Q.// 1 * 𝟘 ≡ 𝟘
+    go s = lin tt (reify atom) unfold follows in tt
+
+pub all_none : (x : ℕ → ℚ) (lo hi : ℕ) (scale : ℚ) → scale ≡ B.spread exacts (λ k. Q.abs (x k)) lo hi → scale ≡ 𝟘
+    → (k : ℕ) → lo ≤ k → k < hi → x k ≡ 𝟘
+all_none x lo hi scale is none k above under = abs_none (x k)
+    (span_each (λ k. Q.abs (x k)) lo hi (λ k. abs_nonneg ℚ_algebra (x k)) (sym (is ∙ spread_is (λ k. Q.abs (x k)) lo hi) ∙ none) k above under)
+
+pub none_is : (w d f y z : ℚ) → w ≡ 𝟘 → 𝟘 ≡ w * (d + f * y * z)
+none_is w d f y z none = lin (ap (λ n. neg (d + f * y * z) * n) none) (reify atom) unfold follows in tt
+
+pub just_one : 𝟘 + 𝟙 ≡ 𝟙
+just_one = lin tt (reify atom) unfold follows in tt
+
+pub times_none : (s : ℚ) → s * 𝟘 ≡ 𝟘
+times_none s = lin tt (reify atom) unfold follows in tt
+
+mod _ (m n : ℕ) where
+  -- The step on a column, read back: `a` is the reflection of `b`, and the column `i` of `b` counts as `(wi, 0, ..)`.
+  pub record Column (i : ℕ) (a b : ℕ → ℕ → ℚ) (wi : ℚ) : Type 0 where
+    pub f : ℚ
+    pub y : ℕ → ℚ
+    pub mirror : Mirror f y i m
+    pub image_ : (r : ℕ) → i ≤ r → r < m → a r i ≡ wi * (delta r i + f * y i * y r)
+    pub others : (r c : ℕ) → i ≤ r → r < m → i < c → c < n → a r c ≡ reflect f y i m (λ r. b r c) r
+    pub kept : Kept f wi y (λ r. b r i) i m
+
+  pub column : (i : ℕ) (a b : ℕ → ℕ → ℚ) (wi : ℚ) → i < m → ColStep exacts m n i a b wi → Column i a b wi
+  column i a _ _ low (ColStep.flat scale is none) = record {
+    f = 𝟘;
+    y = λ _. 𝟘;
+    mirror = mirror_none (λ _. 𝟘) i m;
+    image_ = λ r above under. all_none (λ r. a r i) i m scale is none r above under ∙ none_is (scale * 𝟘) (delta r i) 𝟘 𝟘 𝟘 (times_none scale);
+    others = λ r c _ _ _ _. sym (still (λ _. 𝟘) (λ r. a r c) i m r 𝟘 refl);
+    kept = inl (times_none scale, refl);
+  }
+  column i a _ _ low (ColStep.turns b scale g h y R done stored _) =
+    let T = turning (λ r. a r i) i m scale g h y low R in
+    record {
+      f = inv h;
+      y = y;
+      mirror = T.mirror;
+      image_ = T.image_;
+      others = λ r c above under right_ col.
+        let (t, (h_some, t_is), new) = done c right_ col in
+        undone y (λ r. a r c) (λ r. b r c) i m h t _ h_some T.mirror t_is (spread_is (λ k. y k * a k c) i m) new r above under;
+      kept = inr (scale, g, T.scale_some, T.g_some, refl, ap (λ n. inv h * n) T.first_ ∙ unit_of h T.h_some, stored);
+    }
+
+  pub record Row (i : ℕ) (a b : ℕ → ℕ → ℚ) (ei : ℚ) : Type 0 where
+    pub f : ℚ
+    pub y : ℕ → ℚ
+    pub mirror : Mirror f y (i +ⁿ 1) n
+    pub image_ : (c : ℕ) → i < c → c < n → a i c ≡ ei * (delta c (i +ⁿ 1) + f * y (i +ⁿ 1) * y c)
+    pub others : (r c : ℕ) → i < r → r < m → i < c → c < n → a r c ≡ reflect f y (i +ⁿ 1) n (λ c. b r c) c
+    pub kept : Kept f ei y (λ c. b i c) (i +ⁿ 1) n
+
+  pub row : (i : ℕ) (a b : ℕ → ℕ → ℚ) (ei : ℚ) → i +ⁿ 1 < n → RowStep exacts m n i a b ei → Row i a b ei
+  row i a _ _ low (RowStep.ends _ is) = absurd (omega only (is, low))
+  row i a _ _ low (RowStep.flat scale _ is none) = record {
+    f = 𝟘;
+    y = λ _. 𝟘;
+    mirror = mirror_none (λ _. 𝟘) (i +ⁿ 1) n;
+    image_ = λ c above under. all_none (λ c. a i c) (i +ⁿ 1) n scale is none c (omega only (above)) under
+      ∙ none_is (scale * 𝟘) (delta c (i +ⁿ 1)) 𝟘 𝟘 𝟘 (times_none scale);
+    others = λ r c _ _ _ _. sym (still (λ _. 𝟘) (λ c. a r c) (i +ⁿ 1) n c 𝟘 refl);
+    kept = inl (times_none scale, refl);
+  }
+  row i a _ _ low (RowStep.turns b scale g h y t _ R factors done stored _) =
+    let T = turning (λ c. a i c) (i +ⁿ 1) n scale g h y low R in
+    record {
+      f = inv h;
+      y = y;
+      mirror = T.mirror;
+      image_ = λ c above under. T.image_ c (omega only (above)) under;
+      others = λ r c below in_r right_ col.
+        let s : ℚ = B.spread exacts (λ k. a r k * y k) (i +ⁿ 1) n in
+        let s_is : s ≡ span (λ k. y k * a r k) (i +ⁿ 1) n = spread_is (λ k. a r k * y k) (i +ⁿ 1) n
+          ∙ total_swap (λ j. a r ((i +ⁿ 1) +ⁿ j)) (λ j. y ((i +ⁿ 1) +ⁿ j)) (n ∸ (i +ⁿ 1)) in
+        undone y (λ c. a r c) (λ c. b r c) (i +ⁿ 1) n h (s * inv h) s T.h_some T.mirror (back s (unit_of h T.h_some)) s_is
+          (λ c above under.
+            let after : i < c = omega only (above) in
+            let (_, t_is) = factors c after under in
+            done r c below in_r after under ∙ ap (λ n. a r c + n) (turn s (t c) (y c) (unit_of h T.h_some) t_is))
+          c (omega only (right_)) col;
+      kept = inr (scale, g, T.scale_some, T.g_some, refl, ap (λ n. inv h * n) T.first_ ∙ unit_of h T.h_some, λ c above under. stored c (omega only (above)) under);
+    }
+    where
+      back : (s : ℚ) {f h : ℚ} → f * h ≡ 𝟙 → s * f * h ≡ s
+      back s one = lin (ap (λ n. s * n) one) (reify atom) unfold follows in tt
+      turn : (s t y : ℚ) {f h : ℚ} → f * h ≡ 𝟙 → t * h ≡ y → s * t ≡ s * f * y
+      turn s t y {f} {h} one is = lin (ap (λ n. s * f * n) is & ap (λ n. neg (s * t) * n) one) (reify atom) unfold follows in tt
+
+  mod _ (af : ℕ → ℕ → ℚ) (w e : ℕ → ℚ) where
+    -- One turn for `U`: each column is the reflection of the bordered one.
+    pub left_turn : (i : ℕ) (a b u' u : ℕ → ℕ → ℚ) → i < m → (C : Column i a b (w i)) → ((r : ℕ) → i ≤ r → r < m → u' r i ≡ b r i)
+        → LeftStep exacts m n af w e i u' u
+        → (r k : ℕ) → i ≤ r → r < m → i ≤ k → k < n → u r k ≡ reflect C.f C.y i m (λ r. bordered i u' r k) r
+    left_turn i a b u' u low C stays L r k above under right_ col = go L.rest C.kept
+      where
+        at_first : reflect C.f C.y i m (λ r. bordered i u' r i) r ≡ delta r i + C.f * C.y i * C.y r
+        at_first = reflect_same C.f C.y i m (λ r. bordered i u' r i) (λ r. delta r i) (λ r _ _. bordered_column i u' r) r above under
+          ∙ ap (λ n. delta r i + C.f * n * C.y r) (delta_first C.y i m low)
+        inner_ : (k : ℕ) → i < k → span (λ r. C.y r * bordered i u' r k) i m ≡ span (λ r. C.y r * u' r k) (i +ⁿ 1) m
+        inner_ k after = span_first (λ r. C.y r * bordered i u' r k) i m low
+          ∙ (λ j. C.y i * (bordered_row i u' k ∙ delta_apart i k (λ is. absurd (omega only (is, after)))) j
+              + span_same (λ r. C.y r * bordered i u' r k) (λ r. C.y r * u' r k) (i +ⁿ 1) m
+                  (λ r above _. ap (λ n. C.y r * n) (bordered_rest i u' r k (λ is. absurd (omega only (is, above))) (λ is. absurd (omega only (is, after))))) j)
+          ∙ lin tt (reify atom) unfold follows in tt
+        after_i : i < r → r ≢ i
+        after_i after is = absurd (omega only (is, after))
+        go : ((w i ≡ 𝟘) × (u i i ≡ 𝟘 + 𝟙) × ((r : ℕ) → i < r → r < m → u r i ≡ 𝟘)
+              × ((k : ℕ) → i < k → k < n → (u i k ≡ 𝟘) × ((r : ℕ) → i < r → r < m → u r k ≡ u' r k)))
+            ⊎ ((w i ≢ 𝟘) × (g : ℚ) × ((w i ≢ 𝟘) × (g * w i ≡ 𝟙)) × (u i i ≡ u' i i * g + 𝟙) × ((r : ℕ) → i < r → r < m → u r i ≡ u' r i * g)
+              × ((k : ℕ) → i < k → k < n → (q : ℚ) × ((u' i i ≢ 𝟘) × (q * u' i i ≡ B.spread exacts (λ r. u' r i * u' r k) (i +ⁿ 1) m))
+                × (u i k ≡ 𝟘 + q * g * u' i i) × ((r : ℕ) → i < r → r < m → u r k ≡ u' r k + q * g * u' r i)))
+            → Kept C.f (w i) C.y (λ r. b r i) i m → u r k ≡ reflect C.f C.y i m (λ r. bordered i u' r k) r
+        go (inl (_, here_, below, right)) (inl (_, none)) = plain ∙ sym (still C.y (λ r. bordered i u' r k) i m r C.f none)
+          where
+            plain : u r k ≡ bordered i u' r k
+            plain = elim (same_or_not k i) [
+                | inl is ↦ subst (λ k. u r k ≡ bordered i u' r k) (sym is) (elim (same_or_not r i) [
+                    | inl at ↦ subst (λ r. u r i ≡ bordered i u' r i) (sym at) (here_ ∙ just_one ∙ sym (bordered_column i u' i ∙ delta_same i))
+                    | inr not ↦ below r (omega only (above, not)) under ∙ sym (bordered_column i u' r ∙ delta_apart r i not)
+                  ])
+                | inr not_k ↦ elim (same_or_not r i) [
+                    | inl at ↦ subst (λ r. u r k ≡ bordered i u' r k) (sym at) ((right k (omega only (right_, not_k)) col).0
+                        ∙ sym (bordered_row i u' k ∙ delta_apart i k (λ is. not_k (sym is))))
+                    | inr not ↦ (right k (omega only (right_, not_k)) col).1 r (omega only (above, not)) under ∙ sym (bordered_rest i u' r k not not_k)
+                  ]
+              ]
+        go (inl (none, _, _, _)) (inr (scale, g, scale_some, g_some, w_is, _, _)) = absurd (no_product scale g scale_some g_some (sym w_is ∙ none))
+        go (inr (some_, _, _, _, _, _)) (inl (none, _)) = absurd (some_ none)
+        go (inr (_, gi, (_, gi_is), here_, below, right)) (inr (scale, g, scale_some, g_some, w_is, unit_, stored)) = elim (same_or_not k i) [
+            | inl is ↦ subst (λ k. u r k ≡ reflect C.f C.y i m (λ r. bordered i u' r k) r) (sym is) (elim (same_or_not r i) [
+                | inl at ↦ subst (λ r. u r i ≡ C.y r * scale * gi + 𝟙) (sym at) (here_ ∙ ap (λ n. n * gi + 𝟙) (held i omega low)) ∙ one_ (C.y r) (delta r i) (subst (λ r. delta r i ≡ 𝟙) (sym at) (delta_same i)) ∙ sym at_first
+                | inr not ↦ below r (omega only (above, not)) under ∙ ap (λ n. n * gi) (held r above under)
+                    ∙ low_ (C.y r) (delta r i) (delta_apart r i not) ∙ sym at_first
+              ])
+            | inr not_k ↦
+              let after : i < k = omega only (right_, not_k) in
+              let (q, (_, q_is), top, rest_) = right k after col in
+              let T : ℚ = span (λ r. C.y r * u' r k) (i +ⁿ 1) m in
+              let sum_is : B.spread exacts (λ r. u' r i * u' r k) (i +ⁿ 1) m ≡ scale * T =
+                spread_is (λ r. u' r i * u' r k) (i +ⁿ 1) m
+                ∙ span_same (λ r. u' r i * u' r k) (λ r. scale * (C.y r * u' r k)) (i +ⁿ 1) m
+                    (λ r above under. ap (λ n. n * u' r k) (held r (omega only (above)) under) ∙ around_ (C.y r) scale (u' r k))
+                ∙ total_out (λ j. C.y ((i +ⁿ 1) +ⁿ j) * u' ((i +ⁿ 1) +ⁿ j) k) scale (m ∸ (i +ⁿ 1)) in
+              let factor : q * gi * scale ≡ C.f * T =
+                factor_ q T (inv scale) (unit_of scale scale_some) (ap (λ n. q * n) (sym (held i omega low)) ∙ q_is ∙ sum_is) in
+              let whole : reflect C.f C.y i m (λ r. bordered i u' r k) r ≡ bordered i u' r k + C.f * T * C.y r =
+                ap (λ n. bordered i u' r k + C.f * n * C.y r) (inner_ k after) in
+              elim (same_or_not r i) [
+                | inl at ↦ sym (whole ∙ subst (λ r. bordered i u' r k + C.f * T * C.y r ≡ u r k) (sym at)
+                    ((λ j. (bordered_row i u' k ∙ delta_apart i k (λ is. not_k (sym is))) j + sym factor j * C.y i)
+                      ∙ mix 𝟘 q (C.y i) ∙ ap (λ n. 𝟘 + q * gi * n) (sym (held i omega low)) ∙ sym top))
+                | inr not ↦ rest_ r (omega only (above, not)) under ∙ ap (λ n. u' r k + q * gi * n) (held r above under)
+                    ∙ sym (mix (u' r k) q (C.y r)) ∙ (λ j. sym (bordered_rest i u' r k not not_k) j + factor j * C.y r) ∙ sym whole
+              ]
+          ]
+          where
+            held : (r : ℕ) → i ≤ r → r < m → u' r i ≡ C.y r * scale
+            held r above under = stays r above under ∙ stored r above under
+            gi_one : gi * (scale * g) ≡ 𝟙
+            gi_one = ap (λ n. gi * n) (sym w_is) ∙ gi_is
+            mix : (u q y : ℚ) → u + q * gi * scale * y ≡ u + q * gi * (y * scale)
+            mix u q y = lin tt (reify atom) unfold follows in tt
+            around_ : (y s u : ℚ) → y * s * u ≡ s * (y * u)
+            around_ y s u = lin tt (reify atom) unfold follows in tt
+            move : (y : ℚ) → y * scale * gi ≡ C.f * C.y i * y
+            move y = lin (ap (λ n. y * scale * gi * n) unit_ & ap (λ n. C.f * C.y i * y * n) gi_one) (reify atom) unfold follows in tt
+            one_ : (y d : ℚ) → d ≡ 𝟙 → y * scale * gi + 𝟙 ≡ d + C.f * C.y i * y
+            one_ y d d_is = lin (move y & d_is) (reify atom) unfold follows in tt
+            low_ : (y d : ℚ) → d ≡ 𝟘 → y * scale * gi ≡ d + C.f * C.y i * y
+            low_ y d d_is = lin (move y & d_is) (reify atom) unfold follows in tt
+            factor_ : (q t is : ℚ) → is * scale ≡ 𝟙 → q * (C.y i * scale) ≡ scale * t → q * gi * scale ≡ C.f * t
+            factor_ q t is one q_is =
+              let short : q * C.y i ≡ t = lin (ap (λ n. is * n) q_is & ap (λ n. (t - q * C.y i) * n) one) (reify atom) unfold follows in tt in
+              lin (ap (λ n. q * gi * scale * n) unit_ & ap (λ n. C.f * (q * C.y i) * n) gi_one & ap (λ n. C.f * n) short) (reify atom) unfold follows in tt
+
+    -- One turn for `V`: the rows after `i` are reflected, and `v` is the bordered table.
+    pub right_turn : (i : ℕ) (a b v' v : ℕ → ℕ → ℚ) → i +ⁿ 1 < n → (C : Row i a b (e (i +ⁿ 1))) → ((c : ℕ) → i < c → c < n → af i c ≡ b i c)
+        → RightStep exacts m n af w e i v' v
+        → (c k : ℕ) → i < c → c < n → i < k → k < n → v c k ≡ reflect C.f C.y (i +ⁿ 1) n (λ c. v' c k) c
+    right_turn i a b v' v low C stays S c k above under right_ col = go (S.rest low) C.kept
+      where
+        go : ((e (i +ⁿ 1) ≡ 𝟘) × ((c k : ℕ) → i < c → c < n → i < k → k < n → v c k ≡ v' c k))
+            ⊎ ((e (i +ⁿ 1) ≢ 𝟘) × (p : ℕ → ℚ)
+              × ((c : ℕ) → i < c → c < n → (q : ℚ) × ((af i (i +ⁿ 1) ≢ 𝟘) × (q * af i (i +ⁿ 1) ≡ af i c)) × ((e (i +ⁿ 1) ≢ 𝟘) × (p c * e (i +ⁿ 1) ≡ q)))
+              × ((c k : ℕ) → i < c → c < n → i < k → k < n → v c k ≡ v' c k + B.spread exacts (λ d. af i d * v' d k) (i +ⁿ 1) n * p c))
+            → Kept C.f (e (i +ⁿ 1)) C.y (λ c. b i c) (i +ⁿ 1) n → v c k ≡ reflect C.f C.y (i +ⁿ 1) n (λ c. v' c k) c
+        go (inl (_, plain)) (inl (_, none)) = plain c k above under right_ col ∙ sym (still C.y (λ c. v' c k) (i +ⁿ 1) n c C.f none)
+        go (inl (none, _)) (inr (scale, g, scale_some, g_some, e_is, _, _)) = absurd (no_product scale g scale_some g_some (sym e_is ∙ none))
+        go (inr (some_, _, _, _)) (inl (none, _)) = absurd (some_ none)
+        go (inr (_, p, factors, done)) (inr (scale, g, scale_some, g_some, e_is, unit_, stored)) =
+          let T : ℚ = span (λ d. C.y d * v' d k) (i +ⁿ 1) n in
+          let (q, (_, q_is), (_, p_is)) = factors c above under in
+          let sum_is : B.spread exacts (λ d. af i d * v' d k) (i +ⁿ 1) n ≡ scale * T =
+            spread_is (λ d. af i d * v' d k) (i +ⁿ 1) n
+            ∙ span_same (λ d. af i d * v' d k) (λ d. scale * (C.y d * v' d k)) (i +ⁿ 1) n
+                (λ d above under. ap (λ n. n * v' d k) (held d (omega only (above)) under) ∙ around_ (C.y d) scale (v' d k))
+            ∙ total_out (λ j. C.y ((i +ⁿ 1) +ⁿ j) * v' ((i +ⁿ 1) +ⁿ j) k) scale (n ∸ (i +ⁿ 1)) in
+          done c k above under right_ col ∙ ap (λ n. v' c k + n * p c) sum_is
+          ∙ ap (λ n. v' c k + n) (turn q (p c) (C.y c) T (inv scale) (unit_of scale scale_some)
+              (ap (λ n. q * n) (sym (held (i +ⁿ 1) omega low)) ∙ q_is ∙ held c above under) (ap (λ n. p c * n) (sym e_is) ∙ p_is))
+          where
+            held : (c : ℕ) → i < c → c < n → af i c ≡ C.y c * scale
+            held c above under = stays c above under ∙ stored c (omega only (above)) under
+            around_ : (y s u : ℚ) → y * s * u ≡ s * (y * u)
+            around_ y s u = lin tt (reify atom) unfold follows in tt
+            turn : (q p y t is : ℚ) → is * scale ≡ 𝟙 → q * (C.y (i +ⁿ 1) * scale) ≡ y * scale → p * (scale * g) ≡ q → scale * t * p ≡ C.f * t * y
+            turn q p y t is one q_is p_is =
+              let short : q * C.y (i +ⁿ 1) ≡ y = lin (ap (λ n. is * n) q_is & ap (λ n. (y - q * C.y (i +ⁿ 1)) * n) one) (reify atom) unfold follows in tt in
+              lin (ap (λ n. scale * t * p * n) unit_ & ap (λ n. C.f * C.y (i +ⁿ 1) * t * n) p_is & ap (λ n. C.f * t * n) short) (reify atom) unfold follows in tt
+
+-- ---- One turn of all parts
+-- The rows and the columns of `a` from `i` on are the product of the parts of `U`, `B` and `V` from `i` on.
+abbrev pub Factored : (m n : ℕ) (w e : ℕ → ℚ) (i : ℕ) (a u v : ℕ → ℕ → ℚ) → Type 0
+Factored m n w e i a u v = (r c : ℕ) → i ≤ r → r < m → i ≤ c → c < n
+    → a r c ≡ v c i * w i * u r i + span (λ j. v c j * piece w e (u r) j) (i +ⁿ 1) n
+
+abbrev pub OrthoFrom : (i m n : ℕ) (u : ℕ → ℕ → ℚ) → Type 0
+OrthoFrom i m n u = (j k : ℕ) → i ≤ j → j < n → i ≤ k → k < n → span (λ r. u r j * u r k) i m ≡ delta j k
+
+pub delta_swap : (j k : ℕ) → delta j k ≡ delta k j
+delta_swap j k = elim (same_or_not j k) [
+    | inl is ↦ subst (λ k. delta j k ≡ delta k j) is refl
+    | inr not ↦ delta_apart j k not ∙ sym (delta_apart k j (λ is. not (sym is)))
+  ]
+
+pub span_swap : (x y : ℕ → ℚ) (lo hi : ℕ) → span (λ k. x k * y k) lo hi ≡ span (λ k. y k * x k) lo hi
+span_swap x y lo hi = total_swap (λ i. x (lo +ⁿ i)) (λ i. y (lo +ⁿ i)) (hi ∸ lo)
+
+pub bordered_ortho : (i m n : ℕ) (u : ℕ → ℕ → ℚ) → i < m → OrthoFrom (i +ⁿ 1) m n u → OrthoFrom i m n (bordered i u)
+bordered_ortho i m n u low old j k from_j j_in from_k k_in = elim (same_or_not k i) [
+    | inl is ↦ subst (λ k. span (λ r. b r j * b r k) i m ≡ delta j k) (sym is) (with_i j ∙ delta_swap i j)
+    | inr not_k ↦ elim (same_or_not j i) [
+      | inl is ↦ subst (λ j. span (λ r. b r j * b r k) i m ≡ delta j k) (sym is) (span_swap (λ r. b r i) (λ r. b r k) i m ∙ with_i k)
+      | inr not_j ↦
+        span_first (λ r. b r j * b r k) i m low
+        ∙ (λ t. bordered_row i u j t * (bordered_row i u k ∙ delta_apart i k (λ is. not_k (sym is))) t
+            + span_same (λ r. b r j * b r k) (λ r. u r j * u r k) (i +ⁿ 1) m (λ r above _ s.
+                bordered_rest i u r j (λ is. absurd (omega only (is, above))) not_j s * bordered_rest i u r k (λ is. absurd (omega only (is, above))) not_k s) t)
+        ∙ (λ t. delta i j * 𝟘 + old j k (omega only (from_j, not_j)) j_in (omega only (from_k, not_k)) k_in t)
+        ∙ drop (delta i j) (delta j k)
+    ]
+  ]
+  where
+    b : ℕ → ℕ → ℚ
+    b = bordered i u
+    with_i : (j : ℕ) → span (λ r. b r j * b r i) i m ≡ delta i j
+    with_i j = span_same (λ r. b r j * b r i) (λ r. b r j * delta r i) i m (λ r _ _. ap (λ n. b r j * n) (bordered_column i u r))
+      ∙ delta_first (λ r. b r j) i m low ∙ bordered_row i u j
+    drop : (x d : ℚ) → x * 𝟘 + d ≡ d
+    drop x d = lin tt (reify atom) unfold follows in tt
+
+pub reflect_pair : (f : ℚ) (y : ℕ → ℚ) (lo hi : ℕ) (p q : ℕ → ℚ) (a b : ℚ) (r : ℕ)
+    → reflect f y lo hi (λ r. p r * a + q r * b) r ≡ reflect f y lo hi p r * a + reflect f y lo hi q r * b
+reflect_pair f y lo hi p q a b r =
+  let sum_is : span (λ k. y k * (p k * a + q k * b)) lo hi ≡ a * span (λ k. y k * p k) lo hi + b * span (λ k. y k * q k) lo hi =
+    span_same (λ k. y k * (p k * a + q k * b)) (λ k. y k * (a * p k + b * q k)) lo hi (λ k _ _. shape (y k) (p k) (q k))
+    ∙ total_turn (λ i. y (lo +ⁿ i)) (λ i. p (lo +ⁿ i)) (λ i. q (lo +ⁿ i)) a b (hi ∸ lo) in
+  ap (λ n. p r * a + q r * b + f * n * y r) sum_is ∙ close (p r) (q r) (span (λ k. y k * p k) lo hi) (span (λ k. y k * q k) lo hi) (y r)
+  where
+    shape : (y p q : ℚ) → y * (p * a + q * b) ≡ y * (a * p + b * q)
+    shape y p q = lin tt (reify atom) unfold follows in tt
+    close : (p q s t y : ℚ) → p * a + q * b + f * (a * s + b * t) * y ≡ (p + f * s * y) * a + (q + f * t * y) * b
+    close p q s t y = lin tt (reify atom) unfold follows in tt
+
+mod _ (m n : ℕ) (w e : ℕ → ℚ) (i : ℕ) (a b a' u u' v v' : ℕ → ℕ → ℚ) (in_m : i < m) (in_n : i < n) where
+  -- `U` at `i` from `U` at `i + 1`
+  abbrev hat : ℕ → ℕ → ℚ
+  hat = bordered i u'
+
+  abbrev K : ℕ → ℕ → ℚ
+  K c r = v c i * w i * hat r i + span (λ j. v c j * piece w e (hat r) j) (i +ⁿ 1) n
+
+  abbrev Lefts : Column m n i a b (w i) → Type 0
+  Lefts C = (r k : ℕ) → i ≤ r → r < m → i ≤ k → k < n → u r k ≡ reflect C.f C.y i m (λ r. bordered i u' r k) r
+
+  abbrev Rights : Row m n i b a' (e (i +ⁿ 1)) → Type 0
+  Rights D = (c k : ℕ) → i < c → c < n → i < k → k < n → v c k ≡ reflect D.f D.y (i +ⁿ 1) n (λ c. v' c k) c
+
+  pub left_ortho : (C : Column m n i a b (w i)) → Lefts C → OrthoFrom (i +ⁿ 1) m n u' → OrthoFrom i m n u
+  left_ortho C U old j k from_j j_in from_k k_in =
+    span_same (λ r. u r j * u r k) (λ r. reflect C.f C.y i m (λ r. bordered i u' r j) r * reflect C.f C.y i m (λ r. bordered i u' r k) r) i m
+      (λ r above under t. U r j above under from_j j_in t * U r k above under from_k k_in t)
+    ∙ reflect_inner C.f C.y i m C.mirror (λ r. bordered i u' r j) (λ r. bordered i u' r k)
+    ∙ bordered_ortho i m n u' in_m old j k from_j j_in from_k k_in
+
+  pub right_ortho : v i i ≡ 𝟙 → ((c : ℕ) → i < c → c < n → (v c i ≡ 𝟘) × (v i c ≡ 𝟘))
+      → (i +ⁿ 1 < n → (D : Row m n i b a' (e (i +ⁿ 1))) × Rights D) → OrthoFrom (i +ⁿ 1) n n v' → OrthoFrom i n n v
+  right_ortho here_ around V old j k from_j j_in from_k k_in =
+    span_same (λ r. v r j * v r k) (λ r. bordered i v r j * bordered i v r k) i n (λ r above under t. is_bordered r j above under from_j j_in t * is_bordered r k above under from_k k_in t)
+    ∙ bordered_ortho i n n v in_n inner_ j k from_j j_in from_k k_in
+    where
+      is_bordered : (r j : ℕ) → i ≤ r → r < n → i ≤ j → j < n → v r j ≡ bordered i v r j
+      is_bordered r j from_r r_in from_j j_in = elim (same_or_not j i) [
+          | inl is ↦ subst (λ j. v r j ≡ bordered i v r j) (sym is) (elim (same_or_not r i) [
+              | inl at ↦ subst (λ r. v r i ≡ bordered i v r i) (sym at) (here_ ∙ sym (bordered_column i v i ∙ delta_same i))
+              | inr not ↦ (around r (omega only (from_r, not)) r_in).0 ∙ sym (bordered_column i v r ∙ delta_apart r i not)
+            ])
+          | inr not_j ↦ elim (same_or_not r i) [
+              | inl at ↦ subst (λ r. v r j ≡ bordered i v r j) (sym at) ((around j (omega only (from_j, not_j)) j_in).1
+                  ∙ sym (bordered_row i v j ∙ delta_apart i j (λ is. not_j (sym is))))
+              | inr not ↦ sym (bordered_rest i v r j not not_j)
+            ]
+        ]
+      inner_ : OrthoFrom (i +ⁿ 1) n n v
+      inner_ j k from_j j_in from_k k_in =
+        let (D, R) = V (omega only (from_j, j_in)) in
+        span_same (λ r. v r j * v r k) (λ r. reflect D.f D.y (i +ⁿ 1) n (λ c. v' c j) r * reflect D.f D.y (i +ⁿ 1) n (λ c. v' c k) r) (i +ⁿ 1) n
+          (λ r above under t. R r j (omega only (above)) under (omega only (from_j)) j_in t * R r k (omega only (above)) under (omega only (from_k)) k_in t)
+        ∙ reflect_inner D.f D.y (i +ⁿ 1) n D.mirror (λ c. v' c j) (λ c. v' c k)
+        ∙ old j k from_j j_in from_k k_in
+
+  pub factored : (C : Column m n i a b (w i)) → Lefts C → v i i ≡ 𝟙 → ((c : ℕ) → i < c → c < n → (v c i ≡ 𝟘) × (v i c ≡ 𝟘))
+      → (i +ⁿ 1 < n → (D : Row m n i b a' (e (i +ⁿ 1))) × Rights D)
+      → (i +ⁿ 1 < n → (c : ℕ) → i < c → c < n → v' c (i +ⁿ 1) ≡ delta c (i +ⁿ 1))
+      → Factored m n w e (i +ⁿ 1) a' u' v' → Factored m n w e i a u v
+  factored C U here_ around V front old r c from_r r_in from_c c_in = elim (same_or_not c i) [
+      | inl is ↦ subst (λ c. a r c ≡ v c i * w i * u r i + span (λ j. v c j * piece w e (u r) j) (i +ⁿ 1) n) (sym is)
+          (C.image_ r from_r r_in
+            ∙ sym ((λ t. here_ t * w i * first_column t + span_none (λ j. v i j * piece w e (u r) j) (i +ⁿ 1) n
+                (λ j above under. ap (λ n. n * piece w e (u r) j) (around j (omega only (above)) under).1 ∙ zero_left (piece w e (u r) j)) t)
+              ∙ order (w i) (delta r i + C.f * C.y i * C.y r)))
+      | inr not ↦
+        let after : i < c = omega only (from_c, not) in
+        let more : i +ⁿ 1 < n = omega only (after, c_in) in
+        C.others r c from_r r_in after c_in
+        ∙ reflect_same C.f C.y i m (λ r. b r c) (K c) (λ r from_r r_in. middle c after c_in more (V more).0 (V more).1 (front more) r from_r r_in) r from_r r_in
+        ∙ reflect_sum C.f C.y i m (λ r. hat r i) (v c i * w i) (λ j. v c j) (λ r j. piece w e (hat r) j) (i +ⁿ 1) n r
+        ∙ (λ t. v c i * w i * sym (U r i from_r r_in omega in_n) t + span_same (λ j. v c j * reflect C.f C.y i m (λ r. piece w e (hat r) j) r) (λ j. v c j * piece w e (u r) j)
+            (i +ⁿ 1) n (λ j above under. ap (λ n. v c j * n) (reflect_pair C.f C.y i m (λ r. hat r j) (λ r. hat r (j ∸ 1)) (w j) (e j) r
+              ∙ (λ t. sym (U r j from_r r_in (omega only (above)) under) t * w j + sym (U r (j ∸ 1) from_r r_in (omega only (above)) (omega only (under))) t * e j))) t)
+    ]
+    where
+      zero_left : (x : ℚ) → 𝟘 * x ≡ 𝟘
+      zero_left x = lin tt (reify atom) unfold follows in tt
+      order : (w x : ℚ) → 𝟙 * w * x + 𝟘 ≡ w * x
+      order w x = lin tt (reify atom) unfold follows in tt
+      first_column : u r i ≡ delta r i + C.f * C.y i * C.y r
+      first_column = U r i from_r r_in omega in_n
+        ∙ reflect_same C.f C.y i m (λ r. hat r i) (λ r. delta r i) (λ r _ _. bordered_column i u' r) r from_r r_in
+        ∙ ap (λ n. delta r i + C.f * n * C.y r) (delta_first C.y i m in_m)
+      middle : (c : ℕ) → i < c → (c_in : c < n) → (more : i +ⁿ 1 < n) → (D : Row m n i b a' (e (i +ⁿ 1))) → Rights D
+          → ((c : ℕ) → i < c → c < n → v' c (i +ⁿ 1) ≡ delta c (i +ⁿ 1)) → (r : ℕ) → i ≤ r → r < m
+          → b r c ≡ v c i * w i * hat r i + span (λ j. v c j * piece w e (hat r) j) (i +ⁿ 1) n
+      middle c after c_in more D R front r from_r r_in =
+          elim (same_or_not r i) [
+            | inl at ↦ subst (λ r. b r c ≡ v c i * w i * hat r i + span (λ j. v c j * piece w e (hat r) j) (i +ⁿ 1) n) (sym at)
+                (D.image_ c after c_in ∙ sym
+                  ((λ t. (around c after c_in).0 t * w i * hat i i + split_ i t)
+                    ∙ (λ t. 𝟘 * w i * hat i i + (v c (i +ⁿ 1) * (off (i +ⁿ 1) (λ is. absurd (omega only (is))) t * w (i +ⁿ 1) + (ap (hat i) back ∙ on) t * e (i +ⁿ 1))
+                        + span_none (λ j. v c j * piece w e (hat i) j) ((i +ⁿ 1) +ⁿ 1) n (λ j above _.
+                            (λ t. v c j * (off j (λ is. absurd (omega only (is, above))) t * w j + off (j ∸ 1) (λ is. absurd (omega only (is, above))) t * e j)) ∙ all_zero (v c j) (w j) (e j)) t))
+                    ∙ alone (w i) (hat i i) (v c (i +ⁿ 1)) (w (i +ⁿ 1)) (e (i +ⁿ 1))
+                    ∙ ap (λ n. e (i +ⁿ 1) * n) side))
+            | inr not ↦
+              let below : i < r = omega only (from_r, not) in
+              D.others r c below r_in after c_in
+              ∙ reflect_same D.f D.y (i +ⁿ 1) n (λ c. a' r c) (λ c. u' r (i +ⁿ 1) * w (i +ⁿ 1) * v' c (i +ⁿ 1) + span (λ j. piece w e (u' r) j * v' c j) ((i +ⁿ 1) +ⁿ 1) n)
+                  (λ c above under. old r c (omega only (below)) r_in above under
+                    ∙ (λ t. turn3 (v' c (i +ⁿ 1)) (w (i +ⁿ 1)) (u' r (i +ⁿ 1)) t + span_swap (λ j. v' c j) (λ j. piece w e (u' r) j) ((i +ⁿ 1) +ⁿ 1) n t))
+                  c (omega only (after)) c_in
+              ∙ reflect_sum D.f D.y (i +ⁿ 1) n (λ c. v' c (i +ⁿ 1)) (u' r (i +ⁿ 1) * w (i +ⁿ 1)) (λ j. piece w e (u' r) j) (λ c j. v' c j) ((i +ⁿ 1) +ⁿ 1) n c
+              ∙ (λ t. u' r (i +ⁿ 1) * w (i +ⁿ 1) * sym (R c (i +ⁿ 1) after c_in omega more) t
+                  + span_same (λ j. piece w e (u' r) j * reflect D.f D.y (i +ⁿ 1) n (λ c. v' c j) c) (λ j. v c j * piece w e (hat r) j) ((i +ⁿ 1) +ⁿ 1) n (λ j above under.
+                      (λ s. (sym (in_ r not j (λ is. absurd (omega only (is, above)))) s * w j + sym (in_ r not (j ∸ 1) (λ is. absurd (omega only (is, above)))) s * e j)
+                        * sym (R c j after c_in (omega only (above)) under) s) ∙ RatLaws.mul_comm _ _) t)
+              ∙ join (u' r (i +ⁿ 1)) (w (i +ⁿ 1)) (v c (i +ⁿ 1)) (e (i +ⁿ 1)) _
+              ∙ sym ((λ t. v c i * w i * (bordered_column i u' r ∙ delta_apart r i not) t + split_ r t)
+                  ∙ (λ t. v c i * w i * 𝟘 + (v c (i +ⁿ 1) * (in_ r not (i +ⁿ 1) (λ is. absurd (omega only (is))) t * w (i +ⁿ 1)
+                      + (ap (hat r) back ∙ bordered_column i u' r ∙ delta_apart r i not) t * e (i +ⁿ 1)) + span (λ j. v c j * piece w e (hat r) j) ((i +ⁿ 1) +ⁿ 1) n))
+                  ∙ drop_ (v c i * w i) _)
+          ]
+        where
+          back : (i +ⁿ 1) ∸ 1 ≡ i
+          back = omega
+          split_ : (r : ℕ) → span (λ j. v c j * piece w e (hat r) j) (i +ⁿ 1) n
+              ≡ v c (i +ⁿ 1) * piece w e (hat r) (i +ⁿ 1) + span (λ j. v c j * piece w e (hat r) j) ((i +ⁿ 1) +ⁿ 1) n
+          split_ r = span_first (λ j. v c j * piece w e (hat r) j) (i +ⁿ 1) n more
+          on : hat i i ≡ 𝟙
+          on = bordered_row i u' i ∙ delta_same i
+          off : (j : ℕ) → i ≢ j → hat i j ≡ 𝟘
+          off j not = bordered_row i u' j ∙ delta_apart i j not
+          in_ : (r : ℕ) → r ≢ i → (j : ℕ) → j ≢ i → hat r j ≡ u' r j
+          in_ r not j not_j = bordered_rest i u' r j not not_j
+          side : v c (i +ⁿ 1) ≡ delta c (i +ⁿ 1) + D.f * D.y (i +ⁿ 1) * D.y c
+          side = R c (i +ⁿ 1) after c_in omega more
+            ∙ reflect_same D.f D.y (i +ⁿ 1) n (λ c. v' c (i +ⁿ 1)) (λ c. delta c (i +ⁿ 1)) (λ c above under. front c (omega only (above)) under) c (omega only (after)) c_in
+            ∙ ap (λ n. delta c (i +ⁿ 1) + D.f * n * D.y c) (delta_first D.y (i +ⁿ 1) n more)
+          all_zero : (v w e : ℚ) → v * (𝟘 * w + 𝟘 * e) ≡ 𝟘
+          all_zero v w e = lin tt (reify atom) unfold follows in tt
+          alone : (x h v w e : ℚ) → 𝟘 * x * h + (v * (𝟘 * w + 𝟙 * e) + 𝟘) ≡ e * v
+          alone x h v w e = lin tt (reify atom) unfold follows in tt
+          turn3 : (v w u : ℚ) → v * w * u ≡ u * w * v
+          turn3 v w u = lin tt (reify atom) unfold follows in tt
+          join : (u w v e s : ℚ) → u * w * v + s ≡ v * (u * w + 𝟘 * e) + s
+          join u w v e s = lin tt (reify atom) unfold follows in tt
+          drop_ : (x s : ℚ) → x * 𝟘 + s ≡ s
+          drop_ x s = lin tt (reify atom) unfold follows in tt
+
+-- ---- All turns
+mod _ (m n : ℕ) (af : ℕ → ℕ → ℚ) (w e : ℕ → ℚ) where
+  pub reduces_keeps : (i : ℕ) (a : ℕ → ℕ → ℚ) → Reduces exacts m n af w e i a
+      → (r c : ℕ) → r < m → c < n → (r < i) ⊎ (c < i) → af r c ≡ a r c
+  reduces_keeps _ _ Reduces.done r c _ _ _ = refl
+  reduces_keeps _ _ (Reduces.next i a b c' wi ei low col _ row' _ rest) r c r_in c_in side =
+    reduces_keeps (i +ⁿ 1) c' rest r c r_in c_in (wider side) ∙ row_keeps i b c' ei row' r c r_in c_in (closer side) ∙ column_keeps i a b wi col r c r_in c_in side
+    where
+      wider : {i : ℕ} → (r < i) ⊎ (c < i) → (r < i +ⁿ 1) ⊎ (c < i +ⁿ 1)
+      wider (inl low) = inl (omega only (low))
+      wider (inr low) = inr (omega only (low))
+      closer : {i : ℕ} → (r < i) ⊎ (c < i) → (r < i) ⊎ (c ≤ i)
+      closer (inl low) = inl low
+      closer (inr low) = inr (omega only (low))
+      column_keeps : (i : ℕ) (a b : ℕ → ℕ → ℚ) (wi : ℚ) → ColStep exacts m n i a b wi
+          → (r c : ℕ) → r < m → c < n → (r < i) ⊎ (c < i) → b r c ≡ a r c
+      column_keeps i a _ _ (ColStep.flat _ _ _) r c _ _ _ = refl
+      column_keeps i a _ _ (ColStep.turns b _ _ _ _ _ _ _ others) r c r_in c_in side = others r c r_in c_in side
+      row_keeps : (i : ℕ) (a b : ℕ → ℕ → ℚ) (ei : ℚ) → RowStep exacts m n i a b ei
+          → (r c : ℕ) → r < m → c < n → (r < i) ⊎ (c ≤ i) → b r c ≡ a r c
+      row_keeps i a _ _ (RowStep.ends _ _) r c _ _ _ = refl
+      row_keeps i a _ _ (RowStep.flat _ _ _ _) r c _ _ _ = refl
+      row_keeps i a _ _ (RowStep.turns b _ _ _ _ _ _ _ _ _ _ others) r c r_in c_in side = others r c r_in c_in side
+
+  pub row_done : (i : ℕ) (a b : ℕ → ℕ → ℚ) (ei : ℚ) → RowStep exacts m n i a b ei → (r : ℕ) → r < m → i < n → b r i ≡ a r i
+  row_done i a _ _ (RowStep.ends _ _) r _ _ = refl
+  row_done i a _ _ (RowStep.flat _ _ _ _) r _ _ = refl
+  row_done i a _ _ (RowStep.turns b _ _ _ _ _ _ _ _ _ _ others) r r_in low = others r i r_in low (inr omega)
+
+  pub left_keeps : (i : ℕ) (u : ℕ → ℕ → ℚ) → Left exacts m n af w e i u → (r c : ℕ) → r < m → c < i → u r c ≡ af r c
+  left_keeps _ _ Left.opens r c _ _ = refl
+  left_keeps _ _ (Left.next i u' u _ before step) r c r_in low = step.others r c r_in low ∙ left_keeps (i +ⁿ 1) u' before r c r_in (omega only (low))
+
+  pub left_view : (i : ℕ) (u : ℕ → ℕ → ℚ) → Left exacts m n af w e i u → i < n
+      → (u' : ℕ → ℕ → ℚ) × Left exacts m n af w e (i +ⁿ 1) u' × LeftStep exacts m n af w e i u' u
+  left_view _ _ Left.opens low = absurd (omega only (low))
+  left_view _ _ (Left.next i u' u _ before step) _ = (u', before, step)
+
+  pub right_view : (i : ℕ) (v : ℕ → ℕ → ℚ) → Right exacts m n af w e i v → i < n
+      → (v' : ℕ → ℕ → ℚ) × Right exacts m n af w e (i +ⁿ 1) v' × RightStep exacts m n af w e i v' v
+  right_view _ _ (Right.opens _) low = absurd (omega only (low))
+  right_view _ _ (Right.next i v' v _ before step) _ = (v', before, step)
+
+  pub front_of : (i : ℕ) (v : ℕ → ℕ → ℚ) → Right exacts m n af w e i v → (c : ℕ) → i ≤ c → c < n → v c i ≡ delta c i
+  front_of i v R c from_ c_in =
+    let (_, _, step) = right_view i v R (omega only (from_, c_in)) in
+    elim (same_or_not c i) [
+      | inl is ↦ subst (λ c. v c i ≡ delta c i) (sym is) (step.here_ ∙ sym (delta_same i))
+      | inr not ↦ (step.around c (omega only (from_, not)) c_in).0 ∙ sym (delta_apart c i not)
+    ]
+
+  -- The steps from `i` on: the product of the parts is the part of `a`, and the columns are orthonormal.
+  pub reduces_law : n ≤ m → (i : ℕ) (a : ℕ → ℕ → ℚ) → Reduces exacts m n af w e i a → (u v : ℕ → ℕ → ℚ)
+      → Left exacts m n af w e i u → Right exacts m n af w e i v
+      → Factored m n w e i a u v × OrthoFrom i m n u × OrthoFrom i n n v
+  reduces_law tall _ _ Reduces.done u v _ _ =
+    ((λ r c _ _ from_ c_in. absurd (omega only (from_, c_in))),
+     (λ j k from_ j_in _ _. absurd (omega only (from_, j_in))),
+     (λ j k from_ j_in _ _. absurd (omega only (from_, j_in))))
+  reduces_law tall _ _ (Reduces.next i a b c wi ei low col w_is row' e_is rest) u v L R =
+    let (u', L', left_) = left_view i u L low in
+    let (v', R', right_) = right_view i v R low in
+    let (old, old_u, old_v) = reduces_law tall (i +ⁿ 1) c rest u' v' L' R' in
+    let in_m : i < m = omega only (low, tall) in
+    let C = column m n i a b (w i) in_m (subst (λ x. ColStep exacts m n i a b x) (sym w_is) col) in
+    let held = λ (r : ℕ) (_ : i ≤ r) (r_in : r < m). left_keeps (i +ⁿ 1) u' L' r i r_in omega
+      ∙ reduces_keeps (i +ⁿ 1) c rest r i r_in low (inr omega) ∙ row_done i b c ei row' r r_in low in
+    let U = left_turn m n af w e i a b u' u in_m C held left_ in
+    let V : i +ⁿ 1 < n → (D : Row m n i b c (e (i +ⁿ 1))) × Rights m n w e i a b c u u' v v' in_m low D = λ more.
+      let D = row m n i b c (e (i +ⁿ 1)) more (subst (λ x. RowStep exacts m n i b c x) (sym (e_is more)) row') in
+      (D, right_turn m n af w e i b c v' v more D (λ c' above under. reduces_keeps (i +ⁿ 1) c rest i c' in_m under (inl omega)) right_) in
+    (factored m n w e i a b c u u' v v' in_m low C U right_.here_ right_.around V
+        (λ more c' above under. front_of (i +ⁿ 1) v' R' c' (omega only (above)) under) old,
+     left_ortho m n w e i a b c u u' v v' in_m low C U old_u,
+     right_ortho m n w e i a b c u u' v v' in_m low right_.here_ right_.around V old_v)
+
+pub from_zero : (x : ℕ → ℚ) (n : ℕ) → span x 0 n ≡ total x n
+from_zero x n =
+  let size : n ∸ 0 ≡ n = omega in
+  ap (λ k. total (λ i. x (0 +ⁿ i)) k) size ∙ same_total (λ i. x (0 +ⁿ i)) x n (λ i _. ap x (at i))
+  where
+    at : (i : ℕ) → 0 +ⁿ i ≡ i
+    at i = omega
+
+-- The whole first part: `A = U B V^T`, and the columns of `U` (m x n) and of `V` (n x n) are orthonormal.
+pub reduction_law : (m n : ℕ) (a af u v : ℕ → ℕ → ℚ) (w e : ℕ → ℚ) → 0 < n → n ≤ m → e 0 ≡ 𝟘
+    → Reduces exacts m n af w e 0 a → Left exacts m n af w e 0 u → Right exacts m n af w e 0 v
+    → ((r q : ℕ) → r < m → q < n → product n w e u v r q ≡ a r q) × Orthonormal m n u × Orthonormal n n v
+reduction_law m n a af u v w e some_ tall none D L R =
+  let (same, left_, right_) = reduces_law m n af w e tall 0 a D u v L R in
+  ((λ r q r_in q_in. sym (from_zero (λ i. v q i * piece w e (u r) i) n) ∙ span_first (λ i. v q i * piece w e (u r) i) 0 n some_
+      ∙ start (v q 0) (u r 0) (w 0) (u r (0 ∸ 1)) (e 0) _ none ∙ sym (same r q omega r_in omega q_in)),
+   (λ j k j_in k_in. sym (from_zero (λ r. u r j * u r k) m) ∙ left_ j k omega j_in omega k_in),
+   (λ j k j_in k_in. sym (from_zero (λ r. v r j * v r k) n) ∙ right_ j k omega j_in omega k_in))
+  where
+    start : (v u w p e s : ℚ) → e ≡ 𝟘 → v * (u * w + p * e) + s ≡ v * w * u + s
+    start v u w p e s none = lin (ap (λ n. v * p * n) none) (reify atom) unfold follows in tt
+
+-- The whole function on exact numbers, if each value converged: `A = U diag(w) V^T`, no value is negative,
+-- and the columns of `U` and `V` are orthonormal. The columns are orthonormal also if a value did not converge.
+pub decomposition : (m n : ℕ) (a af u0 v0 u v : ℕ → ℕ → ℚ) (w0 e0 w e : ℕ → ℚ) (b : Bool) → 0 < n → n ≤ m → e0 0 ≡ 𝟘
+    → Reduces exacts m n af w0 e0 0 a → Left exacts m n af w0 e0 0 u0 → Right exacts m n af w0 e0 0 v0
+    → Run exacts m n w0 e0 u0 v0 b 0 0 w e u v
+    → Orthonormal m n u × Orthonormal n n v
+      × (b ≡ true → ((i : ℕ) → i < n → 𝟘 Q.≤ w i) × ((r q : ℕ) → r < m → q < n → a r q ≡ total (λ i. u r i * w i * v q i) n))
+decomposition m n a af u0 v0 u v w0 e0 w e b some_ tall none D L R run =
+  let (same, left_, right_) = reduction_law m n a af u0 v0 w0 e0 some_ tall none D L R in
+  let (ortho_u, ortho_v) = run_orthonormal m n w0 e0 u0 v0 left_ right_ b 0 0 w e u v run in
+  (ortho_u, ortho_v, λ converged.
+    let (up, end) = run_ends m n w0 e0 w e u0 v0 u v none (subst (λ b. Run exacts m n w0 e0 u0 v0 b 0 0 w e u v) converged run) in
+    (up, λ r q r_in q_in. sym (same r q r_in q_in) ∙ sym (end r q r_in q_in)
+      ∙ same_total _ _ n (λ i _. turn (v q i) (u r i * w i))))
+  where
+    turn : (v x : ℚ) → v * x ≡ x * v
+    turn v x = lin tt (reify atom) unfold follows in tt
+
+-- The steps of the contract of `sv_decompose` on exact numbers: the singular value decomposition.
+pub factors_law : (m n : ℕ) (a u v : ℕ → ℕ → ℚ) (w0 e0 w : ℕ → ℚ) (converged : Bool) → 0 < n → n ≤ m
+    → Factors exacts m n a w0 e0 converged w u v
+    → Orthonormal m n u × Orthonormal n n v
+      × (converged ≡ true → ((i : ℕ) → i < n → 𝟘 Q.≤ w i) × ((r q : ℕ) → r < m → q < n → a r q ≡ total (λ i. u r i * w i * v q i) n))
+factors_law m n a u v w0 e0 w converged some_ tall steps =
+  decomposition m n a steps.af steps.u0 steps.v0 u v w0 e0 w steps.e converged some_ tall steps.none_ steps.reduces steps.left_ steps.right_ steps.run

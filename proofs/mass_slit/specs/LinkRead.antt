@@ -1,0 +1,138 @@
+-- PREMISE 6 OF `Taking.antt`: `apart` READS THE FORMULAS OF BOTH SIDES OF A LINE. For the line `c` between the parts `[l, c]` and `[c, h]` of the box, `apart` cuts the range from the float before
+-- `c` to the float after `c` at the line. Its part before the line has the formula of `[l, c]`, and its part after the line that of `[c, h]`.
+--
+-- The way: the place `near` of a part is from its low end on and below its high end (`middle_in`). No double is between two neighbours. Thus the two places before the line are in one piece without a
+-- line, and `own_copy` takes the same copy and the same span for them (`one_choice` in `LinkCopy.antt`). The same is true after the line.
+--
+-- PREMISES. `Tells` has the contracts of `patches` for the two floats beside the line, and `only`: the formula of `patch::eval` is told by the copy and the span that `own_copy` chooses, and by the range
+-- along the line. `chosen` says that `own_copy` finds a copy for each place of the two
+-- parts (`chosen_of` proves it from its contract, where `own_copy` does not return a series without a limit), and that this copy has the limit `Stays` of `LinkCopy.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod LinkRead ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌ as ◌<ℕ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs.Holding use HoldsQ
+from Rattle.interval.types use Ivl
+from Rattle.mass_cuts.specs.Counted use Closed
+from Rattle.mass_cuts.specs.Missed use SurfaceLine
+from Rattle.mass_slit.specs.Gap use Beside, OnLine, along_, turned
+from Rattle.mass_slit.specs.Gapped use across_at
+from Rattle.mass_slit.specs.LinkCopy use Chosen, Stays, one_choice
+from Rattle.mass_slit.specs.LinkMiddle use middle_in
+from Rattle.mass_slit.specs.LinkNumber use above_is, below_is
+from Rattle.mass_slit.specs.Neighbours use none_above, none_below
+from Rattle.mass_strip.specs.Ends use high_below, low_above
+from Rattle.mass_strip.specs.Passed use Reaches, Taylor, middle, near
+from Rattle.mass_strip.specs.Seams use NextDown, NextUp
+from Rattle.mass_strip.types use Dir, past-Patch as Patch, past-Point2 as Point2
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, lt, nan
+from RattleFloats.Proofs.ErrorFree use Good, add-fits, big
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat, ◌≤±◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- The middle of a part is a double.
+middle_fits : (x : Ivl) → T (fits binary64 x.lo) → T (fits binary64 (middle x))
+middle_fits x h = go (lt (x.lo +ᶠ (x.hi -ᶠ x.lo) /ᶠ lit 0x4000000000000000) x.hi)
+  where
+    go : (t : Bool) → T (fits binary64 (cond t (x.lo +ᶠ (x.hi -ᶠ x.lo) /ᶠ lit 0x4000000000000000) x.lo))
+    go true = add-fits binary64 x.lo _
+    go false = h
+
+below_all : (c n x : Float) → Good c → Good n → Good x → NextDown c n → val x < val c → val x ≤ val n
+below_all c n x C N X (z, down, is) less = go z down is
+  where
+    go : (z : Float) → IsNextDown binary64 c z → n ≡ forget_nan_bits z → val x ≤ val n
+    go (fin s m e) down is = elim (none_below c n x C N X (subst (IsNextDown binary64 c) (sym is) down)) [ | inl h ↦ h | inr h ↦ absurd (less h) ]
+    go (inf s) down is = absurd (subst IsFinite is N.0)
+    go (nan s q p) down is = absurd (subst IsFinite is N.0)
+
+above_all : (c n x : Float) → Good c → Good n → Good x → NextUp c n → val c < val x → val n ≤ val x
+above_all c n x C N X (z, up, is) less = go z up is
+  where
+    go : (z : Float) → IsNextUp binary64 c z → n ≡ forget_nan_bits z → val n ≤ val x
+    go (fin s m e) up is = elim (none_above c n x C N X (subst (IsNextUp binary64 c) (sym is) up)) [ | inl h ↦ absurd (less h) | inr h ↦ h ]
+    go (inf s) up is = absurd (subst IsFinite is N.0)
+    go (nan s q p) up is = absurd (subst IsFinite is N.0)
+
+-- The part of the box with the range `x` across the lines, and the range `r` along them
+abbrev pub part_ : Dir → Ivl → Ivl → Patch
+part_ dir x r = record { u = (turned dir x r).0; v = (turned dir x r).1 }
+
+mod _ (F : Point2 → ℝ → ℝ → Taylor) (Parts : Ivl → Ivl → List Patch → Type 0) (pads : Float × Float) (dir : Dir) (y : Ivl)
+    (p b first last : Float) (knots : List Float) (net : Closed p b first last) (tall : nat (2 ^ 53) * val p ≤ big) (some_p : 𝟘 < val p) (low_b : abs (val b) ≤ big) (low_last : abs (val last) ≤ big)
+    (good : (j : ℕ) (k : Float) → get_elem? knots j ≡ some k → Good k) where
+  abbrev pub ChosenAt : Float → Float → ℕ → Type 0
+  ChosenAt = Chosen p b first last knots net tall some_p low_b low_last good
+
+  -- One copy and one span
+  abbrev pub SameChoice : (x x' : Float) → Type 0
+  SameChoice x x' = (m : Float) × (m' : Float) × (i : ℕ) × (i' : ℕ) × ChosenAt x m i × ChosenAt x' m' i'
+      × (val m ≡ val m') × ((j : ℕ) (k : Float) → get_elem? knots j ≡ some k → T (lt first k) → T (lt k last) → (j <ℕ i → j <ℕ i') × (j <ℕ i' → j <ℕ i))
+
+  abbrev pub Clear : (from_ to : Float) → Type 0
+  Clear from_ to = (l : Float) → SurfaceLine first last knots (ParamDomain.Periodic p b) l → val from_ < val l → val l < val to → ⊥
+
+  -- What the functions of the surface tell, for the line `c` and the row `r`
+  pub record Tells (c : Float) (r : Ivl) : Type 1 where
+    -- `patches`: a range with an end that is not finite has no parts, and the line cuts the range between the two floats beside it.
+    pub parts_ : (sides : Ivl) → OnLine c sides → (parts : List Patch) → Parts (turned dir sides y).0 (turned dir sides y).1 parts
+        → IsFinite sides.lo × IsFinite sides.hi × ((k : ℕ) × HasAt parts k (part_ dir (record { lo = sides.lo; hi = c }) r)) × ((k : ℕ) × HasAt parts k (part_ dir (record { lo = c; hi = sides.hi }) r))
+    -- `patch::eval`: the copy and the span tell the formula.
+    pub only : (x x' : Ivl) → SameChoice (middle x) (middle x') → (s t : ℝ) (i j : ℕ) → F (near (part_ dir x r)) s t i j ≡ F (near (part_ dir x' r)) s t i j
+
+  mod _ (l c h : Float) (L : Good l) (C : Good c) (H : Good h) (before : val l < val c) (behind : val c < val h) (clear_l : Clear l c) (clear_h : Clear c h)
+      (chosen : (x : Float) → Good x → val l ≤ val x → val x < val h → (m : Float) × (i : ℕ) × ChosenAt x m i × Stays p b first last knots net tall some_p low_b low_last good m)
+      (r : Ivl) (tells : Tells c r) (w : ℝ) (on_row : Reaches r (along_ dir (pads.1, pads.0)) w) where
+
+    same_law : (x x' : Ivl) (from_ to : Float) → Clear from_ to → Good x.lo → IsFinite x.hi → Good x'.lo → IsFinite x'.hi → val x.lo < val x.hi → val x'.lo < val x'.hi
+        → val from_ ≤ val x.lo → val x.hi ≤ val to → val from_ ≤ val x'.lo → val x'.hi ≤ val to → val l ≤ val from_ → val to ≤ val h → SameChoice (middle x) (middle x')
+    same_law x x' from_ to clear G f G' f' up up' a a' d d' in_l in_h =
+        let (g, low, high) = middle_in x G f up in
+        let (g', low', high') = middle_in x' G' f' up' in
+        let (m, i, one, stay) = chosen (middle x) (g, middle_fits x G.1) (lin (in_l & a & low) (reify atom) unfold follows in tt) (λ back. high (lin (back & a' & in_h) (reify atom) unfold follows in tt)) in
+        let (m', i', two, stay') = chosen (middle x') (g', middle_fits x' G'.1) (lin (in_l & d & low') (reify atom) unfold follows in tt) (λ back. high' (lin (back & d' & in_h) (reify atom) unfold follows in tt)) in
+        let (same, sides_) = one_choice p b first last knots net tall some_p low_b low_last good from_ to (middle x) (middle x') m m' i i' stay stay' clear
+              (lin (a & low) (reify atom) unfold follows in tt) (λ back. high (lin (back & a') (reify atom) unfold follows in tt))
+              (lin (d & low') (reify atom) unfold follows in tt) (λ back. high' (lin (back & d') (reify atom) unfold follows in tt)) one two in
+        (m, m', i, i', one, two, same, sides_)
+
+    -- THE THEOREM, in the words of the field `read` of `Line` in `GridLines.antt`. `A'` is the partial of the formula after the line, and `B'` that before the line.
+    pub read_law : (sides : Ivl) → OnLine c sides → (parts : List Patch) → Parts (turned dir sides y).0 (turned dir sides y).1 parts
+        → HoldsQ sides (val c)
+          × ((k : ℕ) × (q : Patch) × HasAt parts k q × Reaches (turned dir q.u q.v).1 (along_ dir (pads.1, pads.0)) w × ((s : ℝ) → R.◌-◌ s (rat (val c)) ≤± rat (val (along_ dir pads)) → across_at F dir (part_ dir (record { lo = c; hi = h }) r) w s ≡ across_at F dir q w s))
+          × ((k : ℕ) × (q : Patch) × HasAt parts k q × Reaches (turned dir q.u q.v).1 (along_ dir (pads.1, pads.0)) w × ((s : ℝ) → R.◌-◌ s (rat (val c)) ≤± rat (val (along_ dir pads)) → across_at F dir (part_ dir (record { lo = l; hi = c }) r) w s ≡ across_at F dir q w s))
+    read_law sides ((d, u), hd, hu) parts is =
+        let (fd, fu, (kb, at_b), (ka, at_a)) = tells.parts_ sides ((d, u), hd, hu) parts is in
+        let D : Good sides.lo = (fd, hd.0) in let U : Good sides.hi = (fu, hu.0) in
+        let under : val sides.lo < val c = elim (below_is c sides.lo C hd d) [ | inl (_, x) ↦ x | inr e ↦ absurd (subst IsFinite e fd) ] in
+        let over : val c < val sides.hi = elim (above_is c sides.hi C hu u) [ | inl (_, x) ↦ x | inr e ↦ absurd (subst IsFinite e fu) ] in
+        let same_a = same_law (record { lo = c; hi = h }) (record { lo = c; hi = sides.hi }) c h clear_h C H.0 C fu behind over (self c) (self h) (self c) (above_all c sides.hi h C U H u behind) (lin before (reify atom) unfold follows in tt) (self h) in
+        let same_b = same_law (record { lo = l; hi = c }) (record { lo = sides.lo; hi = c }) l c clear_l L C.0 D C.0 before under (self l) (self c) (below_all c sides.lo l C D L d before) (self c) (self l) (lin behind (reify atom) unfold follows in tt) in
+        ( (low_above sides.lo (val c) fd (lin under (reify atom) unfold follows in tt), high_below sides.hi (val c) fu (lin over (reify atom) unfold follows in tt))
+        , (ka, part_ dir (record { lo = c; hi = sides.hi }) r, at_a, row_ dir _, λ s _. partial_ dir _ _ s (tells.only _ _ same_a))
+        , (kb, part_ dir (record { lo = sides.lo; hi = c }) r, at_b, row_ dir _, λ s _. partial_ dir _ _ s (tells.only _ _ same_b)) )
+      where
+        self : (f : Float) → val f ≤ val f
+        self f = lin tt (reify atom) unfold follows in tt
+        row_ : (d : Dir) (x : Ivl) → Reaches (turned d (part_ d x r).u (part_ d x r).v).1 (along_ dir (pads.1, pads.0)) w
+        row_ Dir.U x = on_row
+        row_ Dir.V x = on_row
+        partial_ : (d : Dir) (x x' : Ivl) (s : ℝ) → ((s t : ℝ) (i j : ℕ) → F (near (part_ dir x r)) s t i j ≡ F (near (part_ dir x' r)) s t i j) → across_at F d (part_ dir x r) w s ≡ across_at F d (part_ dir x' r) w s
+        partial_ Dir.U x x' s same = same s w 1 0
+        partial_ Dir.V x x' s same = same w s 0 1
