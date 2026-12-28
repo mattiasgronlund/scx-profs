@@ -684,6 +684,142 @@ where l >= 1, logic l,
     Some(out)
 }
 
+/// The closure `at` of `derivs_over`: the entry `c` of the row `r`.
+#[total]
+fn at(m: &Vec<Vec<Ivl>>, r: usize, c: usize) -> Option<Ivl>
+    ensures { (v : _) → result ≡ Some v → v ≡ specs.grid m.now r c }
+{
+    m.get(r)?.get(c).copied()
+}
+
+/// `*row.get_mut(c)? = v`
+#[total]
+fn store(row: &mut Vec<Ivl>, c: usize, v: Ivl) -> Option<()>
+    ensures { result ≡ Some tt → (c < length row.old) × (row.new ≡ specs.set row.old c v) }
+{
+    *row.get_mut(c)? = v;
+    Some(())
+}
+
+/// `*m.get_mut(r)?.get_mut(c)? = v`
+#[total]
+fn put(m: &mut Vec<Vec<Ivl>>, r: usize, c: usize, v: Ivl) -> Option<()>
+    ensures { result ≡ Some tt → specs.Puts m.old r c v m.new }
+{
+    store(m.get_mut(r)?, c, v)
+}
+
+/// The first part of `derivs_over`: `ndu[r][j]` for r at most j is the B-spline r of the degree j, and `ndu[j][r]` for j above r is the difference of the knots that
+/// divides it. `values_over` has the same operations in the same order, and keeps the last column only. `rr` and `ll` are the entries of `right` and `left`.
+#[total]
+fn table<level l>(kv: &KnotVector, span: usize, u: Ivl) -> Option<Vec<Vec<Ivl>>>
+where l >= 1, logic l,
+    requires { specs.KnotsWell kv.now }
+    requires { kv.now.degree ≤ 31 }
+    ensures made { (m : _) → result ≡ Some m → specs.TableOf kv.now span u m }
+{
+    let p = kv.degree();
+    let knots = kv.knots();
+    let zero = Ivl::from(ZERO);
+    let mut ndu = vec![vec![zero; p + 1]; p + 1];
+    put(&mut ndu, 0, 0, Ivl::from(ONE))?;
+    for j in 1..=p {
+        let mut saved = zero;
+        for r in 0..j {
+            let high = *knots.get(span.checked_add(1 + r)?)?;
+            let low = *knots.get(span.checked_add(1)?.checked_sub(j - r)?)?;
+            let (rr, ll) = (Ivl::from(high) - u, u - Ivl::from(low));
+            let den = Ivl::from(high) - Ivl::from(low);
+            put(&mut ndu, j, r, den)?;
+            let prev = at(&ndu, r, j - 1)?;
+            put(&mut ndu, r, j, saved + prev * (rr / den))?;
+            saved = prev * (ll / den);
+        }
+        put(&mut ndu, j, j, saved)?;
+    }
+    Some(ndu)
+}
+
+/// One turn of the loop over the order `k` in `derivs_over`: `s2` from `s1`, and the derivative before its factor.
+#[total]
+fn turn_row<level l>(ndu: &Vec<Vec<Ivl>>, p: usize, r: usize, k: usize, s1: &Vec<Ivl>, s2: &mut Vec<Ivl>) -> Option<Ivl>
+where l >= 1, logic l,
+    requires bounds { 1 ≤ k × k ≤ p × r ≤ p × p ≤ 31 }
+    ensures made { (d : _) → result ≡ Some d → specs.TurnsRow ndu.now p r k s1.now s2.new d }
+{
+    let mut d = Ivl::from(ZERO);
+    let pk = p - k;
+    if r >= k {
+        let rk = r - k;
+        let v = *s1.get(0)? / at(ndu, pk + 1, rk)?;
+        store(s2, 0, v)?;
+        d = v * at(ndu, rk, pk)?;
+    }
+    let j1 = if r + 1 >= k { 1 } else { k - r };
+    let j2 = if r <= pk + 1 { k - 1 } else { p - r };
+    for j in j1..=j2 {
+        let rkj = r + j - k;
+        let v = (*s1.get(j)? - *s1.get(j - 1)?) / at(ndu, pk + 1, rkj)?;
+        store(s2, j, v)?;
+        d = d + v * at(ndu, rkj, pk)?;
+    }
+    if r <= pk {
+        let v = -*s1.get(k - 1)? / at(ndu, pk + 1, r)?;
+        store(s2, k, v)?;
+        d = d + v * at(ndu, r, pk)?;
+    }
+    Some(d)
+}
+
+/// `for v in row { *v = *v * f }`
+#[total]
+fn times_all(row: &mut Vec<Ivl>, f: Ivl) -> Option<()>
+    ensures { result ≡ Some tt → specs.TimesAll row.old f row.new }
+{
+    for i in 0..row.len() {
+        let v = *row.get(i)?;
+        store(row, i, v * f)?;
+    }
+    Some(())
+}
+
+/// `derivs_over`: the B-splines of the span, and in the row `k - 1` their derivatives of the order `k`.
+#[total]
+fn derivs_over<level l>(kv: &KnotVector, span: usize, u: Ivl, order: usize) -> Option<(Vec<Ivl>, Vec<Vec<Ivl>>)>
+where l >= 1, logic l,
+    requires { specs.KnotsWell kv.now }
+    requires { 1 ≤ kv.now.degree × kv.now.degree ≤ 31 }
+    requires { order ≤ 9 }
+    ensures made { (n : _) → (d : _) → result ≡ Some (n, d) → specs.DerivsOf kv.now span u order n d }
+{
+    let ndu = table(kv, span, u)?;
+    let p = kv.degree();
+    let zero = Ivl::from(ZERO);
+    let mut n0 = Vec::new();
+    for j in 0..=p {
+        n0.push(at(&ndu, j, p)?);
+    }
+    let mut nd = vec![vec![zero; p + 1]; order];
+    let top = p.min(order);
+    for r in 0..=p {
+        let mut s1 = vec![zero; p + 1];
+        let mut s2 = vec![zero; p + 1];
+        store(&mut s1, 0, Ivl::from(ONE))?;
+        for k in 1..=top {
+            let d = turn_row(&ndu, p, r, k, &s1, &mut s2)?;
+            put(&mut nd, k - 1, r, d)?;
+            core::mem::swap(&mut s1, &mut s2);
+        }
+    }
+    let mut factor = p;
+    for k in 0..top {
+        let f = Ivl::from(<usize as FloatCast<Real>>::cast(factor));
+        times_all(nd.get_mut(k)?, f)?;
+        factor = factor.checked_mul(p - (k + 1))?;
+    }
+    Some((n0, nd))
+}
+
 /// THE NAMED PREMISE ON THE CODE, AND IT IS OPEN: `NurbsCurve::jet_over` (crates/scx-nurbs/src/eval_over.rs), with `pieces`, `jet_span`, `derivs_over` and `centred`. Its ranges
 /// hold the point and the derivatives of the orders 1 to `order`, from both sides of each knot inside the range.
 pub trait Evaluator<level l>
