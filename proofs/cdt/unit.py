@@ -186,8 +186,6 @@ UNIT = Unit(
         " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
         "`Lenient::Yes`: which of two segments that cross stays. A part is absent only if a side with marks crosses it, and each side with marks"
         " is on a segment of the input",
-        "`Triangulation::split`: that `CdtError::Crossing` comes only when a side with marks crosses one of the two parts."
-        " For `split`, the contract says only that the triangulation is not lenient",
         "The budget: how many units a call uses. The contracts say that the units left do not become more,"
         " and that `Exhausted` comes only when the counter of the budget is above its limit after the call",
         "`triangulate`: that the order of the points and of the segments does not change the triangles",
