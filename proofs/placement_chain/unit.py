@@ -139,17 +139,17 @@ UNIT = Unit(
     complete=("chain", "search"),
     not_proved=(
         "`effects`, the error `TooLarge`: the clause `cause` refuses a wrong `TooLarge` only for the measures, links and"
-        " values of the clause `enough`: usual directions and a limit of the sizes. For larger numbers, the contract accepts"
-        " `TooLarge` for each value, also where the ends of the true reading are finite",
-        "`effects`, the width of the value for `Angle`: `Trig::atan2` promises no width, thus the contract accepts a value"
-        " that is finite and too wide, if it holds the exact result. It thus also accepts a wrong `NoSlope` for `Angle`",
-        "`effects`, the width of the effects for `Angle`: the contract accepts effects that are finite and too wide, if they"
-        " hold the slopes of the exact result. The same is true for `Distance` and `AxisOffset` where the exact result is"
-        " too small for the conditions `LongEnough` and `OffsetEnough` of the clause `spread`. The limit for `AxisOffset`"
-        " grows as 8^n for n links, thus it refuses few wide effects of a long chain",
+        " values of the clause `enough`: usual directions, and for `Along` each count of links and numbers up to 2^446. For the other"
+        " measures, 4^(n + 1) times the numbers must stay below 2^180, thus the contract accepts `TooLarge` for each value of a"
+        " chain with more than 88 links. The proof lets each size grow by the factor 4 for each link, and the gradient of"
+        " `AxisOffset` has products of four such sizes. A better limit needs the exact sizes of the point and of the direction",
+        "`effects`, the width of the effects where the exact result is too near a kink for the conditions `LongEnough`,"
+        " `OffsetEnough` and `AngleEnough` of the clause `spread`: the contract accepts effects that are finite and too wide, if"
+        " they hold the slopes of the exact result. The limit for `AxisOffset` grows as 2^n n^4 for n links. In measurements, the"
+        " effects are much narrower than this limit, thus the clause refuses few wide effects of a long chain",
         "`effects`, the width of the value and of the effects for a chain that does not meet the condition `IsFine` of the"
         " clauses `narrow`, `spread` and `slope`: the contract accepts each finite width. The condition limits the sizes and"
         " the widths of the prepared links. `is_fine` in `specs/Callers.antt` gives it for a chain of `Chain::new`, for usual axes"
-        " and explicit limits of the sizes. The measure `Angle` does not meet it",
+        " and explicit limits of the sizes",
     ),
 )

@@ -5,13 +5,16 @@
 //! the exact ones.
 //! `specs/Best.antt` says that no line and no plane is better than the fitted one, but for an explicit error (`fit_error`).
 //! `specs/Directions.antt` gives the angle to an exact best direction. The lemmas `best_is_near` and `plane_is_near` in
-//! `specs/BestFits.antt` give it from the contracts. A part of the error of the solver does not follow the size of the points: for points about
-//! 1e-7 apart, the error is larger than the scatter matrix, and the code can report a wrong direction.
-//! The rounding of the scatter matrix is relative to the spread of the points. Only the rounding of the centroid grows with the largest
-//! coordinate `M`: it adds n (2^-52 n M)² to the limit for `n` points.
-//! The eigenvector solver settles in its 50 sweeps for each set with a scatter matrix of at most 2^24, for example for `n` points with 3 n M² of
-//! at most 2^23. For a larger set the promises on the best line and the best plane have the case that it did not settle.
-//! `specs/Witness.antt` has examples of usual input for the premises of these promises, and wrong directions that they refuse.
+//! `specs/BestFits.antt` give it from the contracts.
+//! `specs/Enlarging.antt` says that `enlarged` multiplies a small scatter matrix by one power of two, and that no product is rounded.
+//! `scatter_magnified` in `lemmas/Magnify.antt` gives it for any points. Thus the error of the solver is relative to the spread of the points
+//! for each size of the set. The rounding of the scatter matrix is also relative to the spread. Only the rounding of the centroid grows with
+//! the largest coordinate `M`: it adds n (2^-52 n M)² to the limit for `n` points.
+//! The eigenvector solver settles in its 50 sweeps for each set of at most 2^32 points with coordinates of at most 2^200, with the enlarged
+//! matrix and with the matrix that the code does not change (`always_settles` in `lemmas/Fitted.antt`). The promises on the best line and
+//! the best plane are for these sets. They have the case that the solver did not settle only for a set outside this range.
+//! `specs/Witness.antt` has examples of usual input for the premises of these promises, and wrong results that they refuse: a wrong direction, a
+//! wrong normal, an error for a finite scatter matrix, and a small matrix that is not enlarged.
 
 #![targets("x86_64-linux")]
 
@@ -144,6 +147,35 @@ fn scatter(points: &[Point3], c: Point3) -> Result<Matrix>
     Ok(m)
 }
 
+/// `m` times a power of two when its trace is below 1, else `m`. The eigenvectors stay the
+/// same: the products are exact, but digits that an entry lost as a subnormal stay lost. The new
+/// trace is in [1, 2); it can be less for a subnormal trace, and is 0 where every square is.
+///
+/// The eigen solve has absolute limits: it stops when the off-diagonal sum is below
+/// `SM_EFF_ZERO`, and it drops entries near 1e-14. They are too large for the matrix of a
+/// small set.
+#[total]
+fn enlarged(mut m: Matrix) -> Result<Matrix>
+    // The subtraction cannot overflow: a trace below 1 has no sign.
+    requires { specs.Steady m }
+    ensures enlarged { specs.Enlarges m result }
+    // The factor is a power of two, and no product is rounded. The new trace is in [1, 2), or below 2 for a subnormal trace.
+    ensures power { specs.Magnifies m result }
+{
+    // a sum of squares: not negative
+    let trace = m.at(0, 0)? + m.at(1, 1)? + m.at(2, 2)?;
+    if trace < 1.0 {
+        // 2^-e for a trace in [2^e, 2^(e + 1)), 2^1023 for a subnormal trace or 0
+        let factor = MaybeNan::new(f64::from_bits((2046 - (trace.to_bits() >> 52)) << 52));
+        for row in 0..3 {
+            for col in 0..3 {
+                m.set_at(row, col, m.at(row, col)? * factor)?;
+            }
+        }
+    }
+    Ok(m)
+}
+
 /// The unit eigenvector, `(0, 0, 1)` for a vanishing one (upstream's ignored `Unitize`).
 #[total]
 fn unit_or_z(v: Vec3) -> UnitVec3
@@ -175,7 +207,7 @@ fn line_fit(points: &[Point3], tol_3d: Real) -> Result<(LineFit, Option<[Vec3; 3
         };
         return Ok((line, None));
     }
-    let (_, vectors) = scatter(points, point)?.compute_3x3_eigen_vectors()?;
+    let (_, vectors) = enlarged(scatter(points, point)?)?.compute_3x3_eigen_vectors()?;
     let [_, _, largest] = vectors;
     // largest eigenvalue
     let direction = unit_or_z(largest);
@@ -203,7 +235,15 @@ fn line_fit(points: &[Point3], tol_3d: Real) -> Result<(LineFit, Option<[Vec3; 3
 }
 
 /// The least-squares line through `points` and whether they all lie within `tol_3d` of it
-/// (`smgu_BestFitLineToPoints`).
+/// (`smgu_BestFitLineToPoints`). The direction of a small set is as accurate as that of the
+/// same set at unit size, down to about 1e-154. Below that the squares are subnormal and lose
+/// digits, and the direction with them; from about 1e-162 they are all 0.
+///
+/// # Errors
+/// The eigen solve's, when an entry of the matrix is not finite (non-finite points, or squares
+/// that overflow). Running out of sweeps is no error: the solver's last state is then the
+/// answer, and it can be wrong. That is known only where the entries are finite and an
+/// eigenvalue is not, for sets of about 7e153 to 1e154.
 #[total]
 pub fn best_fit_line(points: &[Point3], tol_3d: Real) -> Result<LineFit>
     ensures { specs.BestLine points.now tol_3d result }
@@ -234,7 +274,15 @@ pub struct PlaneFit {
 
 /// The least-squares plane through `points` and whether they all lie within `tol_3d` of it
 /// (`smgu_BestFitPlaneToPoints`): the smallest-eigenvalue eigenvector of the scatter
-/// matrix.
+/// matrix. The normal of a small set is as accurate as that of the same set at unit size, down
+/// to about 1e-154. Below that the squares are subnormal and lose digits, and the normal with
+/// them; from about 1e-162 they are all 0.
+///
+/// # Errors
+/// The eigen solve's, when an entry of the matrix is not finite (non-finite points, or squares
+/// that overflow). Running out of sweeps is no error: the solver's last state is then the
+/// answer, and it can be wrong. That is known only where the entries are finite and an
+/// eigenvalue is not, for sets of about 7e153 to 1e154.
 #[total]
 pub fn best_fit_plane(points: &[Point3], tol_3d: Real) -> Result<PlaneFit>
     ensures { specs.BestPlane points.now tol_3d result }
