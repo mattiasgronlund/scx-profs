@@ -1,0 +1,626 @@
+-- `is_zero`: a true answer is a length below `|tol|`, and a false answer is a length that is not below `|tol|`, with the margins of the roundings.
+-- The comment in Rust says "shorter than `tol`". That is true only with these margins, for a finite `tol` from 2^-500 to 2^510 in size.
+-- The examples at the end show each case where the comment is not true.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ◌^◌
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.vectors.specs.Contracts use FiniteV, FiniteV2
+from Rattle.vectors.specs.Formulas use length_squared, length_squared2, one, zero
+from Rattle.vectors.specs.Lemmas.Finite use finite_product, finite_sum, made_val
+from Rattle.vectors.specs.Planar use shorter2
+from Rattle.vectors.specs.Promises use square_of
+from Rattle.vectors.specs.Space use is_shorter
+from Rattle.vectors.types use Vec2, Vec3
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, down, fin, inf, lt, nan, of_bits, round, up, with_sign
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use add_made, add_val, lt_iff, mul_made, mul_val
+from RattleFloats.Proofs.Rounding use fl_error, fl_nonneg
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, val
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from reals.Solver.Ring use cond_ind
+from std.Bool use Bool, false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- The exact square of the length in the plane.
+abbrev pub square_of2 : Vec2 Float → ℚ
+square_of2 v = val v.x * val v.x + val v.y * val v.y
+
+-- The range of `tol`: finite, and from 2^-500 to 2^510 in size. The sign has no effect.
+abbrev pub Usual : Float → Type 0
+Usual tol = IsFinite tol × (1 // (2 ^ 500) ≤ abs (val tol)) × (abs (val tol) ≤ nat (2 ^ 510))
+
+-- The margins: 9/4 of 2^-53 in space, and 7/4 of 2^-53 in the plane.
+abbrev pub margin3 : ℚ
+margin3 = 9 // (2 ^ 55)
+
+abbrev pub margin2 : ℚ
+margin2 = 7 // (2 ^ 55)
+
+-- The length whose square is `s` is below, or not below, the part `k` of `|t|`.
+abbrev pub Below : ℚ → ℚ → ℚ → Type 0
+Below s k t = s < (k * abs t) * (k * abs t)
+
+abbrev pub NotBelow : ℚ → ℚ → ℚ → Type 0
+NotBelow s k t = (k * abs t) * (k * abs t) ≤ s
+
+-- The float square.
+abbrev squared : Float → Float
+squared x = Ops.◌*◌ x x
+
+-- ---- A sum of squares is not below 0 as a float
+
+Plus : Float → Type 0
+Plus (fin s _ _) = s ≡ false
+Plus (inf s) = s ≡ false
+Plus (nan _ _ _) = Unit
+
+plus_sign : (r : Float) → Plus (with_sign false r)
+unfolding Plus
+plus_sign (fin _ _ _) = refl
+plus_sign (inf _) = refl
+plus_sign (nan _ _ _) = tt
+
+plus_round : (a c : _) → Plus (round binary64 false a c)
+plus_round a c = subst Plus (with_sign-round false binary64 false a c) (plus_sign (round binary64 false a c))
+
+plus_square : (x : Float) → Plus (Ops.◌*◌ x x)
+unfolding Plus
+plus_square (nan _ _ _) = tt
+plus_square (inf false) = refl
+plus_square (inf true) = refl
+plus_square (fin false m e) = plus_round (N.◌*◌ (N.◌*◌ m (up e)) (N.◌*◌ m (up e))) (N.◌*◌ (down e) (down e))
+plus_square (fin true m e) = plus_round (N.◌*◌ (N.◌*◌ m (up e)) (N.◌*◌ m (up e))) (N.◌*◌ (down e) (down e))
+
+plus_sum : (x y : Float) → Plus x → Plus y → Plus (Ops.◌+◌ x y)
+unfolding Plus
+plus_sum (nan _ _ _) _ _ _ = tt
+plus_sum (inf false) (nan _ _ _) _ _ = tt
+plus_sum (inf false) (inf false) _ _ = refl
+plus_sum (inf false) (inf true) _ h = absurd (false≢true (sym h))
+plus_sum (inf false) (fin _ _ _) _ _ = refl
+plus_sum (inf true) _ h _ = absurd (false≢true (sym h))
+plus_sum (fin _ _ _) (nan _ _ _) _ _ = tt
+plus_sum (fin _ _ _) (inf _) _ h = h
+plus_sum (fin false m e) (fin false n d) _ _ =
+    plus_round (N.◌+◌ (N.◌*◌ (N.◌*◌ m (up e)) (down d)) (N.◌*◌ (N.◌*◌ n (up d)) (down e))) (N.◌*◌ (down e) (down d))
+plus_sum (fin true _ _) (fin _ _ _) h _ = absurd (false≢true (sym h))
+plus_sum (fin false _ _) (fin true _ _) _ h = absurd (false≢true (sym h))
+
+finite_low : (s t : Float) → Plus s → lt s t ≡ true → IsFinite s
+unfolding Plus
+finite_low (fin _ _ _) _ _ _ = tt
+finite_low (nan _ _ _) _ _ h = absurd (false≢true h)
+finite_low (inf true) _ p _ = absurd (false≢true (sym p))
+finite_low (inf false) (nan _ _ _) _ h = absurd (false≢true h)
+finite_low (inf false) (inf false) _ h = absurd (false≢true h)
+finite_low (inf false) (inf true) _ h = absurd (false≢true h)
+finite_low (inf false) (fin _ _ _) _ h = absurd (false≢true h)
+
+-- A true answer needs finite components, for each `tol`.
+pub zero_finite : (v : Vec3 Float) (tol : Float) → is_shorter v tol ≡ true → FiniteV v × IsFinite (length_squared v)
+zero_finite v tol yes_it =
+    let X = plus_square v.x in
+    let finite = finite_low (length_squared v) _ (plus_sum _ _ (plus_sum _ _ X (plus_square v.y)) (plus_square v.z)) yes_it in
+    let (P, Z) = finite_sum _ _ finite in
+    let (A, B) = finite_sum _ _ P in
+    (((finite_product _ _ A).0, (finite_product _ _ B).0, (finite_product _ _ Z).0), finite)
+
+pub zero_finite2 : (v : Vec2 Float) (tol : Float) → shorter2 v tol ≡ true → FiniteV2 v × IsFinite (length_squared2 v)
+zero_finite2 v tol yes_it =
+    let finite = finite_low (length_squared2 v) _ (plus_sum _ _ (plus_square v.x) (plus_square v.y)) yes_it in
+    let (A, B) = finite_sum _ _ finite in
+    (((finite_product _ _ A).0, (finite_product _ _ B).0), finite)
+
+-- ---- One rounding of a number that is not below 0
+
+
+near : (x : ℚ) → 𝟘 ≤ x → (𝟘 ≤ fl binary64 x) × (fl binary64 x ≤ x + 1 // (2 ^ 53) * x + 1 // (2 ^ 1075)) × (x ≤ fl binary64 x + 1 // (2 ^ 53) * x + 1 // (2 ^ 1075))
+near x low =
+    let (a, b) = fl_error binary64 x in
+    let same = Order.abs_of_nonneg ℚ_algebra x low in
+    (fl_nonneg binary64 x low, lin (a & same) (reify atom) unfold follows in tt, lin (b & same) (reify atom) unfold follows in tt)
+
+square_abs : (t : ℚ) → abs t * abs t ≡ t * t
+square_abs t = sym (Order.abs-mul ℚ_algebra t t) ∙ Order.abs_of_nonneg ℚ_algebra _ (Order.square_nonneg ℚ_algebra t)
+
+-- ---- The numbers behind the test
+
+less3 : (x y z t : ℚ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ z → 1 // (2 ^ 1000) ≤ t
+    → fl binary64 (fl binary64 (fl binary64 x + fl binary64 y) + fl binary64 z) < fl binary64 t
+    → x + y + z < (𝟙 + margin3) * (𝟙 + margin3) * t
+less3 x y z t x0 y0 z0 some less =
+    let (a0, _, a) = near x x0 in
+    let (b0, _, b) = near y y0 in
+    let (c0, _, c) = near z z0 in
+    let (d0, _, d) = near (fl binary64 x + fl binary64 y) (lin (a0 & b0) (reify atom) unfold follows in tt) in
+    let (_, _, e) = near (fl binary64 (fl binary64 x + fl binary64 y) + fl binary64 z) (lin (c0 & d0) (reify atom) unfold follows in tt) in
+    let (_, f, _) = near t (lin some (reify atom) unfold follows in tt) in
+    lin (a & b & c & d & e & f & less & some & x0 & y0 & z0) (reify atom) unfold follows in tt
+
+more3 : (x y z t : ℚ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ z → 1 // (2 ^ 1000) ≤ t
+    → fl binary64 t ≤ fl binary64 (fl binary64 (fl binary64 x + fl binary64 y) + fl binary64 z)
+    → (𝟙 - margin3) * (𝟙 - margin3) * t ≤ x + y + z
+more3 x y z t x0 y0 z0 some more =
+    let (a0, a, _) = near x x0 in
+    let (b0, b, _) = near y y0 in
+    let (c0, c, _) = near z z0 in
+    let (d0, d, _) = near (fl binary64 x + fl binary64 y) (lin (a0 & b0) (reify atom) unfold follows in tt) in
+    let (_, e, _) = near (fl binary64 (fl binary64 x + fl binary64 y) + fl binary64 z) (lin (c0 & d0) (reify atom) unfold follows in tt) in
+    let (_, _, f) = near t (lin some (reify atom) unfold follows in tt) in
+    lin (a & b & c & d & e & f & more & some & x0 & y0 & z0) (reify atom) unfold follows in tt
+
+less2 : (x y t : ℚ) → 𝟘 ≤ x → 𝟘 ≤ y → 1 // (2 ^ 1000) ≤ t
+    → fl binary64 (fl binary64 x + fl binary64 y) < fl binary64 t
+    → x + y < (𝟙 + margin2) * (𝟙 + margin2) * t
+less2 x y t x0 y0 some less =
+    let (a0, _, a) = near x x0 in
+    let (b0, _, b) = near y y0 in
+    let (_, _, d) = near (fl binary64 x + fl binary64 y) (lin (a0 & b0) (reify atom) unfold follows in tt) in
+    let (_, f, _) = near t (lin some (reify atom) unfold follows in tt) in
+    lin (a & b & d & f & less & some & x0 & y0) (reify atom) unfold follows in tt
+
+more2 : (x y t : ℚ) → 𝟘 ≤ x → 𝟘 ≤ y → 1 // (2 ^ 1000) ≤ t
+    → fl binary64 t ≤ fl binary64 (fl binary64 x + fl binary64 y)
+    → (𝟙 - margin2) * (𝟙 - margin2) * t ≤ x + y
+more2 x y t x0 y0 some more =
+    let (a0, a, _) = near x x0 in
+    let (b0, b, _) = near y y0 in
+    let (_, d, _) = near (fl binary64 x + fl binary64 y) (lin (a0 & b0) (reify atom) unfold follows in tt) in
+    let (_, _, f) = near t (lin some (reify atom) unfold follows in tt) in
+    lin (a & b & d & f & more & some & x0 & y0) (reify atom) unfold follows in tt
+
+-- ---- The square of `tol`
+
+square_low : (t : ℚ) → 𝟘 ≤ t * t
+square_low = Order.square_nonneg ℚ_algebra
+
+size : (q : ℚ) → 𝟘 ≤ q → q ≤ nat (2 ^ 1020) → abs q ≤ nat (2 ^ 1020)
+size q low high = Order.abs-≤ ℚ_algebra _ _ high (lin (low & //_nonneg (2 ^ 1020) 1) (reify atom) unfold follows in tt)
+
+tol_square : (tol : Float) → Usual tol
+    → IsFinite (squared tol) × (val (squared tol) ≡ fl binary64 (val tol * val tol)) × (1 // (2 ^ 1000) ≤ val tol * val tol) × (val tol * val tol ≤ nat (2 ^ 1020))
+tol_square tol (finite, some, most) =
+    let a = abs (val tol) in
+    let same = square_abs (val tol) in
+    let low : 1 // (2 ^ 1000) ≤ val tol * val tol =
+      lin (same & some ✕ some & some) (reify atom) unfold follows in tt in
+    let high : val tol * val tol ≤ nat (2 ^ 1020) =
+      lin (same & most ✕ most & most ✕ Order.abs_nonneg ℚ_algebra (val tol) & Order.abs_nonneg ℚ_algebra (val tol) & most) (reify atom) unfold follows in tt in
+    let (P, is) = mul_val binary64 tol tol finite finite (in_range _ (size _ (square_low (val tol)) high)) in
+    (P, is, low, high)
+
+-- ---- The laws
+
+-- A true answer: the exact length is below `(1 + 9/4 * 2^-53) * |tol|`.
+pub zero_is_short : (v : Vec3 Float) (tol : Float) → Usual tol → is_shorter v tol ≡ true → Below (square_of v) (𝟙 + margin3) (val tol)
+zero_is_short v tol usual yes_it =
+    let ((X, Y, Z), S) = zero_finite v tol yes_it in
+    let (T, T_is, some, _) = tol_square tol usual in
+    let (P, C) = finite_sum _ _ S in
+    let (A, B) = finite_sum _ _ P in
+    let a = made_val _ _ (mul_made binary64 v.x v.x X X) A in
+    let b = made_val _ _ (mul_made binary64 v.y v.y Y Y) B in
+    let c = made_val _ _ (mul_made binary64 v.z v.z Z Z) C in
+    let p = made_val _ _ (add_made binary64 _ _ A B) P ∙ ap₂ (λ m n. fl binary64 (m + n)) a b in
+    let s = made_val _ _ (add_made binary64 _ _ P C) S ∙ ap₂ (λ m n. fl binary64 (m + n)) p c in
+    let less = (lt_iff _ _ S T).0 (T_of_true _ yes_it) in
+    lin (less3 _ _ _ _ (square_low (val v.x)) (square_low (val v.y)) (square_low (val v.z)) some (subst₂ ◌<◌ s T_is less) & square_abs (val tol)) (reify atom) unfold follows in tt
+
+-- A false answer for finite components: the exact length is at least `(1 - 9/4 * 2^-53) * |tol|`.
+pub not_zero_is_long : (v : Vec3 Float) (tol : Float) → FiniteV v → Usual tol → is_shorter v tol ≡ false → NotBelow (square_of v) (𝟙 - margin3) (val tol)
+not_zero_is_long v tol (X, Y, Z) usual no_it = elim (≤_dec (((𝟙 - margin3) * abs (val tol)) * ((𝟙 - margin3) * abs (val tol))) (square_of v)) [
+  | inl h ↦ h
+  | inr h ↦
+      let (T, T_is, some, most) = tol_square tol usual in
+      let x0 = square_low (val v.x) in
+      let y0 = square_low (val v.y) in
+      let z0 = square_low (val v.z) in
+      let under : square_of v ≤ (𝟙 - 4 // (2 ^ 53)) * nat (2 ^ 1020) = lin (h & square_abs (val tol) & most & some) (reify atom) unfold follows in tt in
+      let (a0, a1, _) = near _ x0 in
+      let (b0, b1, _) = near _ y0 in
+      let (c0, c1, _) = near _ z0 in
+      let (A, a) = mul_val binary64 v.x v.x X X (in_range _ (size _ x0 (lin (under & y0 & z0) (reify atom) unfold follows in tt))) in
+      let (B, b) = mul_val binary64 v.y v.y Y Y (in_range _ (size _ y0 (lin (under & x0 & z0) (reify atom) unfold follows in tt))) in
+      let (C, c) = mul_val binary64 v.z v.z Z Z (in_range _ (size _ z0 (lin (under & x0 & y0) (reify atom) unfold follows in tt))) in
+      let sum0 : 𝟘 ≤ val (squared v.x) + val (squared v.y) = lin (a & b & a0 & b0) (reify atom) unfold follows in tt in
+      let (P, p) = add_val binary64 (squared v.x) (squared v.y) A B (in_range _ (size _ sum0 (lin (a & b & a1 & b1 & under & x0 & y0 & z0) (reify atom) unfold follows in tt))) in
+      let (p0, p1, _) = near _ sum0 in
+      let (S, s) = add_val binary64 (Ops.◌+◌ (squared v.x) (squared v.y)) (squared v.z) P C (in_range _ (size _ (lin (p & p0 & c & c0) (reify atom) unfold follows in tt)
+            (lin (p & p1 & c & c1 & a & b & a1 & b1 & under & x0 & y0 & z0) (reify atom) unfold follows in tt))) in
+      let whole = s ∙ ap₂ (λ m n. fl binary64 (m + n)) (p ∙ ap₂ (λ m n. fl binary64 (m + n)) a b) c in
+      elim (≤_dec (val (squared tol)) (val (length_squared v))) [
+        | inl more ↦ lin (more3 _ _ _ _ x0 y0 z0 some (subst₂ ◌≤◌ T_is whole more) & square_abs (val tol)) (reify atom) unfold follows in tt
+        | inr less ↦ absurd (false≢true (sym no_it ∙ true_of_T _ ((lt_iff _ _ S T).1 less)))
+      ]
+]
+
+-- The same in the plane, with 7/4 of 2^-53.
+pub zero_is_short2 : (v : Vec2 Float) (tol : Float) → Usual tol → shorter2 v tol ≡ true → Below (square_of2 v) (𝟙 + margin2) (val tol)
+zero_is_short2 v tol usual yes_it =
+    let ((X, Y), P) = zero_finite2 v tol yes_it in
+    let (T, T_is, some, _) = tol_square tol usual in
+    let (A, B) = finite_sum _ _ P in
+    let a = made_val _ _ (mul_made binary64 v.x v.x X X) A in
+    let b = made_val _ _ (mul_made binary64 v.y v.y Y Y) B in
+    let p = made_val _ _ (add_made binary64 _ _ A B) P ∙ ap₂ (λ m n. fl binary64 (m + n)) a b in
+    let less = (lt_iff _ _ P T).0 (T_of_true _ yes_it) in
+    lin (less2 _ _ _ (square_low (val v.x)) (square_low (val v.y)) some (subst₂ ◌<◌ p T_is less) & square_abs (val tol)) (reify atom) unfold follows in tt
+
+pub not_zero_is_long2 : (v : Vec2 Float) (tol : Float) → FiniteV2 v → Usual tol → shorter2 v tol ≡ false → NotBelow (square_of2 v) (𝟙 - margin2) (val tol)
+not_zero_is_long2 v tol (X, Y) usual no_it = elim (≤_dec (((𝟙 - margin2) * abs (val tol)) * ((𝟙 - margin2) * abs (val tol))) (square_of2 v)) [
+  | inl h ↦ h
+  | inr h ↦
+      let (T, T_is, some, most) = tol_square tol usual in
+      let x0 = square_low (val v.x) in
+      let y0 = square_low (val v.y) in
+      let under : square_of2 v ≤ (𝟙 - 3 // (2 ^ 53)) * nat (2 ^ 1020) = lin (h & square_abs (val tol) & most & some) (reify atom) unfold follows in tt in
+      let (a0, a1, _) = near _ x0 in
+      let (b0, b1, _) = near _ y0 in
+      let (A, a) = mul_val binary64 v.x v.x X X (in_range _ (size _ x0 (lin (under & y0) (reify atom) unfold follows in tt))) in
+      let (B, b) = mul_val binary64 v.y v.y Y Y (in_range _ (size _ y0 (lin (under & x0) (reify atom) unfold follows in tt))) in
+      let (P, p) = add_val binary64 (squared v.x) (squared v.y) A B (in_range _ (size _ (lin (a & b & a0 & b0) (reify atom) unfold follows in tt)
+            (lin (a & b & a1 & b1 & under & x0 & y0) (reify atom) unfold follows in tt))) in
+      let whole = p ∙ ap₂ (λ m n. fl binary64 (m + n)) a b in
+      elim (≤_dec (val (squared tol)) (val (length_squared2 v))) [
+        | inl more ↦ lin (more2 _ _ _ x0 y0 some (subst₂ ◌≤◌ T_is whole more) & square_abs (val tol)) (reify atom) unfold follows in tt
+        | inr less ↦ absurd (false≢true (sym no_it ∙ true_of_T _ ((lt_iff _ _ P T).1 less)))
+      ]
+]
+
+-- The sign of `tol` has no effect, for each `tol`.
+square_even : (t : Float) → squared (F.neg t) ≡ squared t
+square_even (nan _ _ _) = refl
+square_even (inf false) = refl
+square_even (inf true) = refl
+square_even (fin false _ _) = refl
+square_even (fin true _ _) = refl
+
+pub sign_free : (v : Vec3 Float) (tol : Float) → is_shorter v (F.neg tol) ≡ is_shorter v tol
+sign_free v tol = ap (lt (length_squared v)) (square_even tol)
+
+pub sign_free2 : (v : Vec2 Float) (tol : Float) → shorter2 v (F.neg tol) ≡ shorter2 v tol
+sign_free2 v tol = ap (lt (length_squared2 v)) (square_even tol)
+
+-- ---- Numbers that fulfil the conditions, with both answers
+
+usual_one : Usual one
+unfolding val
+usual_one =
+    let is : abs (val one) ≡ 𝟙 = Order.abs_of_nonneg ℚ_algebra (val one) (//_nonneg 1 1) in
+    (tt, lin is (reify atom) unfold follows in tt, lin is (reify atom) unfold follows in tt)
+
+-- (0.5, 0, 0) and 1: true.
+abbrev pub sample_short-vector : Vec3 Float
+sample_short-vector = record { x = of_bits binary64 4602678819172646912; y = of_bits binary64 0; z = of_bits binary64 0 }
+
+abbrev pub sample_short-tol : Float
+sample_short-tol = of_bits binary64 4607182418800017408
+
+pub sample_short : (is_shorter sample_short-vector sample_short-tol ≡ true) × (square_of sample_short-vector < val sample_short-tol * val sample_short-tol)
+unfolding tests val
+sample_short = (sample_short-answer, sample_short-size)
+  where
+    sample_short-answer : is_shorter sample_short-vector sample_short-tol ≡ true
+    sample_short-answer = refl
+    sample_short-size : square_of sample_short-vector < val sample_short-tol * val sample_short-tol
+    sample_short-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- (1, 1, 1) and 1: false.
+abbrev pub sample_long-vector : Vec3 Float
+sample_long-vector = record { x = of_bits binary64 4607182418800017408; y = of_bits binary64 4607182418800017408; z = of_bits binary64 4607182418800017408 }
+
+abbrev pub sample_long-tol : Float
+sample_long-tol = of_bits binary64 4607182418800017408
+
+pub sample_long : (is_shorter sample_long-vector sample_long-tol ≡ false) × (val sample_long-tol * val sample_long-tol < square_of sample_long-vector)
+unfolding tests val
+sample_long = (sample_long-answer, sample_long-size)
+  where
+    sample_long-answer : is_shorter sample_long-vector sample_long-tol ≡ false
+    sample_long-answer = refl
+    sample_long-size : val sample_long-tol * val sample_long-tol < square_of sample_long-vector
+    sample_long-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- (0.5, 0) and 1: true.
+abbrev pub sample_short2-vector : Vec2 Float
+sample_short2-vector = record { x = of_bits binary64 4602678819172646912; y = of_bits binary64 0 }
+
+abbrev pub sample_short2-tol : Float
+sample_short2-tol = of_bits binary64 4607182418800017408
+
+pub sample_short2 : (shorter2 sample_short2-vector sample_short2-tol ≡ true) × (square_of2 sample_short2-vector < val sample_short2-tol * val sample_short2-tol)
+unfolding tests val
+sample_short2 = (sample_short2-answer, sample_short2-size)
+  where
+    sample_short2-answer : shorter2 sample_short2-vector sample_short2-tol ≡ true
+    sample_short2-answer = refl
+    sample_short2-size : square_of2 sample_short2-vector < val sample_short2-tol * val sample_short2-tol
+    sample_short2-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- (1, 1) and 1: false.
+abbrev pub sample_long2-vector : Vec2 Float
+sample_long2-vector = record { x = of_bits binary64 4607182418800017408; y = of_bits binary64 4607182418800017408 }
+
+abbrev pub sample_long2-tol : Float
+sample_long2-tol = of_bits binary64 4607182418800017408
+
+pub sample_long2 : (shorter2 sample_long2-vector sample_long2-tol ≡ false) × (val sample_long2-tol * val sample_long2-tol < square_of2 sample_long2-vector)
+unfolding tests val
+sample_long2 = (sample_long2-answer, sample_long2-size)
+  where
+    sample_long2-answer : shorter2 sample_long2-vector sample_long2-tol ≡ false
+    sample_long2-answer = refl
+    sample_long2-size : val sample_long2-tol * val sample_long2-tol < square_of2 sample_long2-vector
+    sample_long2-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+pub sample_short_law : Below (square_of sample_short-vector) (𝟙 + margin3) (val one)
+sample_short_law = zero_is_short sample_short-vector one usual_one sample_short.0
+
+pub sample_long_law : NotBelow (square_of sample_long-vector) (𝟙 - margin3) (val one)
+sample_long_law = not_zero_is_long sample_long-vector one (tt, tt, tt) usual_one sample_long.0
+
+pub sample_short_law2 : Below (square_of2 sample_short2-vector) (𝟙 + margin2) (val one)
+sample_short_law2 = zero_is_short2 sample_short2-vector one usual_one sample_short2.0
+
+pub sample_long_law2 : NotBelow (square_of2 sample_long2-vector) (𝟙 - margin2) (val one)
+sample_long_law2 = not_zero_is_long2 sample_long2-vector one (tt, tt) usual_one sample_long2.0
+
+-- ---- Where "shorter than `tol`" is not true
+
+-- The squares underflow: (1.5e-162, ..) is longer than 1.6e-162, but the answer is true.
+abbrev pub lost_squares-vector : Vec3 Float
+lost_squares-vector = record { x = of_bits binary64 2185820611593923081; y = of_bits binary64 2185820611593923081; z = of_bits binary64 2185820611593923081 }
+
+abbrev pub lost_squares-tol : Float
+lost_squares-tol = of_bits binary64 2186225837723696615
+
+pub lost_squares : (is_shorter lost_squares-vector lost_squares-tol ≡ true) × (val lost_squares-tol * val lost_squares-tol < square_of lost_squares-vector)
+unfolding tests val
+lost_squares = (lost_squares-answer, lost_squares-size)
+  where
+    lost_squares-answer : is_shorter lost_squares-vector lost_squares-tol ≡ true
+    lost_squares-answer = refl
+    lost_squares-size : val lost_squares-tol * val lost_squares-tol < square_of lost_squares-vector
+    lost_squares-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- The square of `tol` underflows: the vector 0 is shorter than 1e-170, but the answer is false.
+abbrev pub lost_tol-vector : Vec3 Float
+lost_tol-vector = record { x = of_bits binary64 0; y = of_bits binary64 0; z = of_bits binary64 0 }
+
+abbrev pub lost_tol-tol : Float
+lost_tol-tol = of_bits binary64 2063583882754760367
+
+pub lost_tol : (is_shorter lost_tol-vector lost_tol-tol ≡ false) × (square_of lost_tol-vector < val lost_tol-tol * val lost_tol-tol)
+unfolding tests val
+lost_tol = (lost_tol-answer, lost_tol-size)
+  where
+    lost_tol-answer : is_shorter lost_tol-vector lost_tol-tol ≡ false
+    lost_tol-answer = refl
+    lost_tol-size : square_of lost_tol-vector < val lost_tol-tol * val lost_tol-tol
+    lost_tol-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- The square of `tol` overflows: (1e200, 0, 0) is shorter than 1e300, but the answer is false.
+abbrev pub large_tol-vector : Vec3 Float
+large_tol-vector = record { x = of_bits binary64 7598952565167317594; y = of_bits binary64 0; z = of_bits binary64 0 }
+
+abbrev pub large_tol-tol : Float
+large_tol-tol = of_bits binary64 9094988921128908188
+
+pub large_tol : (is_shorter large_tol-vector large_tol-tol ≡ false) × (square_of large_tol-vector < val large_tol-tol * val large_tol-tol)
+unfolding tests val
+large_tol = (large_tol-answer, large_tol-size)
+  where
+    large_tol-answer : is_shorter large_tol-vector large_tol-tol ≡ false
+    large_tol-answer = refl
+    large_tol-size : square_of large_tol-vector < val large_tol-tol * val large_tol-tol
+    large_tol-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- An infinite `tol`: (1e200, 0, 0) has a finite length, but the answer is false.
+abbrev pub infinite_tol-vector : Vec3 Float
+infinite_tol-vector = record { x = of_bits binary64 7598952565167317594; y = of_bits binary64 0; z = of_bits binary64 0 }
+
+abbrev pub infinite_tol-tol : Float
+infinite_tol-tol = of_bits binary64 9218868437227405312
+
+pub infinite_tol : (is_shorter infinite_tol-vector infinite_tol-tol ≡ false)
+unfolding tests
+infinite_tol = refl
+
+-- A component that is NaN: false.
+abbrev pub nan_side-vector : Vec3 Float
+nan_side-vector = record { x = of_bits binary64 9221120237041090560; y = of_bits binary64 0; z = of_bits binary64 0 }
+
+abbrev pub nan_side-tol : Float
+nan_side-tol = of_bits binary64 4607182418800017408
+
+pub nan_side : (is_shorter nan_side-vector nan_side-tol ≡ false)
+unfolding tests
+nan_side = refl
+
+-- A `tol` that is NaN: false.
+abbrev pub nan_tol-vector : Vec3 Float
+nan_tol-vector = record { x = of_bits binary64 0; y = of_bits binary64 0; z = of_bits binary64 0 }
+
+abbrev pub nan_tol-tol : Float
+nan_tol-tol = of_bits binary64 9221120237041090560
+
+pub nan_tol : (is_shorter nan_tol-vector nan_tol-tol ≡ false)
+unfolding tests
+nan_tol = refl
+
+-- A `tol` below 0: no length is below -1, but the answer is true.
+abbrev pub negative_tol-vector : Vec3 Float
+negative_tol-vector = record { x = of_bits binary64 4602678819172646912; y = of_bits binary64 0; z = of_bits binary64 0 }
+
+abbrev pub negative_tol-tol : Float
+negative_tol-tol = of_bits binary64 13830554455654793216
+
+pub negative_tol : (is_shorter negative_tol-vector negative_tol-tol ≡ true)
+unfolding tests
+negative_tol = refl
+
+-- Near `tol`: the vector is longer than `tol`, but the answer is true.
+abbrev pub near_long-vector : Vec3 Float
+near_long-vector = record { x = of_bits binary64 4606308718829209466; y = of_bits binary64 4604891926734206988; z = of_bits binary64 4602775528645705381 }
+
+abbrev pub near_long-tol : Float
+near_long-tol = of_bits binary64 4608432748479717442
+
+pub near_long : (is_shorter near_long-vector near_long-tol ≡ true) × (val near_long-tol * val near_long-tol < square_of near_long-vector)
+unfolding tests val
+near_long = (near_long-answer, near_long-size)
+  where
+    near_long-answer : is_shorter near_long-vector near_long-tol ≡ true
+    near_long-answer = refl
+    near_long-size : val near_long-tol * val near_long-tol < square_of near_long-vector
+    near_long-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- Near `tol`: the vector is shorter than `tol`, but the answer is false.
+abbrev pub near_short-vector : Vec3 Float
+near_short-vector = record { x = of_bits binary64 4605077726803155356; y = of_bits binary64 4604918532177774992; z = of_bits binary64 4602950050589546462 }
+
+abbrev pub near_short-tol : Float
+near_short-tol = of_bits binary64 4608062031113626278
+
+pub near_short : (is_shorter near_short-vector near_short-tol ≡ false) × (square_of near_short-vector < val near_short-tol * val near_short-tol)
+unfolding tests val
+near_short = (near_short-answer, near_short-size)
+  where
+    near_short-answer : is_shorter near_short-vector near_short-tol ≡ false
+    near_short-answer = refl
+    near_short-size : square_of near_short-vector < val near_short-tol * val near_short-tol
+    near_short-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- The same in the plane.
+
+-- The squares underflow: (1.5e-162, ..) is longer than 1.6e-162, but the answer is true.
+abbrev pub lost_squares2-vector : Vec2 Float
+lost_squares2-vector = record { x = of_bits binary64 2185820611593923081; y = of_bits binary64 2185820611593923081 }
+
+abbrev pub lost_squares2-tol : Float
+lost_squares2-tol = of_bits binary64 2186225837723696615
+
+pub lost_squares2 : (shorter2 lost_squares2-vector lost_squares2-tol ≡ true) × (val lost_squares2-tol * val lost_squares2-tol < square_of2 lost_squares2-vector)
+unfolding tests val
+lost_squares2 = (lost_squares2-answer, lost_squares2-size)
+  where
+    lost_squares2-answer : shorter2 lost_squares2-vector lost_squares2-tol ≡ true
+    lost_squares2-answer = refl
+    lost_squares2-size : val lost_squares2-tol * val lost_squares2-tol < square_of2 lost_squares2-vector
+    lost_squares2-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- The square of `tol` underflows: the vector 0 is shorter than 1e-170, but the answer is false.
+abbrev pub lost_tol2-vector : Vec2 Float
+lost_tol2-vector = record { x = of_bits binary64 0; y = of_bits binary64 0 }
+
+abbrev pub lost_tol2-tol : Float
+lost_tol2-tol = of_bits binary64 2063583882754760367
+
+pub lost_tol2 : (shorter2 lost_tol2-vector lost_tol2-tol ≡ false) × (square_of2 lost_tol2-vector < val lost_tol2-tol * val lost_tol2-tol)
+unfolding tests val
+lost_tol2 = (lost_tol2-answer, lost_tol2-size)
+  where
+    lost_tol2-answer : shorter2 lost_tol2-vector lost_tol2-tol ≡ false
+    lost_tol2-answer = refl
+    lost_tol2-size : square_of2 lost_tol2-vector < val lost_tol2-tol * val lost_tol2-tol
+    lost_tol2-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- The square of `tol` overflows: (1e200, 0) is shorter than 1e300, but the answer is false.
+abbrev pub large_tol2-vector : Vec2 Float
+large_tol2-vector = record { x = of_bits binary64 7598952565167317594; y = of_bits binary64 0 }
+
+abbrev pub large_tol2-tol : Float
+large_tol2-tol = of_bits binary64 9094988921128908188
+
+pub large_tol2 : (shorter2 large_tol2-vector large_tol2-tol ≡ false) × (square_of2 large_tol2-vector < val large_tol2-tol * val large_tol2-tol)
+unfolding tests val
+large_tol2 = (large_tol2-answer, large_tol2-size)
+  where
+    large_tol2-answer : shorter2 large_tol2-vector large_tol2-tol ≡ false
+    large_tol2-answer = refl
+    large_tol2-size : square_of2 large_tol2-vector < val large_tol2-tol * val large_tol2-tol
+    large_tol2-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- An infinite `tol`: (1e200, 0) has a finite length, but the answer is false.
+abbrev pub infinite_tol2-vector : Vec2 Float
+infinite_tol2-vector = record { x = of_bits binary64 7598952565167317594; y = of_bits binary64 0 }
+
+abbrev pub infinite_tol2-tol : Float
+infinite_tol2-tol = of_bits binary64 9218868437227405312
+
+pub infinite_tol2 : (shorter2 infinite_tol2-vector infinite_tol2-tol ≡ false)
+unfolding tests
+infinite_tol2 = refl
+
+-- A component that is NaN: false.
+abbrev pub nan_side2-vector : Vec2 Float
+nan_side2-vector = record { x = of_bits binary64 9221120237041090560; y = of_bits binary64 0 }
+
+abbrev pub nan_side2-tol : Float
+nan_side2-tol = of_bits binary64 4607182418800017408
+
+pub nan_side2 : (shorter2 nan_side2-vector nan_side2-tol ≡ false)
+unfolding tests
+nan_side2 = refl
+
+-- A `tol` that is NaN: false.
+abbrev pub nan_tol2-vector : Vec2 Float
+nan_tol2-vector = record { x = of_bits binary64 0; y = of_bits binary64 0 }
+
+abbrev pub nan_tol2-tol : Float
+nan_tol2-tol = of_bits binary64 9221120237041090560
+
+pub nan_tol2 : (shorter2 nan_tol2-vector nan_tol2-tol ≡ false)
+unfolding tests
+nan_tol2 = refl
+
+-- A `tol` below 0: no length is below -1, but the answer is true.
+abbrev pub negative_tol2-vector : Vec2 Float
+negative_tol2-vector = record { x = of_bits binary64 4602678819172646912; y = of_bits binary64 0 }
+
+abbrev pub negative_tol2-tol : Float
+negative_tol2-tol = of_bits binary64 13830554455654793216
+
+pub negative_tol2 : (shorter2 negative_tol2-vector negative_tol2-tol ≡ true)
+unfolding tests
+negative_tol2 = refl
+
+-- Near `tol`: the vector is longer than `tol`, but the answer is true.
+abbrev pub near_long2-vector : Vec2 Float
+near_long2-vector = record { x = of_bits binary64 4604686288644622734; y = of_bits binary64 4602942100599733334 }
+
+abbrev pub near_long2-tol : Float
+near_long2-tol = of_bits binary64 4606244740956351720
+
+pub near_long2 : (shorter2 near_long2-vector near_long2-tol ≡ true) × (val near_long2-tol * val near_long2-tol < square_of2 near_long2-vector)
+unfolding tests val
+near_long2 = (near_long2-answer, near_long2-size)
+  where
+    near_long2-answer : shorter2 near_long2-vector near_long2-tol ≡ true
+    near_long2-answer = refl
+    near_long2-size : val near_long2-tol * val near_long2-tol < square_of2 near_long2-vector
+    near_long2-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+-- Near `tol`: the vector is shorter than `tol`, but the answer is false.
+abbrev pub near_short2-vector : Vec2 Float
+near_short2-vector = record { x = of_bits binary64 4602753942987834384; y = of_bits binary64 4602722988941921054 }
+
+abbrev pub near_short2-tol : Float
+near_short2-tol = of_bits binary64 4604628661638337098
+
+pub near_short2 : (shorter2 near_short2-vector near_short2-tol ≡ false) × (square_of2 near_short2-vector < val near_short2-tol * val near_short2-tol)
+unfolding tests val
+near_short2 = (near_short2-answer, near_short2-size)
+  where
+    near_short2-answer : shorter2 near_short2-vector near_short2-tol ≡ false
+    near_short2-answer = refl
+    near_short2-size : square_of2 near_short2-vector < val near_short2-tol * val near_short2-tol
+    near_short2-size = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
