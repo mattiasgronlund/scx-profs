@@ -1,22 +1,24 @@
 -- The walk around the loop.
-from RattleGenerated.Prelude use None, Option, Some, ThisTarget
+from RattleGenerated.Prelude use None, Option, Some, ThisTarget, inl, inr
 mod Winding ⦃this_target : ThisTarget⦄ where
 
 use Rattle.point_set.crate.needs as needs
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.extents.specs use contains3
 from Rattle.extents.types use Extent3d
-from Rattle.point_set.specs use IsQuadrant, contained, quadrant, quarters, third_of, wound
+from Rattle.point_set.specs use HasClearSegments, IsClear, IsClearOfLoop, IsQuadrant, contained, is_left, is_zero_step, quadrant, quarters, third_of, wound
 from Rattle.point_set.types use PointContainment
-from Rattle.geom.specs use last_point
-from Rattle.vectors.types use Point3, UnitVec3
-from RattleFloats.Ieee use Float
+from Rattle.geom.specs use last_point, segment_distance
+from Rattle.vectors.specs use closer_than
+from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from RattleFloats.Ieee use Float, le
 from RattleLanguage.Syntax use i32
 from RattleIntegers.Integer use magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
 from RattleTyping.Scalars use InRange, int_sort
 from native.List use get_elem?, length
-from std.Bool use Bool, false, true
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 at_end : (p : Point3 Float) (ps : List (Point3 Float)) (q : Point3 Float)
@@ -34,17 +36,38 @@ starts tol frame bbox box (p ∷ ps) c l is holds at =
     subst (λ q. contained tol frame bbox (p ∷ ps) c ≡ wound tol frame (third_of frame) c q (quadrant frame c q) (pos 0) (p ∷ ps)) ends
       (grind_qf only (is, holds))
 
+-- One step of the walk that does not end on the boundary: the point and the segment are clear, and one of the two ways goes on.
+one_step : (near close still : Bool) (same turned : PointContainment)
+    → (cond (near || close) PointContainment.OnBoundary (cond still same turned) ≡ PointContainment.OnBoundary → ⊥)
+    → (near ≡ false) × (close ≡ false) × ((same ≡ PointContainment.OnBoundary → ⊥) ⊎ (turned ≡ PointContainment.OnBoundary → ⊥))
+one_step true _ _ _ _ off = absurd (off refl)
+one_step false true _ _ _ off = absurd (off refl)
+one_step false false true _ _ off = (refl, refl, inl off)
+one_step false false false _ _ off = (refl, refl, inr off)
+
+-- A walk that does not end on the boundary has a clear distance to each point and to each segment.
+stays_clear : (tol : Float) (frame : List UnitVec3) (n : Vec3 Float) (c a : Point3 Float) (q sum : ℤ) (points : List (Point3 Float))
+    → (wound tol frame n c a q sum points ≡ PointContainment.OnBoundary → ⊥) → IsClear tol c a points
+stays_clear tol frame n c a q sum [] off = tt
+stays_clear tol frame n c a q sum (b ∷ rest) off =
+    let next : ℤ = quadrant frame c b in
+    let more : ℤ = sum +ℤ quarters (next -ℤ q) (is_left n c a b) in
+    let step = one_step (closer_than b tol c) (le (segment_distance a b c).0 tol) (is_zero_step (next -ℤ q))
+          (wound tol frame n c b next sum rest) (wound tol frame n c b next more rest) off in
+    (step.0, step.1, elim step.2 [
+      | inl same ↦ stays_clear tol frame n c b next sum rest same
+      | inr turned ↦ stays_clear tol frame n c b next more rest turned ])
+
+clear_loop : (tol : Float) (frame : List UnitVec3) (bbox : Option Extent3d) (box : Extent3d) (points : List (Point3 Float)) (c : Point3 Float)
+    → bbox ≡ Some box → contains3 box c tol ≡ true → (contained tol frame bbox points c ≡ PointContainment.OnBoundary → ⊥) → IsClearOfLoop tol c points
+clear_loop tol frame bbox box [] c is holds off = tt
+clear_loop tol frame bbox box (p ∷ ps) c is holds off =
+    stays_clear tol frame (third_of frame) c (last_point p ps) (quadrant frame c (last_point p ps)) (pos 0) (p ∷ ps)
+      (λ on. off (ap (λ b. contained tol frame b (p ∷ ps) c) is ∙ ap (λ b. cond b (wound tol frame (third_of frame) c (last_point p ps)
+          (quadrant frame c (last_point p ps)) (pos 0) (p ∷ ps)) PointContainment.Outside) holds ∙ on))
+
 pub impl-PointLoop-containment-overflow_sub-delta {𝓁} : needs.impl-PointLoop-containment-overflow_sub-delta-goal {𝓁}
 impl-PointLoop-containment-overflow_sub-delta known = grind_qf only (known.loop-p.invariant, known.quadrant-this_quad.ensures.range)
-
-pub impl-PointLoop-containment-returns-then-closer_than {𝓁} : needs.impl-PointLoop-containment-returns-then-closer_than-goal {𝓁}
-impl-PointLoop-containment-returns-then-closer_than known =
-    let set = known.args.self.now.set in
-    let from_start = starts set.tol_3d set.frame set.bbox known.in-Some.field-0 set.points known.args.point known.in-Some-2.field-0.now
-      known.in-Some.is (sym known.contains_point.ensures.value ∙ known.if-not-contains_point.is)
-      (grind_qf only (known.last.ensures.value, known.in-Some-2.is, known.deref.ensures.value)) in
-    grind_qf only (from_start, known.loop-p.invariant.0, known.next.ensures.value, known.quadrant-prev_quad.ensures.value, known.into_iter.ensures.value,
-      known.in-Some-next.is, known.closer_than.ensures.value, known.if-closer_than.is)
 
 pub impl-PointLoop-containment-returns-then-segment_point_distance-tol {𝓁} : needs.impl-PointLoop-containment-returns-then-segment_point_distance-tol-goal {𝓁}
 impl-PointLoop-containment-returns-then-segment_point_distance-tol known =
@@ -52,8 +75,11 @@ impl-PointLoop-containment-returns-then-segment_point_distance-tol known =
     let from_start = starts set.tol_3d set.frame set.bbox known.in-Some.field-0 set.points known.args.point known.in-Some-2.field-0.now
       known.in-Some.is (sym known.contains_point.ensures.value ∙ known.if-not-contains_point.is)
       (grind_qf only (known.last.ensures.value, known.in-Some-2.is, known.deref.ensures.value)) in
-    grind_qf only (from_start, known.loop-p.invariant.0, known.next.ensures.value, known.quadrant-prev_quad.ensures.value, known.into_iter.ensures.value,
-      known.in-Some-next.is, known.closer_than.ensures.value, known.if-closer_than.is, known.quadrant-this_quad.ensures.value, known.delta.is, known.if-delta-ne0.is, known.segment_point_distance.ensures.value, known.if-segment_point_distance-tol.is)
+    elim known.after-if-closer_than-2.branch [
+      | inl way ↦ grind_qf only (from_start, known.loop-p.invariant.0, known.next.ensures.value, known.quadrant-prev_quad.ensures.value, known.into_iter.ensures.value,
+          known.in-Some-next.is, known.closer_than.ensures.value, way.if-closer_than.is)
+      | inr way ↦ grind_qf only (from_start, known.loop-p.invariant.0, known.next.ensures.value, known.quadrant-prev_quad.ensures.value, known.into_iter.ensures.value,
+          known.in-Some-next.is, known.closer_than.ensures.value, way.segment_point_distance.ensures.value, way.if-segment_point_distance-tol.is) ]
 
 pub impl-PointLoop-containment-returns {𝓁} : needs.impl-PointLoop-containment-returns-goal {𝓁}
 impl-PointLoop-containment-returns known =
@@ -63,3 +89,8 @@ impl-PointLoop-containment-returns known =
       (grind_qf only (known.last.ensures.value, known.in-Some-2.is, known.deref.ensures.value)) in
     grind_qf only (from_start, known.loop-p.invariant.0, known.next.ensures.value, known.quadrant-prev_quad.ensures.value, known.into_iter.ensures.value,
       known.in-None-next.is, known.after-if-accum-ge)
+
+pub impl-PointLoop-containment-returns-clause-clear {𝓁} : needs.impl-PointLoop-containment-returns-clause-clear-goal {𝓁}
+impl-PointLoop-containment-returns-clause-clear known box is holds off =
+    let set = known.args.self.now.set in
+    clear_loop set.tol_3d set.frame set.bbox box set.points known.args.point is holds (λ on. off (impl-PointLoop-containment-returns known ∙ on))
