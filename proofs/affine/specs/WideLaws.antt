@@ -1,0 +1,550 @@
+-- What the operations of `Wide` give. `m` is 0 with the exponent 0, or has a size in `[1, 2)`. Each operation is the exact result
+-- with one rounding to 53 bits, for an exponent without a limit.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ᴺ◌, ◌^◌, ◌≤◌ as ◌≤ᴺ◌
+from Rattle.affine.specs.Wide use exponent_of, has_none, larger_z, scaled_by, wide, wide_negated
+from Rattle.affine.specs.WideFree use free_lined, free_new, free_product, free_quotient, free_sum
+from Rattle.affine.specs.WideNumber use binade_of, none_has, zero_is
+from Rattle.affine.specs.WideRange use power_mono
+from Rattle.affine.types use Wide
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg as neg_float, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.fmath_dd.specs.Power use lift, lifted, power-add, power-pos
+from Rattle.fmath_dd.specs.Promises use Some, power
+from Rattle.fmath_dd.specs.Rounded use plain, same_no
+from Rattle.fmath_dd.specs.Scaled use T-true, closed, fl_little, size_times
+from Rattle.fmath_dd.specs.Sums use size
+from Rattle.fmath_shared.specs.Clear use snaps
+from Rattle.fmath_shared.specs.Steps use to_abs, ◌≤±◌
+from Rattle.vectors.specs use one as one_float, zero
+from RattleFloats.Ieee use Float, binary64, eq, finite
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, Held-val, canonicalize_finite, add_good, mul_good
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, fl_scaled, zero_or_step
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Held use Held, Multiple_above, fl_reaches
+from RattleFloats.Proofs.Exact use //_pos
+from RattleFloats.Proofs.Results use div_rounds, fl_doubled
+from RattleFloats.Proofs.Rounding use fl_error_normal
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow_pos
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, least_normal, step, unit_error, val
+from RattleIntegers.Integer use ltb_ℤ, neg_ℤ, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws
+from reals.Rational.RatLaws use //_nonneg, nat_mono, ℚ_algebra, ≤_antisymm
+use reals.Solver.Order as Order
+from std.Bool use Bool, cond, false, not, true, true≢false, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The number that a `Wide` stands for
+abbrev pub amount : Wide → ℚ
+amount w = val w.m * power w.e
+
+abbrev pub HasDigits : Wide → Type 0
+HasDigits w = Good w.m × (𝟙 ≤ abs (val w.m)) × (abs (val w.m) < nat 2)
+
+abbrev pub IsNought : Wide → Type 0
+IsNought w = Good w.m × (val w.m ≡ 𝟘) × (w.e ≡ pos 0)
+
+-- The form of each finite `Wide`
+abbrev pub IsNumber : Wide → Type 0
+IsNumber w = HasDigits w ⊎ IsNought w
+
+-- `w` is `q` with one rounding to 53 bits, for an exponent without a limit: at each scale where `q` is normal, the rounding to a
+-- double is `w` at that scale. `fl` has no upper limit. So the relative error is at most 2^-53.
+abbrev pub RoundsTo : ℚ → Wide → Type 0
+RoundsTo q w =
+    (q ≡ 𝟘 → val w.m ≡ 𝟘)
+    × ((k : ℤ) → least_normal binary64 ≤ abs (q * power k) → fl binary64 (q * power k) ≡ amount w * power k)
+    × (abs (amount w - q) ≤ unit_error binary64 * abs q)
+
+-- ---- Roundings at two scales
+one_one : 1 ≤ᴺ 1
+one_one = omega
+
+pub power_zero : power (pos 0) ≡ 𝟙
+unfolding tests power
+power_zero = ≤_antisymm _ _ tt tt
+
+normal_some : 𝟘 < least_normal binary64
+normal_some = lin (closed.2 & power-pos (negsuc 1021)) (reify atom) unfold follows in tt
+
+cancelled : (n : ℕ) (a b : ℚ) → nat (2 ^ n) * a ≡ nat (2 ^ n) * b → a ≡ b
+cancelled n a b made =
+    let two = nat (2 ^ n) in
+    let one_ : two * inv two ≡ 𝟙 = reals.Rational.RatLaws.mul-inv two (λ z. lin (z & //_pos _ _ (pow_pos n) one_one) (reify atom) unfold follows in tt) in
+    lin (multiple (inv two) made & multiple (b - a) one_) (reify atom) unfold follows in tt
+
+pub fl_moved : (q : ℚ) (k : ℤ) → least_normal binary64 ≤ abs q → least_normal binary64 ≤ abs (q * power k)
+    → fl binary64 (q * power k) ≡ fl binary64 q * power k
+fl_moved q k Q R =
+    let (n, m, is) = lift k in
+    let two = nat (2 ^ n) in
+    let up = lifted k n m is in
+    let made : two * fl binary64 (q * power k) ≡ two * (fl binary64 q * power k) =
+          sym (fl_doubled binary64 n (q * power k) R)
+          ∙ ap (fl binary64) (lin (multiple q up) (reify atom) unfold follows in tt)
+          ∙ fl_doubled binary64 m q Q
+          ∙ lin (multiple (fl binary64 q) up) (reify atom) unfold follows in tt in
+    cancelled n _ _ made
+
+-- A double times a power of two is exact where the product is normal.
+pub same_value : (v : Float) (j : ℤ) → Good v → least_normal binary64 ≤ abs (val v * power j) → fl binary64 (val v * power j) ≡ val v * power j
+same_value v j V normal =
+    let (n, m, is) = lift j in
+    let up : nat (2 ^ n) * (val v * power j) ≡ nat (2 ^ m) * val v = lin (multiple (val v) (lifted j n m is)) (reify atom) unfold follows in tt in
+    cancelled n _ _ (sym (fl_doubled binary64 n _ normal) ∙ ap (fl binary64) up ∙ fl_scaled binary64 v V.1 V.0 m ∙ sym up)
+
+-- ---- The test for 0 and for numbers that are not finite
+pub digits_some : (x : Float) → Some x → has_none x ≡ false
+digits_some x X = by_cases (has_none x) refl
+  where
+    by_cases : (b : Bool) → has_none x ≡ b → b ≡ false
+    by_cases true is = absurd (none_has x is X)
+    by_cases false _ = refl
+
+pub zero_none : (x : Float) → Good x → val x ≡ 𝟘 → has_none x ≡ true
+zero_none x X is =
+    let same : eq x zero ≡ true = T-true _ ((eq_iff x zero X.0 tt).1 (is ∙ sym zero_is)) in
+    grind only (same)
+
+small_normal : least_normal binary64 ≤ 1 // (2 ^ 1000)
+unfolding tests
+small_normal = tt
+
+-- ---- `Wide::new`
+pub new_digits : (x : Float) (e : ℤ) → Some x
+    → HasDigits (free_new x e) × (amount (free_new x e) ≡ val x * power e) × ((free_new x e).e ≡ e +ℤ exponent_of x)
+new_digits x e X =
+    let k = exponent_of x in
+    let q = val x * power (neg_ℤ k) in
+    let (low, high) = binade_of x X in
+    let back : power k * power (neg_ℤ k) ≡ 𝟙 = sym (power-add k (neg_ℤ k)) ∙ ap power (none k) ∙ power_zero in
+    let p = power-pos (neg_ℤ k) in
+    let sized = size_times (val x) (neg_ℤ k) in
+    let least : 𝟙 ≤ abs q = lin (sized & low ✕ p & back) (reify atom) unfold follows in tt in
+    let most : abs q < nat 2 = λ h. high_part (abs (val x)) (power k) (power (neg_ℤ k)) p back high (lin (sized & h) (reify atom) unfold follows in tt) in
+    let (F, v) = plain q (lin most (reify atom) unfold follows in tt) in
+    let is : val (round_rat binary64 q) ≡ q = v ∙ same_value x (neg_ℤ k) X.0 (lin (least & small_normal) (reify atom) unfold follows in tt) in
+    let made : HasDigits (wide (round_rat binary64 q) (e +ℤ k)) =
+          (F, lin (least & ap abs is) (reify atom) unfold follows in tt, λ h. most (lin (h & ap abs is) (reify atom) unfold follows in tt)) in
+    let kept : val (round_rat binary64 q) * power (e +ℤ k) ≡ val x * power e =
+          ap (λ z. z * power (e +ℤ k)) is
+          ∙ lin (multiple q (power-add e k) & multiple (val x * power e) back) (reify atom) unfold follows in tt in
+    subst (λ b. let w = cond b (wide x (pos 0)) (wide (cond b x (round_rat binary64 q)) (e +ℤ k)) in
+        HasDigits w × (amount w ≡ val x * power e) × (w.e ≡ e +ℤ k)) (sym (digits_some x X)) (made, kept, refl)
+  where
+    none : (k : ℤ) → k +ℤ neg_ℤ k ≡ pos 0
+    none k = grind_qf
+    high_part : (a b c : ℚ) → 𝟘 < c → b * c ≡ 𝟙 → a < nat 2 * b → ¬ (nat 2 ≤ a * c)
+    high_part a b c C one_ less h = less (Order.mul_cancel ℚ_algebra _ _ _ C (lin (h & one_) (reify atom) unfold follows in tt))
+
+pub new_nought : (x : Float) (e : ℤ) → Good x → val x ≡ 𝟘 → IsNought (free_new x e)
+new_nought x e X is =
+    subst (λ b. IsNought (cond b (wide x (pos 0)) (wide (cond b x (round_rat binary64 (val x * power (neg_ℤ (exponent_of x))))) (e +ℤ exponent_of x))))
+      (sym (zero_none x X is)) (X, is, refl)
+
+pub one_good : Good one_float × (val one_float ≡ 𝟙)
+unfolding tests
+one_good = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+pub normal_held : Held binary64 (least_normal binary64)
+normal_held =
+    let (_, _, least_is, _, _, _, _) = closed in
+    let (F, v) = one_good in
+    let is : val one_float * power (negsuc 1021) ≡ least_normal binary64 = ap (λ z. z * power (negsuc 1021)) v ∙ lin least_is (reify atom) unfold follows in tt in
+    subst (Held binary64) is
+      (same_value one_float (negsuc 1021) F (lin (ap abs is & Order.abs_of_nonneg ℚ_algebra (least_normal binary64) (lin normal_some (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt))
+
+-- ---- One rounded operation, and `Wide::new` of it
+zero_error : (r q : ℚ) → r ≡ 𝟘 → q ≡ 𝟘 → abs (r - q) ≤ unit_error binary64 * abs q
+zero_error r q r₀ q₀ =
+    let none : abs q ≡ 𝟘 = ap abs q₀ ∙ Order.abs_of_nonneg ℚ_algebra 𝟘 (lin tt (reify atom) unfold follows in tt) in
+    to_abs _ _ (lin (r₀ & q₀ & multiple (unit_error binary64) none) (reify atom) unfold follows in tt, lin (r₀ & q₀ & multiple (unit_error binary64) none) (reify atom) unfold follows in tt)
+
+pub made : (p : ℚ) (e : ℤ) (x : Float) → Good x → val x ≡ fl binary64 p → (p ≡ 𝟘) ⊎ (least_normal binary64 ≤ abs p)
+    → RoundsTo (p * power e) (free_new x e) × IsNumber (free_new x e)
+made p e x X is (inl none) =
+    let nothing : val x ≡ 𝟘 = is ∙ ap (fl binary64) none ∙ fl_little 𝟘 (lin (power-pos (negsuc 1074) & to_abs 𝟘 𝟘 (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt) in
+    let N = new_nought x e X nothing in
+    ((λ _. N.1, λ k h. absurd (normal_some (lin
+        (h & to_abs (p * power e * power k) 𝟘
+          (lin (multiple (power e * power k) none) (reify atom) unfold follows in tt, lin (multiple (power e * power k) none) (reify atom) unfold follows in tt))
+        (reify atom) unfold follows in tt)),
+      zero_error (amount (free_new x e)) (p * power e) (lin (multiple (power (free_new x e).e) N.1) (reify atom) unfold follows in tt) (lin (multiple (power e) none) (reify atom) unfold follows in tt)), inr N)
+made p e x X is (inr normal) =
+    let least_held : Held binary64 (least_normal binary64) = normal_held in
+    let reaches : least_normal binary64 ≤ abs (val x) = subst (λ z. least_normal binary64 ≤ abs z) (sym is) (fl_reaches binary64 _ p least_held normal) in
+    let S : Some x = (X, λ z. normal_some (lin (reaches & to_abs (val x) 𝟘 (lin z (reify atom) unfold follows in tt, lin z (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt)) in
+    let (D, a, _) = new_digits x e S in
+    let P = power-pos e in
+    ((λ none. absurd (normal_some (lin (normal & none_of p (power e) P none) (reify atom) unfold follows in tt)),
+        λ k h.
+          let split : p * power e * power k ≡ p * power (e +ℤ k) = lin (multiple p (power-add e k)) (reify atom) unfold follows in tt in
+          ap (fl binary64) split
+          ∙ fl_moved p (e +ℤ k) normal (subst (λ z. least_normal binary64 ≤ abs z) split h)
+          ∙ ap (λ z. z * power (e +ℤ k)) (sym is)
+          ∙ lin (multiple (val x) (power-add e k) & multiple (power k) a) (reify atom) unfold follows in tt,
+        error_moved (amount (free_new x e)) (val x) a is), inl D)
+  where
+    error_moved : (r v : ℚ) → r ≡ v * power e → v ≡ fl binary64 p → abs (r - p * power e) ≤ unit_error binary64 * abs (p * power e)
+    error_moved r v a is =
+        let (up, down) = fl_error_normal binary64 p normal in
+        let P = power-pos e in
+        let sized = size_times p e in
+        to_abs _ _
+          (lin (a & multiple (power e) is & up ✕ P & down ✕ P & multiple (unit_error binary64) sized) (reify atom) unfold follows in tt,
+            lin (a & multiple (power e) is & up ✕ P & down ✕ P & multiple (unit_error binary64) sized) (reify atom) unfold follows in tt)
+    none_of : (p c : ℚ) → 𝟘 < c → p * c ≡ 𝟘 → abs p ≤ 𝟘
+    none_of p c C none =
+        let down : p ≤ 𝟘 = Order.mul_cancel ℚ_algebra _ _ _ C (lin none (reify atom) unfold follows in tt) in
+        let up : 𝟘 ≤ p = Order.mul_cancel ℚ_algebra _ _ _ C (lin none (reify atom) unfold follows in tt) in
+        to_abs p 𝟘 (lin (down & up) (reify atom) unfold follows in tt, lin (down & up) (reify atom) unfold follows in tt)
+
+-- ---- The product
+bigger : (q : ℚ) → abs q ≤ nat 8 → abs q ≤ nat (2 ^ 1020)
+bigger q h = lin h (reify atom) unfold follows in tt
+
+abs_times : (a b : ℚ) → abs (a * b) ≡ abs a * abs b
+abs_times a b = Order.abs-mul ℚ_algebra a b
+
+nought_amount : (w : Wide) → IsNought w → amount w ≡ 𝟘
+nought_amount w N = lin (multiple (power w.e) N.1) (reify atom) unfold follows in tt
+
+-- Zero as the exact result
+from_zero : (x : Float) (e : ℤ) (q : ℚ) → Good x → val x ≡ 𝟘 → q ≡ 𝟘 → RoundsTo q (free_new x e) × IsNumber (free_new x e)
+from_zero x e q X is none =
+    let (R, N) = made 𝟘 e x X (is ∙ sym (fl_little 𝟘 (lin (power-pos (negsuc 1074) & to_abs 𝟘 𝟘 (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt))) (inl refl) in
+    (subst (λ z. RoundsTo z (free_new x e)) (lin none (reify atom) unfold follows in tt) R, N)
+
+pub fl_none : fl binary64 𝟘 ≡ 𝟘
+fl_none = fl_little 𝟘 (lin (power-pos (negsuc 1074) & to_abs 𝟘 𝟘 (lin tt (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt)
+
+pub good_of : (w : Wide) → IsNumber w → Good w.m
+good_of w (inl D) = D.0
+good_of w (inr N) = N.0
+
+pub product_law : (a b : Wide) → IsNumber a → IsNumber b → RoundsTo (amount a * amount b) (free_product a b) × IsNumber (free_product a b)
+product_law a b (inl (A, la, ha)) (inl (B, lb, hb)) =
+    let p = val a.m * val b.m in
+    let sized = abs_times (val a.m) (val b.m) in
+    let least : 𝟙 ≤ abs p = lin (sized & la ✕ lb & la & lb) (reify atom) unfold follows in tt in
+    let below : abs p ≤ nat 8 = four (abs (val a.m)) (abs (val b.m)) (abs p) sized la lb ha hb in
+    let (X, v) = mul_good a.m b.m A B (bigger p below) in
+    let (R, N) = made p (a.e +ℤ b.e) (a.m *ᶠ b.m) X v (inr (lin (least & small_normal) (reify atom) unfold follows in tt)) in
+    (subst (λ z. RoundsTo z (free_product a b)) (lin (multiple p (power-add a.e b.e)) (reify atom) unfold follows in tt) R, N)
+  where
+    four : (x y z : ℚ) → z ≡ x * y → 𝟙 ≤ x → 𝟙 ≤ y → x < nat 2 → y < nat 2 → z ≤ nat 8
+    four x y z is lx ly hx hy =
+        let X : x ≤ nat 2 = lin hx (reify atom) unfold follows in tt in
+        let Y : y ≤ nat 2 = lin hy (reify atom) unfold follows in tt in
+        lin (is & X ✕ ly & lx & ly & X & Y) (reify atom) unfold follows in tt
+product_law a b (inr N) B =
+    let zeros : val a.m * val b.m ≡ 𝟘 = lin (multiple (val b.m) N.1) (reify atom) unfold follows in tt in
+    let (X, v) = mul_good a.m b.m N.0 (good_of b B) (bigger _ (lin (to_abs (val a.m * val b.m) 𝟘 (lin zeros (reify atom) unfold follows in tt, lin zeros (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt)) in
+    from_zero (a.m *ᶠ b.m) (a.e +ℤ b.e) _ X (v ∙ ap (fl binary64) zeros ∙ fl_none) (lin (multiple (amount b) (nought_amount a N)) (reify atom) unfold follows in tt)
+product_law a b (inl (A, _, _)) (inr N) =
+    let zeros : val a.m * val b.m ≡ 𝟘 = lin (multiple (val a.m) N.1) (reify atom) unfold follows in tt in
+    let (X, v) = mul_good a.m b.m A N.0 (bigger _ (lin (to_abs (val a.m * val b.m) 𝟘 (lin zeros (reify atom) unfold follows in tt, lin zeros (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt)) in
+    from_zero (a.m *ᶠ b.m) (a.e +ℤ b.e) _ X (v ∙ ap (fl binary64) zeros ∙ fl_none) (lin (multiple (amount a) (nought_amount b N)) (reify atom) unfold follows in tt)
+
+-- ---- The quotient
+pub not_nought : (y : ℚ) → 𝟙 ≤ abs y → ¬ (y ≡ 𝟘)
+not_nought y h z = lin (h & to_abs y 𝟘 (lin z (reify atom) unfold follows in tt, lin z (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt
+
+pub quotient_law : (a b : Wide) → HasDigits a → HasDigits b
+    → ((q : ℚ) → q * amount b ≡ amount a → RoundsTo q (free_quotient a b)) × IsNumber (free_quotient a b)
+quotient_law a b (A, la, ha) (B, lb, hb) =
+    let x = val a.m in
+    let y = val b.m in
+    let some_ : ¬ (y ≡ 𝟘) = not_nought y lb in
+    let p = x / y in
+    let back : p * y ≡ x = lin (multiple x (reals.Rational.RatLaws.mul-inv y some_)) (reify atom) unfold follows in tt in
+    let sized : abs x ≡ abs p * abs y = ap abs (sym back) ∙ abs_times p y in
+    let P : 𝟘 ≤ abs p = Order.abs_nonneg ℚ_algebra p in
+    let (least, most) = bounds (abs p) (abs y) (abs x) sized P la ha lb hb in
+    let nonzero : ¬ (p ≡ 𝟘) = not_small p least in
+    let (X, v) = plain p (bigger p most) in
+    let is : a.m /ᶠ b.m ≡ round_rat binary64 p = div_rounds binary64 a.m b.m A.0 B.0 some_ nonzero in
+    let (G, w) = subst (λ z. Good z × (val z ≡ fl binary64 p)) (sym is) (X, v) in
+    let (R, N) = made p (a.e -ℤ b.e) (a.m /ᶠ b.m) G w (inr (lin (least & small_normal) (reify atom) unfold follows in tt)) in
+    (λ q q_is. subst (λ z. RoundsTo z (free_quotient a b)) (same q p back q_is some_) R, N)
+  where
+    not_small : (y : ℚ) → 1 // 2 ≤ abs y → ¬ (y ≡ 𝟘)
+    not_small y h z = lin (h & to_abs y 𝟘 (lin z (reify atom) unfold follows in tt, lin z (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt
+    bounds : (p y x : ℚ) → x ≡ p * y → 𝟘 ≤ p → 𝟙 ≤ x → x < nat 2 → 𝟙 ≤ y → y < nat 2 → (1 // 2 ≤ p) × (p ≤ nat 8)
+    bounds p y x is P lx hx ly hy =
+        let Y : y ≤ nat 2 = lin hy (reify atom) unfold follows in tt in
+        (lin (is & P ✕ Y & lx) (reify atom) unfold follows in tt, lin (is & P ✕ ly & hx) (reify atom) unfold follows in tt)
+    again : (a b : ℤ) → a ≡ a -ℤ b +ℤ b
+    again a b = grind_qf
+    same : (q p : ℚ) → p * val b.m ≡ val a.m → q * amount b ≡ amount a → ¬ (val b.m ≡ 𝟘) → p * power (a.e -ℤ b.e) ≡ q
+    same q p back q_is some_ =
+        let y = val b.m in
+        let c = power b.e in
+        let split : power a.e ≡ power (a.e -ℤ b.e) * c = ap power (again a.e b.e) ∙ power-add (a.e -ℤ b.e) b.e in
+        let one_ : y * inv y ≡ 𝟙 = reals.Rational.RatLaws.mul-inv y some_ in
+        let C : ¬ (c ≡ 𝟘) = λ z. lin (z & power-pos b.e) (reify atom) unfold follows in tt in
+        let two_ : c * inv c ≡ 𝟙 = reals.Rational.RatLaws.mul-inv c C in
+        let d = p * power (a.e -ℤ b.e) - q in
+        let none : d * (y * c) ≡ 𝟘 = lin (multiple (power (a.e -ℤ b.e) * c) back & multiple (val a.m) split & q_is) (reify atom) unfold follows in tt in
+        lin (multiple (inv y * inv c) none & multiple d one_ & multiple (d * (y * inv y)) two_) (reify atom) unfold follows in tt
+
+-- ---- The sum
+steps_are : (step binary64 1022 ≡ power (negsuc 51)) × (nat (2 ^ 52) * step binary64 1022 ≡ 𝟙)
+    × (power (negsuc 1021) ≤ power (negsuc 51) * power (negsuc 199)) × (least_normal binary64 ≡ power (negsuc 1021))
+    × (nat 2 * power (negsuc 199) ≤ 1 // (2 ^ 100)) × (power (negsuc 1021) ≤ power (negsuc 199))
+unfolding tests power
+steps_are = (≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt, tt, ≤_antisymm _ _ tt tt, tt, tt)
+
+-- The number of a `Wide` at an exponent that is at most 200 higher has no rounding.
+pub placed : (w : Wide) (d : ℤ) → HasDigits w → negsuc 199 ≤ℤ d → d ≤ℤ pos 0
+    → Good (scaled_by w.m d) × (val (scaled_by w.m d) ≡ val w.m * power d)
+placed w d (F, least, most) low high =
+    let q = val w.m * power d in
+    let sized = size_times (val w.m) d in
+    let (_, _, _, normal_is, _, small_step) = steps_are in
+    let P = power-pos d in
+    let normal : least_normal binary64 ≤ abs q =
+          lin (sized & least ✕ P & power_mono (negsuc 199) d low & small_step & normal_is )  (reify atom) unfold follows in tt in
+    let under : abs q ≤ nat 8 = lin (sized & less_than most ✕ P & power_mono d (pos 0) high & power_zero) (reify atom) unfold follows in tt in
+    let (G, v) = plain q (bigger q under) in
+    subst (λ b. let y = cond b w.m (round_rat binary64 q) in Good y × (val y ≡ q)) (sym (digits_some w.m (F, not_nought (val w.m) least)))
+      (G, v ∙ same_value w.m d F normal)
+  where
+    less_than : {a : ℚ} → a < nat 2 → a ≤ nat 2
+    less_than h = lin h (reify atom) unfold follows in tt
+
+-- Two numbers of 53 bits at exponents at most 200 apart: the exact sum is 0 or normal.
+grid : (x y : Float) (d : ℤ) → Good x → Good y → 𝟙 ≤ abs (val x) → 𝟙 ≤ abs (val y) → negsuc 199 ≤ℤ d → d ≤ℤ pos 0
+    → (val x + val y * power d ≡ 𝟘) ⊎ (least_normal binary64 ≤ abs (val x + val y * power d))
+grid x y d X Y lx ly low high =
+    let n = positive_part (neg_ℤ d) in
+    let two = nat (2 ^ n) in
+    let there : pos n +ℤ d ≡ pos 0 = grind_qf in
+    let whole : two * power d ≡ 𝟙 = lifted d n 0 there in
+    let (step_is, half_is, tiny, normal_is, _, _) = steps_are in
+    let one_grid : (z : ℚ) → Held binary64 z → 𝟙 ≤ abs z → Multiple binary64 1022 z =
+          λ z H l. Multiple_above binary64 1022 z H (lin (l & half_is) (reify atom) unfold follows in tt) in
+    let up : 𝟙 ≤ two = nat_mono 1 (2 ^ n) (pow_pos n) in
+    let sized : abs (two * val x) ≡ two * abs (val x) =
+          abs_times two (val x) ∙ ap (λ z. z * abs (val x)) (Order.abs_of_nonneg ℚ_algebra two (lin up (reify atom) unfold follows in tt)) in
+    let X' = one_grid (two * val x) (fl_scaled binary64 x X.1 X.0 n) (lin (sized & up ✕ lx & up & lx) (reify atom) unfold follows in tt) in
+    let Y' = one_grid (val y) (Held-val y Y) ly in
+    let P = power-pos d in
+    let r = two * val x + val y in
+    let split : val x + val y * power d ≡ r * power d = lin (multiple (val x) whole) (reify atom) unfold follows in tt in
+    elim (zero_or_step binary64 1022 r (Multiple-add binary64 1022 _ _ X' Y')) [
+      | inl none ↦ inl (split ∙ lin (multiple (power d) none) (reify atom) unfold follows in tt)
+      | inr some_ ↦ inr (lin (ap abs split & size_times r d & some_ ✕ P & multiple (power d) step_is & power_mono (negsuc 199) d low ✕ power-pos (negsuc 51) & tiny & normal_is) (reify atom) unfold follows in tt)
+    ]
+
+-- A term that is 2^100 times smaller moves no rounding.
+pub far_term : (x : Float) (r : ℚ) → Good x → 𝟙 ≤ abs (val x) → abs (val x) < nat 2 → abs r ≤ 1 // (2 ^ 100)
+    → (fl binary64 (val x + r) ≡ val x) × (least_normal binary64 ≤ abs (val x + r))
+far_term x r X least most small =
+    let near : (val x + r) - val x ≤± 1 // (2 ^ 54) * abs (val x) =
+          (lin (size r & small & least) (reify atom) unfold follows in tt, lin (size r & small & least) (reify atom) unfold follows in tt) in
+    let is = snaps x (val x + r) X (not_nought (val x) least) near in
+    let whole : abs (val x + r) ≤ nat 8 = to_abs _ _ (lin (size r & small & size (val x) & most) (reify atom) unfold follows in tt, lin (size r & small & size (val x) & most) (reify atom) unfold follows in tt) in
+    let back : abs (val x) ≤ abs (val x + r) + abs r = to_abs _ _ (lin (size r & size (val x + r)) (reify atom) unfold follows in tt, lin (size r & size (val x + r)) (reify atom) unfold follows in tt) in
+    (sym (plain _ (bigger _ whole)).1 ∙ ap val is, lin (back & small & least & small_normal) (reify atom) unfold follows in tt)
+
+-- A number with a size of at least the least normal number is not 0.
+pub not_least : (y : ℚ) → least_normal binary64 ≤ abs y → ¬ (y ≡ 𝟘)
+not_least y h z =
+    normal_some (lin (h & to_abs y 𝟘 (lin z (reify atom) unfold follows in tt, lin z (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt)
+
+-- The two terms of `Add` at the higher exponent `e`, and the exact sum over 2^e
+abbrev pub Lines : (x y : Wide) → ℤ → Type 0
+Lines x y e =
+    let u = free_lined x e in
+    let v = free_lined y e in
+    let p = val x.m + val y.m * power (y.e -ℤ e) in
+    Good u × Good v × (abs (val u + val v) ≤ nat 8) × (fl binary64 (val u + val v) ≡ fl binary64 p) × ((p ≡ 𝟘) ⊎ (least_normal binary64 ≤ abs p))
+      × (p * power e ≡ amount x + amount y) × (p ≡ 𝟘 → val u + val v ≡ 𝟘)
+
+pub lines : (x y : Wide) (e : ℤ) → HasDigits x → HasDigits y → x.e ≡ e → y.e ≤ℤ e → Lines x y e
+lines x y e X Y top under =
+    let d = y.e -ℤ e in
+    let (U, u) = subst (λ z. Good (scaled_by x.m z) × (val (scaled_by x.m z) ≡ val x.m)) (sym (level x.e e top)) (zero_step X) in
+    let whole : (val x.m + val y.m * power d) * power e ≡ amount x + amount y =
+          lin (multiple (val x.m) (ap power top) & multiple (val y.m) (ap power (again y.e e) ∙ power-add d e)) (reify atom) unfold follows in tt in
+    let small : abs (val x.m) ≤ nat 2 = lin X.2 (reify atom) unfold follows in tt in
+    elim (sides d) [
+      | inl low ↦
+          let (V, v) = subst (λ z. Good (scaled_by y.m z) × (val (scaled_by y.m z) ≡ val y.m * power d)) (sym (kept d low)) (placed y d Y low (down y.e e under)) in
+          let same : val (free_lined x e) + val (free_lined y e) ≡ val x.m + val y.m * power d = λ i. u i + v i in
+          (U, V, sum_small _ _ (subst (λ z. abs z ≤ nat 2) (sym u) small) (subst (λ z. abs z ≤ nat 2) (sym v) (term d Y (down y.e e under))), ap (fl binary64) same,
+            grid x.m y.m d X.0 Y.0 X.1 Y.1 low (down y.e e under), whole, λ none. same ∙ none)
+      | inr far ↦
+          let (V, v) = subst (λ z. Good (scaled_by y.m z) × (val (scaled_by y.m z) ≡ val y.m * power (negsuc 199))) (sym (cut d far))
+                (placed y (negsuc 199) Y grind_qf grind_qf) in
+          let same : val (free_lined x e) + val (free_lined y e) ≡ val x.m + val y.m * power (negsuc 199) = λ i. u i + v i in
+          let moved = far_term x.m (val y.m * power (negsuc 199)) X.0 X.1 X.2 (little (negsuc 199) Y grind_qf) in
+          let exact = far_term x.m (val y.m * power d) X.0 X.1 X.2 (little d Y (further d far)) in
+          (U, V, sum_small _ _ (subst (λ z. abs z ≤ nat 2) (sym u) small) (subst (λ z. abs z ≤ nat 2) (sym v) (term (negsuc 199) Y grind_qf)),
+            ap (fl binary64) same ∙ moved.0 ∙ sym exact.0, inr exact.1, whole, λ none. absurd (not_least _ exact.1 none))
+    ]
+  where
+    zero_step : HasDigits x → Good (scaled_by x.m (pos 0)) × (val (scaled_by x.m (pos 0)) ≡ val x.m)
+    zero_step X =
+        let (G, v) = placed x (pos 0) X grind_qf grind_qf in
+        (G, v ∙ lin (multiple (val x.m) power_zero) (reify atom) unfold follows in tt)
+    level : (a e : ℤ) → a ≡ e → larger_z (a -ℤ e) (negsuc 199) ≡ pos 0
+    level a e h = grind_qf
+    again : (a b : ℤ) → a ≡ a -ℤ b +ℤ b
+    again a b = grind_qf
+    sides : (d : ℤ) → (negsuc 199 ≤ℤ d) ⊎ (d ≤ℤ negsuc 200)
+    sides d = grind_qf
+    down : (a e : ℤ) → a ≤ℤ e → a -ℤ e ≤ℤ pos 0
+    down a e h = grind_qf
+    kept : (d : ℤ) → negsuc 199 ≤ℤ d → larger_z d (negsuc 199) ≡ d
+    kept d h = grind_qf
+    cut : (d : ℤ) → d ≤ℤ negsuc 200 → larger_z d (negsuc 199) ≡ negsuc 199
+    cut d h = grind_qf
+    further : (d : ℤ) → d ≤ℤ negsuc 200 → d ≤ℤ negsuc 199
+    further d h = grind_qf
+    term : (d : ℤ) → HasDigits y → d ≤ℤ pos 0 → abs (val y.m * power d) ≤ nat 2
+    term d Y h =
+        let small : abs (val y.m) ≤ nat 2 = lin Y.2 (reify atom) unfold follows in tt in
+        lin (size_times (val y.m) d & small ✕ power-pos d & power_mono d (pos 0) h & power_zero) (reify atom) unfold follows in tt
+    little : (d : ℤ) → HasDigits y → d ≤ℤ negsuc 199 → abs (val y.m * power d) ≤ 1 // (2 ^ 100)
+    little d Y h =
+        let small : abs (val y.m) ≤ nat 2 = lin Y.2 (reify atom) unfold follows in tt in
+        lin (size_times (val y.m) d & small ✕ power-pos d & power_mono d (negsuc 199) h & steps_are.4) (reify atom) unfold follows in tt
+    sum_small : (a b : ℚ) → abs a ≤ nat 2 → abs b ≤ nat 2 → abs (a + b) ≤ nat 8
+    sum_small a b h k = to_abs _ _ (lin (size a & size b & h & k) (reify atom) unfold follows in tt, lin (size a & size b & h & k) (reify atom) unfold follows in tt)
+
+-- A `Wide` is its own rounding.
+itself : (w : Wide) (q : ℚ) → HasDigits w → q ≡ amount w → RoundsTo q w
+itself w q (F, least, _) is =
+    let P = power-pos w.e in
+    (λ none. absurd (not_little (abs (val w.m)) (power w.e) (abs (amount w)) (size_times (val w.m) w.e) least P
+        (to_abs _ 𝟘 (lin (is & none) (reify atom) unfold follows in tt, lin (is & none) (reify atom) unfold follows in tt))),
+      λ k h.
+        let split : q * power k ≡ val w.m * power (w.e +ℤ k) = lin (multiple (power k) is & multiple (val w.m) (power-add w.e k)) (reify atom) unfold follows in tt in
+        ap (fl binary64) split ∙ same_value w.m (w.e +ℤ k) F (subst (λ z. least_normal binary64 ≤ abs z) split h)
+        ∙ lin (multiple (val w.m) (power-add w.e k)) (reify atom) unfold follows in tt,
+      no_error)
+  where
+    no_error : abs (amount w - q) ≤ unit_error binary64 * abs q
+    no_error =
+        let U : 𝟘 ≤ unit_error binary64 = //_nonneg _ _ in
+        let more = U ✕ (size q).0 in
+        to_abs _ _ (lin (is & more) (reify atom) unfold follows in tt, lin (is & more) (reify atom) unfold follows in tt)
+    not_little : (a p c : ℚ) → c ≡ a * p → 𝟙 ≤ a → 𝟘 < p → ¬ (c ≤ 𝟘)
+    not_little a p c is l P h = lin (is & l ✕ P & P & h) (reify atom) unfold follows in tt
+
+pub zero_test : (w : Wide) → IsNought w → eq w.m zero ≡ true
+zero_test w N = T-true _ ((eq_iff w.m zero N.0.0 tt).1 (N.1 ∙ sym zero_is))
+
+pub digit_test : (w : Wide) → HasDigits w → eq w.m zero ≡ false
+digit_test w D = by_cases (eq w.m zero) refl
+  where
+    by_cases : (b : Bool) → eq w.m zero ≡ b → b ≡ false
+    by_cases true is = absurd (not_nought (val w.m) D.1 ((eq_iff w.m zero D.0.0 tt).0 (subst T (sym is) tt) ∙ zero_is))
+    by_cases false _ = refl
+
+-- `Add` with the results of its two tests for 0
+abbrev chosen_sum : (a b : Wide) (s t : Bool) → Wide
+chosen_sum a b s t =
+    cond (s && not t) b
+      (cond (t && not s) a (free_new (free_lined a (larger_z a.e b.e) +ᶠ free_lined b (larger_z a.e b.e)) (larger_z a.e b.e)))
+
+abbrev SumGoal : (a b w : Wide) → Type 0
+SumGoal a b w = RoundsTo (amount a + amount b) w × IsNumber w
+
+pub sum_law : (a b : Wide) → IsNumber a → IsNumber b → RoundsTo (amount a + amount b) (free_sum a b) × IsNumber (free_sum a b)
+sum_law a b A B = go A B
+  where
+    chosen : (s t : Bool) → eq a.m zero ≡ s → eq b.m zero ≡ t → SumGoal a b ((chosen_sum a b) s t) → SumGoal a b (free_sum a b)
+    chosen s t p q g = subst (λ z. SumGoal a b ((chosen_sum a b) z (eq b.m zero))) (sym p) (subst (λ z. SumGoal a b ((chosen_sum a b) s z)) (sym q) g)
+    finish : (e : ℤ) (u v : Float) → larger_z a.e b.e ≡ e → (p : ℚ) → p * power e ≡ amount a + amount b → Good u → Good v → abs (val u + val v) ≤ nat 8
+        → fl binary64 (val u + val v) ≡ fl binary64 p → (p ≡ 𝟘) ⊎ (least_normal binary64 ≤ abs p) → SumGoal a b (free_new (u +ᶠ v) e)
+    finish e u v _ p is U V small same place =
+        let (X, x) = add_good u v U V (bigger _ small) in
+        let (R, N) = made p e (u +ᶠ v) X (x ∙ same) place in
+        (subst (λ z. RoundsTo z (free_new (u +ᶠ v) e)) is R, N)
+    order : (x y : ℤ) → ((larger_z x y ≡ x) × (y ≤ℤ larger_z x y)) ⊎ ((larger_z x y ≡ y) × (x ≤ℤ larger_z x y))
+    order x y = elim (which x y) [ | inl h ↦ inl (first_ x y h, first_le x y h) | inr h ↦ inr (second_ x y h, second_le x y h) ]
+      where
+        which : (x y : ℤ) → (y ≤ℤ x) ⊎ (x ≤ℤ y)
+        which x y = grind_qf
+        first_ : (x y : ℤ) → y ≤ℤ x → larger_z x y ≡ x
+        first_ x y h = grind_qf
+        first_le : (x y : ℤ) → y ≤ℤ x → y ≤ℤ larger_z x y
+        first_le x y h = grind_qf
+        second_ : (x y : ℤ) → x ≤ℤ y → larger_z x y ≡ y
+        second_ x y h = grind_qf
+        second_le : (x y : ℤ) → x ≤ℤ y → x ≤ℤ larger_z x y
+        second_le x y h = grind_qf
+    go : IsNumber a → IsNumber b → SumGoal a b (free_sum a b)
+    go (inr N) (inl D) =
+        chosen true false (zero_test a N) (digit_test b D)
+          (itself b (amount a + amount b) D (lin (nought_amount a N) (reify atom) unfold follows in tt), inl D)
+    go (inl D) (inr N) =
+        chosen false true (digit_test a D) (zero_test b N)
+          (itself a (amount a + amount b) D (lin (nought_amount b N) (reify atom) unfold follows in tt), inl D)
+    go (inr M) (inr N) =
+        let e = larger_z a.e b.e in
+        let ua = kept_zero a e M in
+        let ub = kept_zero b e N in
+        chosen true true (zero_test a M) (zero_test b N)
+          (finish e (free_lined a e) (free_lined b e) refl 𝟘
+            (lin (nought_amount a M & nought_amount b N) (reify atom) unfold follows in tt) ua.0 ub.0
+            (to_abs _ _ (lin (ua.1 & ub.1) (reify atom) unfold follows in tt, lin (ua.1 & ub.1) (reify atom) unfold follows in tt))
+            (ap (fl binary64) (lin (ua.1 & ub.1) (reify atom) unfold follows in tt)) (inl refl))
+      where
+        kept_zero : (w : Wide) (e : ℤ) → IsNought w → Good (free_lined w e) × (val (free_lined w e) ≡ 𝟘)
+        kept_zero w e N =
+            subst (λ b. let y = cond b w.m (round_rat binary64 (val w.m * power (larger_z (w.e -ℤ e) (negsuc 199)))) in Good y × (val y ≡ 𝟘))
+              (sym (zero_none w.m N.0 N.1)) (N.0, N.1)
+    go (inl C) (inl D) =
+        let e = larger_z a.e b.e in
+        chosen false false (digit_test a C) (digit_test b D)
+          (elim (order a.e b.e) [
+            | inl (top, under) ↦
+                let (U, V, small, same, place, is, _) = lines a b e C D (sym top) under in
+                finish e (free_lined a e) (free_lined b e) refl _ is U V small same place
+            | inr (top, under) ↦
+                let (V, U, small, same, place, is, _) = lines b a e D C (sym top) under in
+                let turned : val (free_lined a e) + val (free_lined b e) ≡ val (free_lined b e) + val (free_lined a e) = lin tt (reify atom) unfold follows in tt in
+                finish e (free_lined a e) (free_lined b e) refl _ (is ∙ lin tt (reify atom) unfold follows in tt) U V
+                  (subst (λ z. abs z ≤ nat 8) (sym turned) small) (ap (fl binary64) turned ∙ same) place
+          ])
+
+-- The negated number is exact.
+pub good_neg : (x : Float) → Good x → Good (neg_float x) × (val (neg_float x) ≡ neg (val x))
+good_neg x X =
+    let (F, v) = Good-neg x X in
+    subst (λ z. Good z × (val z ≡ neg (val x))) (sym (canonicalize_finite _ F.0)) (F, v)
+
+pub negated_law : (a : Wide) → IsNumber a → (amount (wide_negated a) ≡ neg (amount a)) × IsNumber (wide_negated a)
+negated_law a (inl (A, least, most)) =
+    let (F, v) = good_neg a.m A in
+    let sized : abs (neg (val a.m)) ≡ abs (val a.m) = Order.abs-neg ℚ_algebra (val a.m) in
+    (lin (multiple (power a.e) v) (reify atom) unfold follows in tt,
+      inl (F, lin (least & ap abs v & sized) (reify atom) unfold follows in tt, λ h. most (lin (h & ap abs v & sized) (reify atom) unfold follows in tt)))
+negated_law a (inr (A, is, e)) =
+    let (F, v) = good_neg a.m A in
+    (lin (multiple (power a.e) v) (reify atom) unfold follows in tt, inr (F, v ∙ lin is (reify atom) unfold follows in tt, e))
+
+-- ---- The laws say something: one scale where `q` is normal decides the number of `w`, and the forms are possible.
+pub decided : (q : ℚ) (v w : Wide) (k : ℤ) → RoundsTo q v → RoundsTo q w → least_normal binary64 ≤ abs (q * power k) → amount v ≡ amount w
+decided q v w k V W normal =
+    let c = power k in
+    let one_ : c * inv c ≡ 𝟙 = reals.Rational.RatLaws.mul-inv c (λ z. lin (z & power-pos k) (reify atom) unfold follows in tt) in
+    let same : amount v * c ≡ amount w * c = sym (V.1 k normal) ∙ W.1 k normal in
+    lin (multiple (inv c) same & multiple (amount w - amount v) one_) (reify atom) unfold follows in tt
+
+pub one_digits : HasDigits (wide one_float (pos 0))
+one_digits =
+    let (F, v) = one_good in
+    let is : abs 𝟙 ≡ 𝟙 = Order.abs_of_nonneg ℚ_algebra 𝟙 (lin tt (reify atom) unfold follows in tt) in
+    (F, lin (ap abs v & is) (reify atom) unfold follows in tt, λ h. lin (h & ap abs v & is) (reify atom) unfold follows in tt)
+
+pub zero_nought : IsNought (wide zero (pos 0))
+unfolding tests
+zero_nought = ((tt, tt), zero_is, refl)

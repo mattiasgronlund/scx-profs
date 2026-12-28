@@ -47,6 +47,8 @@ The Rust files here are the version that the proofs are about. All of them are t
 but for three files in `fmath/`: `degrees.rs`, `inverse.rs` and `trig.rs`. These three have the proved text of the slow
 paths of the sine, the cosine, the tangent and the inverse functions. SCX PR #864 (`slow-trig`) and SCX PR #865
 (`slow-inverse`) bring this text to SCX. The two are open, and also SCX PR #866, which is about the products for wasm32.
+Only `crates/scx-num/src/eft.rs` is from a later `main`, `8e6aa1924a`, because `two_sum_error` is new there. The other files of
+`fmath/` stay at the version above.
 
 SCX `main` has all other parts of the tables below: `slow-roots` and `slow-last`, and from the PRs #862, #863, #868 and #870
 also `slow-log`, `slow-exp`, `erfc` and `gamma`.

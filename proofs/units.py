@@ -83,6 +83,9 @@ class Unit:
     twins: dict = dataclasses.field(default_factory=dict)  # (Rattle file, `S::g`): the compared function `S::f` with the same text and another contract (rule 196).
     macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     capacities: dict = dataclasses.field(default_factory=dict)  # (Rattle file, trait): the Rust file and the `struct` whose `const` parameter the trait limits (rule 136).
+    # (Rattle file, function): a file of the crate with a law, the name of the law, the sums and differences of the Rust text, and why none of them overflows (rule 211).
+    no_overflow: dict = dataclasses.field(default_factory=dict)
+    laws: dict = dataclasses.field(default_factory=dict)  # The text of each file of `no_overflow` that is there.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
@@ -96,7 +99,13 @@ class Unit:
             text[k] = EXPANDS["expanded"](text[k], tuple(names), reader((scx / self.rust[k]).parent))
         LOADED.update({p: text[k] for k, p in self.rust.items()})
         TREE["root"] = scx
-        return dataclasses.replace(self, text=text)
+        laws = {f"{self.crate(f)}/{x[0]}" for (f, _), x in self.no_overflow.items()}
+        laws = {x: (ROOT / x).read_bytes().decode() for x in laws if (ROOT / x).is_file()}
+        return dataclasses.replace(self, text=text, laws=laws)
+
+    def crate(self, file):
+        """The folder of the crate of a Rattle file."""
+        return self.rattle[file].split("/src/")[0]
 
     def changed(self, file, text):
         return dataclasses.replace(self, text={**self.text, file: text})
@@ -454,6 +463,7 @@ LOG = Unit(
         ("lib", "log2"): "log",
         ("lib", "log10"): "log",
         ("lib", "two_sum"): "eft",
+        ("lib", "two_sum_error"): "eft",
         ("lib", "ln_1p"): "log",
         ("lib", "quotient"): "wave",
         ("lib", "fast_log"): "log",
@@ -538,7 +548,7 @@ AHYPER_PART = dataclasses.replace(
     rust={k: LOG.rust[k] for k in ("log", "hyper_inverse", "ln_table", "tables", "dd", "mod", "eft")},
     functions={
         **LN_PART.functions,
-        **{(f, n): r for (f, n), r in LOG.functions.items() if n == "two_sum" or r == "hyper_inverse"},
+        **{(f, n): r for (f, n), r in LOG.functions.items() if n in ("two_sum", "two_sum_error") or r == "hyper_inverse"},
     },
     imports={**LN_PART.imports, "hyper_inverse": LOG.imports["hyper_inverse"]},
     fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] not in ("log", "ln_1p")},
@@ -840,6 +850,7 @@ DD = Unit(
     rattle={"lib": "proofs/fmath_dd/src/lib.rt"},
     functions={
         ("lib", "two_sum"): "eft",
+        ("lib", "two_sum_error"): "eft",
         ("lib", "fast_two_sum"): "eft",
         ("lib", "two_prod"): "eft",
         ("lib", "round_int"): "dd",
@@ -1924,16 +1935,20 @@ EXPANSION = Unit(
         ("lib", "Expansion::abs"): "expansion",
         ("lib", "Expansion::scale"): "expansion",
         ("lib", "Expansion::mul"): "expansion",
-        ("lib", "Expansion::dot"): "expansion",
-        ("lib", "Expansion::cross"): "expansion",
-        ("lib", "Expansion::between"): "expansion",
-        ("lib", "Expansion::vector"): "expansion",
         ("lib", "Expansion::height"): "expansion",
         ("lib", "Expansion::sign"): "expansion",
         ("lib", "Expansion::quotient"): "expansion",
         ("lib", "Expansion::enclosure"): "expansion",
         ("lib", "Expansion::exact_double"): "expansion",
         ("lib", "Expansion::approx"): "expansion",
+        ("lib", "vec3"): "expansion",
+        ("lib", "point3"): "expansion",
+        ("lib", "difference3"): "expansion",
+        ("lib", "add3"): "expansion",
+        ("lib", "sub3"): "expansion",
+        ("lib", "scale3"): "expansion",
+        ("lib", "dot3"): "expansion",
+        ("lib", "cross3"): "expansion",
         ("lib", "Approx::new"): "expansion",
         ("lib", "Approx::mul"): "expansion",
         ("lib", "Approx::div"): "expansion",
@@ -1956,6 +1971,7 @@ EXPANSION = Unit(
         " use fmath_dd as eft; use interval::Ivl; use vectors::{Point3, Vec3}; type Real = MaybeNan<f64>; impl Term {} impl Expansion {} impl Approx {}",
     },
     structs={("lib", "Term"): "expansion", ("lib", "Expansion"): "expansion", ("lib", "Approx"): "expansion"},
+    types={("lib", "ExactVec3"): "expansion"},
     consts={("lib", "Approx::ZERO"): "expansion"},
     rattle_only={
         ("lib", "FloatTests"): "trait FloatTests: Copy { fn is_finite(self) -> bool; }",
@@ -1964,7 +1980,6 @@ EXPANSION = Unit(
     },
     # Their contracts permit a NaN in the terms.
     twins={
-        ("lib", "Expansion::enclosure_any"): "Expansion::enclosure",
         ("lib", "Expansion::approx_any"): "Expansion::approx",
     },
     complete=("expansion",),
@@ -2051,7 +2066,7 @@ EXACT_DD = dataclasses.replace(
     functions={
         (file, n): f
         for (file, n), f in DD.functions.items()
-        if n in ("two_sum", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
+        if n in ("two_sum", "two_sum_error", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
     },
     fixed={},
     not_proved=(

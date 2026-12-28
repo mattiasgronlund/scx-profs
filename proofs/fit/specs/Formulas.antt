@@ -1,12 +1,14 @@
 -- The formulas of the fits.
-from Prim.Native.Nat use ℕ
-from RattleFloats.Ieee use Float, binary64, le, lt, of_int
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, suc, zero as nil, ◌^◌
+from RattleFloats.Ieee use Float, binary64, canonicalize, is_sign_negative, le, lt, of_bits, of_int, to_bits
 from RattleIntegers.Integer use pos
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, abs
 from Rattle.errors.types use Invalid, NumError, NumFailure
 from Rattle.fit.types use LineFit, PlaneFit, PointFit, PointSetType
 from Rattle.geom.specs use line_distance
 from Rattle.matrix.specs use AllFinite, FailedBy, Ordered, Refused, RunsOut, Settles, Starts, Symmetric, column
+from Rattle.matrix.specs.Entries use cell
 from Rattle.matrix.types use Matrix
 from Rattle.vectors.specs use dot, divided, gap, has_unit, length_squared, one, plus, root, unit, zero
 from Rattle.vectors.specs use IsNearUnit
@@ -88,6 +90,37 @@ scatter_of points c m =
     (m.rows ≡ 3) × (m.cols ≡ 3)
     × (m.«data» ≡ s.xx ∷ s.xy ∷ s.xz ∷ s.xy ∷ s.yy ∷ s.yz ∷ s.xz ∷ s.yz ∷ s.zz ∷ [])
 
+-- ---- The enlarged matrix
+
+-- The trace, as the code adds it
+abbrev pub trace_of : Matrix → Float
+trace_of m = cell m 0 0 + cell m 1 1 + cell m 2 2
+
+-- 2^-e for a trace in [2^e, 2^(e+1)), and 2^1023 for a subnormal trace or 0
+abbrev pub factor_of : Float → Float
+factor_of t = canonicalize (of_bits binary64 ((2046 N.- to_bits binary64 t N./ 2 ^ 52) N.* 2 ^ 52))
+
+-- The first `k` numbers of the list, times `f`
+abbrev pub mixed : ℕ → Float → List Float → List Float
+mixed nil f l = l
+mixed (suc k) f [] = []
+mixed (suc k) f (x ∷ l) = x * f ∷ mixed k f l
+
+-- The same matrix, bit for bit, when the trace is not below 1, also when it is infinite or not a number. If the trace is below 1,
+-- each entry is one product with the factor.
+abbrev pub Enlarged : Matrix → Matrix → Type 0
+Enlarged m g =
+    (g.rows ≡ m.rows) × (g.cols ≡ m.cols)
+    × (g.«data» ≡ cond (lt (trace_of m) one) (mixed 9 (factor_of (trace_of m)) m.«data») m.«data»)
+
+-- A trace below 1 has no sign: it is not negative, and it is not -0. This is so for each sum of squares.
+abbrev pub Steady : Matrix → Type 0
+Steady m = lt (trace_of m) one ≡ true → is_sign_negative (trace_of m) ≡ false
+
+abbrev pub Enlarges : Matrix → Result Matrix NumError → Type 0
+Enlarges m (Ok g) = m.rows ≡ 3 → m.cols ≡ 3 → Enlarged m g
+Enlarges m (Err _) = m.rows ≡ 3 → m.cols ≡ 3 → ⊥
+
 abbrev pub unit_z : Vec3 Float
 unit_z = record { x = zero; y = zero; z = one }
 
@@ -125,8 +158,7 @@ fit_of points tol = point_fit (as_float (length points)) points tol
 
 -- The solver stops before the sweep `i`: the sum of the sizes above the diagonal is below 1e-12, for the first time.
 -- The values are the diagonal after these sweeps, in order, and the vectors are the columns of the turned identity, moved together.
--- The limit 1e-12 does not follow the size of the points: when the sum is below it at the start, the vectors are the axes x, y and z
--- in some order, and can be far from the eigenvectors. This occurs for points within some 1e-7 of their center.
+-- The limit 1e-12 does not follow the size of the matrix, thus the code enlarges a small scatter matrix before the solver gets it.
 abbrev pub Settled : Matrix → List Float → List (Vec3 Float) → Type 0
 Settled m values vectors =
     (e : Matrix) × Starts m e × (i : ℕ) × (turned : Matrix) × (rotations : ℕ) × (sum : Float) × Settles m e i values turned rotations sum
@@ -138,13 +170,17 @@ Unsettling m values vectors =
     (e : Matrix) × Starts m e × (turned : Matrix) × (rotations : ℕ) × (sum : Float) × RunsOut m e values turned rotations sum
     × (vectors ≡ column turned 0 ∷ column turned 1 ∷ column turned 2 ∷ [])
 
--- The three vectors come from the solver, for the scatter matrix about `c`, whose entries are finite. When the solver settles,
+-- What the solver makes of the enlarged matrix `g`. A tactic sees inside only with the line `unfolding Solved`.
+unfoldable pub Solved : Matrix → List Float → List (Vec3 Float) → Type 0
+Solved m values vectors = (g : Matrix) × Enlarged m g × AllFinite g × (Settled g values vectors ⊎ Unsettling g values vectors)
+
+-- The three vectors come from the solver, for the scatter matrix about `c`, whose entries are finite: the solver gets this matrix when its
+-- trace is 1 or more, and a power of two times this matrix (see `Magnified`) when the trace is below 1. When the solver settles,
 -- the vector 0 is the one of the value 0, and no value is below it. The vector 2 is the one of the value 2, and no value is
 -- above it.
 abbrev pub Axes : List (Point3 Float) → Point3 Float → List (Vec3 Float) → Type 0
 Axes points c vectors =
-    (m : Matrix) × (values : List Float) × scatter_of points c m × Symmetric m × AllFinite m
-    × (Settled m values vectors ⊎ Unsettling m values vectors)
+    (m : Matrix) × (values : List Float) × scatter_of points c m × Symmetric m × AllFinite m × Solved m values vectors
 
 -- The unit vector of `v`, within rounding of the length 1.
 abbrev pub Directed : Vec3 Float → Option UnitVec3 → Type 0
