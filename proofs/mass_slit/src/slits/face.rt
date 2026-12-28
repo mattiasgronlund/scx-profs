@@ -1,0 +1,197 @@
+//! What is between the two sides of all the lines that a face passes: `seams` and `speeds` of `crates/scx-mass/src/enclose.rs` for a face with a slit.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+use interval::Ivl;
+use mass_series::Ser;
+use mass_strip::Dir;
+use mass_strip::past::seam::Flux;
+use mass_strip::past::{Evaluated, PatchFail, norm};
+
+use super::{Cut, INFINITY, ONE, Passed, Real, SMALL, Slits, TWO, ZERO, ends_too, eval, of, padded, patches, up};
+use super::FloatSteps;
+
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from std.List use List };
+ghost { from std.Path use ◌≡◌ };
+
+const HALF: Real = 0.5;
+
+/// The box of a face in the parameters.
+#[derive(Clone, Copy)]
+pub struct Extent2d {
+    lo: (Real, Real),
+    hi: (Real, Real),
+}
+
+impl Extent2d {
+    /// `None` when a bound is inverted or not finite. No contract here needs to know when.
+    fn from_bounds(x_min: Real, y_min: Real, x_max: Real, y_max: Real) -> Option<Self>
+        ensures { elim result [ Some e ↦ (e.lo ≡ (x_min, y_min)) × (e.hi ≡ (x_max, y_max)) | None ↦ ⊤ ] }
+    {
+        if x_min.is_nan() || y_min.is_nan() || x_max.is_nan() || y_max.is_nan() || x_max < x_min || y_max < y_min {
+            None
+        } else {
+            Some(Self {
+                lo: (x_min, y_min),
+                hi: (x_max, y_max),
+            })
+        }
+    }
+
+    fn x_min(&self) -> Real
+        ensures { result ≡ self.now.lo.0 }
+    {
+        self.lo.0
+    }
+
+    fn y_min(&self) -> Real
+        ensures { result ≡ self.now.lo.1 }
+    {
+        self.lo.1
+    }
+
+    fn x_max(&self) -> Real
+        ensures { result ≡ self.now.hi.0 }
+    {
+        self.hi.0
+    }
+
+    fn y_max(&self) -> Real
+        ensures { result ≡ self.now.hi.1 }
+    {
+        self.hi.1
+    }
+}
+
+/// What `seams` reads of a face more than of its surface.
+pub trait Faced<level l>: Cut<l>
+where l >= 1, logic l,
+{
+    /// `uv_cover` gives the box of the loops.
+    ghost Covers: { Self → types.slits-face-Extent2d → Type 0 };
+    /// `r` is `|z - z0|` at most over the surface over the box, cut to the ends of the domain.
+    ghost Tall: { Self → types.slits-face-Extent2d → specs.Flux → specs.Float → Type 0 };
+
+    /// `uv_cover`, with the box as this module has it.
+    fn cover(&self) -> Option<Extent2d>
+        ensures { elim result [ Some uv ↦ Covers self.now uv | None ↦ ⊤ ] };
+
+    /// `reach` of `box_over` of the box `within_ends`: `mass_strip` has the proof of `reach`.
+    fn reach_within(&self, uv: Extent2d, flux: Flux) -> Option<Real>
+        ensures { elim result [ Some far ↦ Tall self.now uv flux far | None ↦ ⊤ ] };
+}
+
+impl Slits {
+    /// The ranges `cover` of a face's loops with their joins, `(lo, hi)` along `u` and along `v`.
+    fn widened(&self, cover: Extent2d) -> [(Real, Real); 2]
+        ensures { specs.WidenedAs self.now.range cover result }
+    {
+        let of = [
+            (cover.x_min(), cover.x_max()),
+            (cover.y_min(), cover.y_max()),
+        ];
+        self.range.map_or(of, |r| r.map(|x: Ivl| (x.lo, x.hi)))
+    }
+}
+
+/// A bound on the area between the two sides of all the lines that `face` passes, and the largest `|z - z0|` there.
+pub fn seams<level l, Surface: Faced<l>>(face: &Surface, flux: Flux, slits: &Slits) -> Result<(Ivl, Real), PatchFail>
+where l >= 1, logic l,
+    ensures { (out : _) → result ≡ Ok out → specs.SeamsAs (Surface-Evaluated.partials face.now) (Surface-Evaluated.Parts face.now) (Surface-Seamed.Lines face.now) (Surface-Cut.Cuts face.now) (Surface-Cut.Long face.now) (Surface-Cut.net face.now) (Surface-Seamed.domain face.now) (Surface-Faced.Covers face.now) (Surface-Faced.Tall face.now) slits.now.slips slits.now.open slits.now.range flux out }
+{
+    let s = face.surface();
+    if slits.slips == [ZERO; 2] && slits.open == [ZERO; 2] {
+        return Ok((Ivl::from(ZERO), ZERO));
+    }
+    let whole = (Ivl::whole(), INFINITY);
+    let Some(uv) = face.cover() else {
+        return Ok(whole);
+    };
+    let [us, vs] = slits.widened(uv);
+    let uv = Extent2d::from_bounds(us.0, vs.0, us.1, vs.1).unwrap_or(uv);
+    let Some(far) = s.reach_within(uv, flux) else {
+        return Ok(whole);
+    };
+    let (mut area, mut widest) = (Ivl::from(ZERO), [Ivl::from(ZERO); 2]);
+    let passed =
+        [(Dir::U, us), (Dir::V, vs)].map(|(dir, x)| Passed::over(s, dir, x, of(slits.slips, dir)));
+    let [pu, pv] = &passed;
+    for (k, (across, along)) in [(pu, pv), (pv, pu)].into_iter().enumerate() {
+        let dir = if k == 0 { Dir::U } else { Dir::V };
+        let pad = of(slits.slips, dir);
+        let (lo, hi) = along.over;
+        let mut ends = vec![lo];
+        ends.extend(along.lines.iter().filter(|&&x| lo < x && x < hi));
+        ends.push(hi);
+        for &c in &across.lines {
+            let open = slits.at(s, dir, c);
+            if pad == ZERO && open == ZERO {
+                continue;
+            }
+            // The formulas of both sides of an open cut.
+            let sides = if open == ZERO {
+                Ivl::from(c)
+            } else {
+                Ivl::new(c.next_down(), c.next_up())
+            };
+            for w in ends.windows(2) {
+                let [a, b] = *w else { continue };
+                let (x, mut y) = (padded(sides, pad), Ivl::new(a, b));
+                if along.times != ONE {
+                    // The other copies' lines, moved to these, are a rounding off them.
+                    y = padded(y, slits.slips[0].max(slits.slips[1]));
+                }
+                let [fast, slow] = speeds(face, if k == 0 { [x, y] } else { [y, x] })?;
+                let (fast, slow) = if k == 0 { (fast, slow) } else { (slow, fast) };
+                let mut gap = Ivl::from(TWO * pad) * fast;
+                if open != ZERO {
+                    gap = gap + Ivl::from(open);
+                }
+                area = area + gap * slow * (Ivl::from(b) - Ivl::from(a));
+                if let Some(w) = widest.get_mut(k) {
+                    *w = w.hull(gap);
+                }
+            }
+        }
+    }
+    // Where a line along `u` meets one along `v`, the four-sided hole between the sides.
+    let [gu, gv] = widest;
+    let corner = cap_area(Ivl::from(TWO) * (gu + gv));
+    area = area + corner * Ivl::from(Real::new((pu.lines.len() * pv.lines.len()) as f64));
+    // Each line over each copy across it, where the lines above stand for those of all copies.
+    if (pu.times, pv.times) != (ONE, ONE) {
+        area = area * Ivl::from(pu.times) * Ivl::from(pv.times);
+    }
+    let far = (Ivl::from(far) + gu + gv).hi;
+    Ok((area, far))
+}
+
+/// The largest speeds of `face`'s surface along `u` and `v` over the box `[u] x [v]`, the formula
+/// of each patch it meets read over all of it.
+fn speeds<level l, Surface: Evaluated<l>>(face: &Surface, at: [Ivl; 2]) -> Result<[Ivl; 2], PatchFail>
+where l >= 1, logic l,
+    ensures { (out : _) → result ≡ Ok out → specs.IsSpeeds (Surface-Evaluated.partials face.now) (Surface-Evaluated.Parts face.now) at out }
+{
+    let [u, v] = at;
+    let Some(parts) = patches(face, u, v) else {
+        return Ok([Ivl::whole(); 2]);
+    };
+    let (us, vs) = (Ser::<SMALL>::var_t(u, 1), Ser::var_s(v, 1));
+    let mut out = [Ivl::from(ZERO); 2];
+    for q in &parts {
+        let p = eval(face, &us, &vs, q.near())?;
+        out[0] = out[0].hull(norm(p.map(|c| c.at(1, 0))));
+        out[1] = out[1].hull(norm(p.map(|c| c.at(0, 1))));
+    }
+    Ok(out)
+}
+
+/// A bound on the area of a surface spanning a closed curve of length `perimeter`.
+fn cap_area(perimeter: Ivl) -> Ivl
+    ensures { (p : specs.ℚ) → specs.HoldsQ perimeter (specs.twice_of p) → specs.HoldsQ result (specs.square_of p) }
+{
+    let half = perimeter * Ivl::from(HALF);
+    half * half
+}
