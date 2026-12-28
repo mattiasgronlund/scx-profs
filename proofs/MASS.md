@@ -84,12 +84,25 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
 - `specs/LinkLines.antt`: the list of `met` has each line of the closed box, from `every_line` of `mass_cuts`.
 - `specs/LinkPad.antt`: the two places of a line are within the pad of `slip`.
 - `specs/LinkCopy.antt` and `specs/LinkRead.antt`: `apart` reads the formulas of the two parts beside a line, from the contract of `own_copy`.
+- `specs/LinkTold.antt`: `every_line` of `mass_cuts` also gives the lists of `seams`, and `times_law` the count of the copies in a long range.
 - `specs/Ribbon.antt`: the flux through the slit over one piece of one line.
+- `specs/FaceSewing.antt`: `seams_hold`, the flux through all slits and all holes of one face is at most the area times the reach that `seams` returns.
+- `specs/FaceGaps.antt` and `specs/LinkRange.antt`: `Slits::of` takes a gap as 0 only where no cut is strictly inside the range of the face. This range
+  holds the box of the loops, and the end of each join of each loop.
+- `specs/FaceWay.antt` and `specs/FaceOutline.antt`: `gap_at` and `image_length` count the step at each cut. `specs/FaceReach.antt` has the reach of a strip.
 
-**Open in `mass_slit`:** no theorem makes all premises of a cell from the `Link` files. For a box of nearly 64 periods or more, the list of the lines or
-the count of the copies stays a premise. SCX does not test `KnotsApart`: two different knots can become one float on a copy of the net. The text of
-`Slits::of`, `cuts`, `told`, `long`, `gap_at`, `image_length`, `seams` and the reach of a strip is not here, and no proof shows that the flux through
-all slits comes into the range of the volume.
+The contracts have the text of `cuts` and `long` of the code, not a premise in their place. The functions that call `cuts` have no proof that they end.
+
+**Open in `mass_slit`:**
+
+- No theorem makes all premises of a cell, or of `seams_hold`, from the theorems of the `Link` and `Face` files. The path, its flux, `patch::eval`,
+  `taylor`, `largest` and the end rows of the net (`cut_gap`) stay premises.
+- `patches` tests a box without the two floats beside it, and `met` with them. For a box of nearly 64 periods the list of the lines is a premise. For a
+  longer range, the numbers of the copies in the range are a premise.
+- SCX does not test `KnotsApart`: two different knots can become one float on a copy of the net. `specs/FaceCount.antt` has an input with a wrong volume.
+- A line exactly on an end of the range of the face is not covered by `specs/LinkPad.antt`, and neither is a face of 64 periods or more.
+- `loop_joins` is a premise, and so is the start of each join in the box of the loops.
+- No proof shows that the flux through all slits of all faces comes into the range of the volume.
 
 `mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
 

@@ -425,9 +425,7 @@ CRATE = Crate(
     own={
         "slits::FloatSteps": "the trait of `next_up` and `next_down`",
         "slits::FloatSteps for Real": "`next_up` and `next_down` of `f64`, by its bits",
-        "slits::Cut": "a premise: what `cuts`, `long` and `net_of` tell",
-        "slits::cuts": "the function of `Cut` by its Rust name",
-        "slits::long": "the function of `Cut` by its Rust name",
+        "slits::Cut": "a premise: the net that `net_of` gives",
         "slits::patches": "the function of `Evaluated` by its Rust name",
         "slits::eval": "the function of `Evaluated` by its Rust name",
         "slits::rough": "the function of `Seamed` by its Rust name",
