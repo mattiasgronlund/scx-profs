@@ -268,7 +268,8 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   allocation can fail at each time. `ordered_solve/specs/Results.antt` says what each other result means.
 - The full line as the result: repaired in `taylor` (the product, `sqrt_tm`, `recip`, `/`, `from_poly` and `from_points`: the contracts fix the case,
   the coefficients and how the remainder is made; `specs/Witness.antt` refuses the full line for small examples) and for `sqrt` of `Ivl` in `series` (`RootEnds`).
-  No contract limits the width of a result. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
+  No contract of `taylor` or `series` limits the width of a result. `Trig::sin_cos` for `Ivl` in `trig` does: for finite ends in order that are at most `M` in size, the sine
+  and the cosine are finite, in order, and at most `(1 + M) / 2^48` wider than the argument. The law refuses [-1, 1] for each point whose size is less than 2^49 - 1. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
   those that `wide` makes from the two function values, finite and from -1 to 4 or from -1 to 2 (`ArcLimits`, `QuarterLimits`). So is `exact_radius_nearest` in `arcs2d`, where the tries were not connected to the code.
 - Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
 - `wrapped_anywhere` (`ranges`) permits another place in the interval than the exact one.
