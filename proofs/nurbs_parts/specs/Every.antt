@@ -24,7 +24,7 @@ from Rattle.nurbs_parts.specs.Reaches use IvlAt, IvlMoved, between_ends
 from Rattle.nurbs_parts.specs.Sits use domain_is
 from Rattle.nurbs_parts.specs.Stands use Whole, apart, one_less, one_more, whole_back, whole_one, whole_zero
 from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
-from Rattle.ranges.specs.Counts use Close, Countable, Turned, difference_close, end_is, loss_up, span, turns_found
+from Rattle.ranges.specs.Counts use Countable, end_is, span, turns_found
 from Rattle.ranges.specs.Domains use CountsTurns, is_out, is_whole
 from Rattle.ranges.specs.HugeSteps use top
 from Rattle.ranges.specs.HugeWraps use Sized, paired_top, wrappable_top
@@ -82,6 +82,16 @@ high_real (nan _ _ _) (fin _ _ _) _ _ less _ = absurd (grind only less)
 high_real _ (inf _) _ never _ _ = absurd never
 high_real _ (nan _ _ _) _ never _ _ = absurd never
 
+-- What the number c must be, such that a piece holds each copy that is not within c of an end of the domain: more than the error g of the sum
+-- `a + p`, and such that no copy is lost above the two counts that `parts` reads.
+pub record Enough (p a : Float) (t : Ivl) (c : ℚ) : Type 0 where
+  pub g : ℚ
+  pub g_up : 𝟘 ≤ g
+  pub more : g < c
+  pub end_low : val a + val p ≤ val (a +ᶠ p) + g
+  pub end_high : val (a +ᶠ p) ≤ val a + val p + g
+  pub far : (k : Float) → Countable p a t.lo → CountsTurns p a t.lo k → val t.hi - val t.lo < val p → val t.hi - (val k + nat 2) * val p < val a + c
+
 little : 𝟘 ≤ tiny
 little = unfold computes in tt
 
@@ -93,6 +103,33 @@ rounded p a d = let h = abs_up (val a) in
 -- with no limit for the range; or at most 2^1022 for the period, for `a` and for the two ends of the range.
 abbrev pub Sizable : (t : Ivl) (a p : Float) → Type 0
 Sizable t a p = UsualPeriod p a ⊎ (Sized p a × (abs (val t.lo) ≤ top) × (abs (val t.hi) ≤ top))
+
+pub sized : (t : Ivl) (a p : Float) → Sizable t a p → Sized p a
+sized t a p (inl d) = sized_of p a d
+sized t a p (inr (d, _, _)) = d
+
+pub at_base : (p a : Float) → Sized p a → Countable p a a
+at_base p a d = record {
+    place = d.base; base = d.base; period = d.period; up = d.up; base_size = d.base_size;
+    period_size = d.period_size; start = d.base_size;
+    few = abs_under _ _ (lin d.up (reify atom) unfold follows in tt) (lin d.up (reify atom) unfold follows in tt) }
+
+-- `cut` is enough.
+pub cut_enough : (p a : Float) (t : Ivl) → Sized p a → Enough p a t (cut p a)
+cut_enough p a t d =
+    let (_, close) = end_is p a a (at_base p a d) in
+    let g = rounded p a d in
+    let base_up = Ord.abs_nonneg ℚ_algebra (val a) in
+    let G = unit * (abs (val a) + val p) in
+    let up : 𝟘 ≤ G = lin (base_up & d.up) (reify atom) unfold follows in tt in
+    let end_high : val (a +ᶠ p) ≤ val a + val p + G = lin (close & g) (reify atom) unfold follows in tt in
+    record {
+      g = G; g_up = up;
+      more = λ back. d.up (lin (back & base_up & d.up & little) (reify atom) unfold follows in tt);
+      end_low = lin (close & g) (reify atom) unfold follows in tt; end_high = end_high;
+      far = λ k z counted length back.
+          let second = (turns_found p a t.lo z k counted).high G up end_high in
+          length (lin (back & second) (reify atom) unfold follows in tt) }
 
 mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : List (ℕ × Ivl))
     (sound : IsKnots (along s axis).degree (along s axis).knots (along s axis).domain)
@@ -110,13 +147,23 @@ mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : L
       (v m : ℚ) → Whole m → val t.lo ≤ v → v ≤ val t.hi → val a + cut p a ≤ v - m * val p → v - m * val p + cut p a ≤ val a + val p
       → ¬ ¬ HoldsReal (along s axis) side sound t out (rat (v - m * val p))
 
-  -- The range is read where it is, or the pieces hold the whole domain, or they hold each such copy.
-  abbrev pub Copied : Type 0
-  Copied = Stays s axis t side out
-        ⊎ ((p : Float) × (period_of s axis ≡ Some p) × (((le p (t.hi -ᶠ t.lo) ≡ true) × WholeDomain) ⊎ ((le p (t.hi -ᶠ t.lo) ≡ false) × EachCopy p)))
+  -- The same for each number c that is enough.
+  abbrev pub EachEnough : Float → Type 0
+  EachEnough p =
+      (c : ℚ) → Enough p a t c → (v m : ℚ) → Whole m → val t.lo ≤ v → v ≤ val t.hi → val a + c ≤ v - m * val p → v - m * val p + c ≤ val a + val p
+      → ¬ ¬ HoldsReal (along s axis) side sound t out (rat (v - m * val p))
 
-  pub every_sized : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → ((p : Float) → period_of s axis ≡ Some p → Sizable t a p) → Copied
-  every_sized Lo Hi order differ usual = elim gives [
+  -- The range is read where it is, or the pieces hold the whole domain, or they hold each copy of `Each`.
+  abbrev pub CopiedBy : (Each : Float → Type 0) → Type 0
+  CopiedBy Each = Stays s axis t side out
+        ⊎ ((p : Float) × (period_of s axis ≡ Some p) × (((le p (t.hi -ᶠ t.lo) ≡ true) × WholeDomain) ⊎ ((le p (t.hi -ᶠ t.lo) ≡ false) × Each p)))
+
+  abbrev pub Copied : Type 0
+  Copied = CopiedBy EachCopy
+
+  pub every_enough : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → ((p : Float) → period_of s axis ≡ Some p → Sizable t a p)
+      → CopiedBy EachEnough
+  every_enough Lo Hi order differ usual = elim gives [
         | inl (none, _) ↦ inl (inl none)
         | inr (p, e, is, ends, which) ↦
             let e_is : e ≡ (t.lo, t.hi) = ends in
@@ -156,25 +203,15 @@ mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : L
           let bounds = between_ends t from (along s axis) side F starts a (along s axis).domain.max A B u joins in
           own_held (along s axis) side sound t out (IvlAt t from) u has (rat y) (low_real u.lo a y A bounds.0 low, high_real u.hi _ y B bounds.3 high)
 
-      sized : (p : Float) → Sizable t a p → Sized p a
-      sized p (inl d) = sized_of p a d
-      sized p (inr (d, _, _)) = d
-
       each : (p : Float) → period_of s axis ≡ Some p → Sizable t a p → (from : Float) → le p (t.hi -ᶠ t.lo) ≡ false
           → (k : Float) × CountsTurns p a t.lo k × (le (absᶠ k) furthest_copy ≡ true)
           → Copies HasBoth Clips Joins (IvlAt t from) (along s axis) side (IvlMoved p t) p t.lo t.hi out
             ⊎ ((is_out p a t.lo t.hi ≡ false) × Includes HasBoth Clips Joins (IvlAt t from) (along s axis) side out t)
-          → EachCopy p
-      -- The range is in the period. Its numbers are their own copies, and each other copy is within `cut` of an end or outside.
-      each p is sizable from short _ (inr (in_is, has)) v m W from_lo to_hi low high =
-          let d = sized p sizable in
-          let base : Countable p a a = record {
-                place = d.base; base = d.base; period = d.period; up = d.up; base_size = d.base_size;
-                period_size = lin d.period_size (reify atom) unfold follows in tt; start = lin d.base_size (reify atom) unfold follows in tt;
-                few = abs_under _ _ (lin d.up (reify atom) unfold follows in tt) (lin d.up (reify atom) unfold follows in tt) } in
-          let (E, close) = end_is p a a base in
-          let g = rounded p a d in
-          let base_up = Ord.abs_nonneg ℚ_algebra (val a) in
+          → EachEnough p
+      -- The range is in the period. Its numbers are their own copies, and each other copy is within c of an end or outside.
+      each p is sizable from short _ (inr (in_is, has)) c enough v m W from_lo to_hi low high =
+          let d = sized t a p sizable in
+          let (E, _) = end_is p a a (at_base p a d) in
           let (start, most) = in_period p a t.lo t.hi Lo.0 Hi.0 in_is in
           let start = (le_iff a t.lo d.base.0 Lo.0).0 (yes start) in
           let most = (le_iff t.hi (a +ᶠ p) Hi.0 E.0).0 (yes most) in
@@ -182,18 +219,18 @@ mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : L
           elim (apart 𝟙 m whole_one W) [
             | inl one ↦
                 let gap : 𝟘 ≤ m - 𝟙 = lin one (reify atom) unfold follows in tt in
-                absurd (d.up (lin (gap ✕ d.up & to_hi & most & close & g & low & base_up & little) (reify atom) unfold follows in tt))
+                absurd (enough.more (lin (gap ✕ d.up & to_hi & most & enough.end_high & low) (reify atom) unfold follows in tt))
             | inr less ↦ elim (apart 𝟘 m whole_zero W) [
                 | inr more ↦
                     let gap : 𝟘 ≤ 𝟘 - 𝟙 - m = lin more (reify atom) unfold follows in tt in
-                    absurd (d.up (lin (gap ✕ d.up & from_lo & start & high & base_up & little) (reify atom) unfold follows in tt))
+                    absurd (enough.more (lin (gap ✕ d.up & from_lo & start & high & enough.g_up) (reify atom) unfold follows in tt))
                 | inl none ↦
                     let z : m ≡ 𝟘 = ≤_antisymm _ _ (lin less (reify atom) unfold follows in tt) none in
                     subst (λ y. ¬ ¬ HoldsReal (along s axis) side sound t out (rat y)) (lin (multiple (val p) z) (reify atom) unfold follows in tt) own
               ]
           ]
-      each p is sizable from short (k, counted, near_by) (inl copies) v m W from_lo to_hi low high =
-          let d = sized p sizable in
+      each p is sizable from short (k, counted, near_by) (inl copies) c enough v m W from_lo to_hi low high =
+          let d = sized t a p sizable in
           let (k', parts, (_, counted'), wrapped, _) = copies in
           let z : Wrappable p a t.lo t.hi = elim sizable [
                 | inl d ↦ near_sizes p a t.lo t.hi d Lo Hi order (paired p a d t.lo t.hi k parts Lo wrapped (finite_of Lo.0, counted) short near_by).0
@@ -201,13 +238,7 @@ mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : L
                     (paired_top p a d t.lo t.hi k parts Lo start wrapped (finite_of Lo.0, counted) short near_by).0
               ] in
           let turned = turns_found p a t.lo z.from k counted in
-          let (_, close) = end_is p a t.lo z.from in
-          let g = rounded p a d in
-          let base_up = Ord.abs_nonneg ℚ_algebra (val a) in
-          let G = unit * (abs (val a) + val p) in
-          let up : 𝟘 ≤ G = lin (base_up & d.up) (reify atom) unfold follows in tt in
-          let first = turned.low G up (lin (close & g) (reify atom) unfold follows in tt) in
-          let second = turned.high G up (lin (close & g) (reify atom) unfold follows in tt) in
+          let first = turned.low enough.g enough.g_up enough.end_low in
           let length = (below p a t.lo t.hi z short).0 in
           let K = val k in
           let held = exact_copies s axis t side out sound gives p k d z short counted near_by from copies in
@@ -216,26 +247,34 @@ mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : L
           elim (apart K m turned.whole W) [
             | inr before ↦
                 let gap : 𝟘 ≤ K - m - 𝟙 = lin before (reify atom) unfold follows in tt in
-                absurd (d.up (lin (gap ✕ d.up & from_lo & first & high & base_up & little) (reify atom) unfold follows in tt))
+                absurd (enough.more (lin (gap ✕ d.up & from_lo & first & high) (reify atom) unfold follows in tt))
             | inl some ↦ elim (apart m K W turned.whole) [
                 | inl h ↦
                     let y_is = is_y K (≤_antisymm _ _ h some) in
                     subst (λ y. ¬ ¬ HoldsReal (along s axis) side sound t out (rat y)) y_is
-                      (one_way (lin (y_is & low & base_up & d.up & little) (reify atom) unfold follows in tt)
-                        (lin (y_is & high & close & g & base_up & d.up & little) (reify atom) unfold follows in tt)).1
+                      (one_way (lin (y_is & low & enough.g_up & enough.more) (reify atom) unfold follows in tt)
+                        (lin (y_is & high & enough.end_low & enough.more) (reify atom) unfold follows in tt)).1
                 | inr more ↦ elim (apart m (K + 𝟙) W (one_more turned.whole)) [
                     | inl h ↦
                         let y_is = is_y (K + 𝟙) (≤_antisymm _ _ h more) in
                         subst (λ y. ¬ ¬ HoldsReal (along s axis) side sound t out (rat y)) y_is
-                          (two_way (lin (y_is & low & base_up & d.up & little) (reify atom) unfold follows in tt)
-                            (lin (y_is & high & close & g & base_up & d.up & little) (reify atom) unfold follows in tt)
-                            (λ back. d.up (lin (y_is & back & low & close & g & base_up & little) (reify atom) unfold follows in tt))).1
+                          (two_way (lin (y_is & low & enough.g_up & enough.more) (reify atom) unfold follows in tt)
+                            (lin (y_is & high & enough.end_low & enough.more) (reify atom) unfold follows in tt)
+                            (λ back. enough.more (lin (y_is & back & low & enough.end_high) (reify atom) unfold follows in tt))).1
                     | inr far_ ↦
                         let gap : 𝟘 ≤ m - K - nat 2 = lin far_ (reify atom) unfold follows in tt in
-                        absurd (length (lin (gap ✕ d.up & to_hi & second & low) (reify atom) unfold follows in tt))
+                        absurd (enough.far k z.from counted length (lin (gap ✕ d.up & to_hi & low) (reify atom) unfold follows in tt))
                   ]
               ]
           ]
+
+  -- THE LAW for a number of the copies that are not within `cut` of an end
+  pub every_sized : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → ((p : Float) → period_of s axis ≡ Some p → Sizable t a p) → Copied
+  every_sized Lo Hi order differ usual = elim (every_enough Lo Hi order differ usual) [
+      | inl stays ↦ inl stays
+      | inr (p, is, inl whole) ↦ inr (p, is, inl whole)
+      | inr (p, is, inr (short, each)) ↦ inr (p, is, inr (short, each (cut p a) (cut_enough p a t (sized t a p (usual p is)))))
+    ]
 
   pub every_held : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → ((p : Float) → period_of s axis ≡ Some p → UsualPeriod p a) → Copied
   every_held Lo Hi order differ usual = every_sized Lo Hi order differ (λ p is. inl (usual p is))

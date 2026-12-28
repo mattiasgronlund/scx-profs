@@ -92,13 +92,15 @@ UNIT = Unit(
     },
     # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
     # - A piece holds the place (`home`) of each double of the range (`range_held`). For a range below a period that `wrapped` moves,
-    #   this needs `Fair`: `Margin`, or a period of 2^-1000 to 2^1022 with a low end of the domain of at most 2^1022 in size. All
+    #   this needs `Fair`: `Margin`, or a period of at most 2^1022 with a low end of the domain of at most 2^1022 in size (`Sized`). All
     #   doubles of the law are at most 2^1022 in size (`Usual`). The second condition is only about the domain. Thus it includes a range
-    #   over two cuts, one that is almost a period long (`specs/WitnessFar.antt`), and a domain that starts more than 2^48 periods from 0 (`specs/Far.antt`, `specs/WitnessDistant.antt`).
+    #   over two cuts, one that is almost a period long (`specs/WitnessFar.antt`), a domain that starts more than 2^48 periods from 0
+    #   (`specs/Far.antt`, `specs/WitnessDistant.antt`), and the smallest periods, down to one step of 2^-1074 (`specs/TinyWitness.antt`).
     # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it. For
     #   a range of a period or longer, the pieces hold each number of the domain (`every_sized`). `cut` is a rounding of the ends.
     #   The sizes are those of `Sizable`: a period of at most 2^946 on a domain that starts at most 2^996 from 0, with no limit for the
     #   range; or at most 2^1022 for the period, the low end of the domain and the ends of the range.
+    #   For a domain of at most 2^48 steps of 2^-1074, no copy strictly between the ends is lost (`every_inside` in `specs/TinyEvery.antt`).
     # - The high limit of a piece is `max(b, fl(a + p))` (`range_sits`), and `a + p` can round above `b` (`past_end`).
     # `None` has a reason in `PartsOf`. `specs/Given.antt` proves that a finite range in order gives `Some`, with these conditions:
     # sizes of at most 2^1022, and, for a range that is not read in place, a low end that is `Near`, the sizes of `Wrappable`, and a
@@ -112,7 +114,6 @@ UNIT = Unit(
     # ends of a part of `wrapped` are NaN (`law_is_false` in `ranges/specs/HugeExamples.antt`), and `parts` does not read that part. This is a test of
     # the Rust code: the domain from 2.3004882653444485e307 to 2.30569921477124e307, the range from -1.5672076307658717e308 to
     # -1.5666865358231927e308 and the side `Above` give no piece for the place 2.3024423713794946e307 of -1.567012220162367e308.
-    # These points of the promise are open:
-    # - Places and copies for a period below 2^-1000.
+    # This point of the promise is open:
     # - Places and copies for sizes from 2^1022 to 2^1023. Tests found no lost point there.
 )
