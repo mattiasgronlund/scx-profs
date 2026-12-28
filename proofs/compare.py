@@ -466,6 +466,12 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     files without an own `iter`, `map`, `reduce` or `each_ref`, and without an own item `Vec`, `Option`, `Some` or `None`.
 209. The only argument `|x: A| f::<T>(x)` of a method is `f::<T>`, where `f` is the name of a function and not of a value in the body. The closure only gives its argument to `f`. Rattle cannot use a function that has a clause
     with a star as a closure.
+230. `S { v: { let mut w = Vec::new(); for p in I.iter() { w.push(E); } w }` is `S { v: I.iter().map(|p| E).collect()`, for the first field `v` of a compared struct `S` of the file, where the type of `v` in Rust is
+    `Vec<..>`. `collect` calls the closure for one item after the other, and keeps the values in this order. `I` is a name, or a field of one, and Rust has the same `I`, `p` and `E`. `p` is a name or `&` and a name. `E` is
+    one operand with no jump, no closure and no `;`. The name `w` has no other place in the function. The rule is only for two files without an own `iter`, `map`, `collect` or `push`, without an own `Vec`, and without `capacity`.
+231. `g(&mut v);` is `v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));`, where `v` is a name, by the text of `g` in `fixed`. The parameter of `g` is a `&mut [[Real; 2]]`. `g` has two branches with this
+    sort. The one has `A::total_cmp` and the other `B::total_cmp`, and `rattle_only` shows that each of them is `f64::total_cmp`, as in rule 130. So the two branches do the same, and only their contracts are different.
+    The rule is only for two files without an own `sort_by`, `then`, `iter` or `any`.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -5344,6 +5350,61 @@ def collected(ts, i):  # rule 147
     return [*out, v, *toks(".push("), body[-1], *toks("); }")], stop + 1
 
 
+OWN_GATHER = re.compile(r"\bfn\s+(iter|map|collect|push|from_iter)\b|\bcapacity\b")
+
+
+def gathered(unit, rust_file, f, rust, ts, i):  # rule 230
+    """`S { v: { let mut w = Vec::new(); for p in I.iter() { w.push(E); } w }` is `S { v: I.iter().map(|p| E).collect()`."""
+    if ts[i][0] != "id" or ts_at(ts, i + 1) != P["{"] or ts_at(ts, i - 1) == P["::"] or not (head := holes(ts, i + 2, "_1: { let mut _2 = Vec::new(); for")):
+        return None
+    (field, w), k = head, i + 2 + len(toks("v: { let mut w = Vec::new(); for"))
+    j = k + starts(ts, k, "&")
+    p, at = ts_at(ts, j), j + 2
+    if ts_at(ts, j + 1) != word("in") or p[0] != "id" or p in NO_CALL or p == w:
+        return None
+    over = ts[at : chain_end(ts, at)]
+    at += len(over)
+    if len(over) < 5 or over[-4:] != toks(".iter()") or any(t[0] != "id" if n % 2 == 0 else t != P["."] for n, t in enumerate(over[:-4])):
+        return None
+    if not starts(ts, at, "{") or ts_at(ts, at + 1) != w or not starts(ts, at + 2, ".push("):
+        return None
+    stop = end(ts, at + 4)
+    e, last = ts[at + 5 : stop - 1], end(ts, i + 3 + 1)
+    if ts[stop : stop + 4] != [P[";"], P["}"], w, P["}"]] or stop + 4 != last or not e or chain_end(e, 0) != len(e):
+        return None
+    if LEAVES & {*e} or {BAR, ("p", "||"), P[";"], P["{"], word("let")} & {*e} or w in NO_CALL or ts.count(w) != 3 or w in f.bound():
+        return None
+    every = [x.ts for x in items(unit.text[rust_file], False, True) if (x.kind, x.name) == ("struct", ts[i][1])]
+    if len(every) != 1 or P["{"] not in every[0] or ts[i][1] not in {m for _, m in unit.structs}:
+        return None
+    fields = [x[x[0] == word("pub") :] for x in split(every[0][find(every[0], (P["{"],), 0) + 1 : -1], P[","]) if x]
+    if [starts(x, 1, ": Vec<") for x in fields if x[0] == field] != [True]:
+        return None
+    start = [*ts[i : i + 2], field, P[":"], *over, *toks(".map(|"), *ts[k : j + 1], BAR]
+    want = ([*start, *body, *toks(").collect()")] for body in (e, [P["{"], *e, P["}"]]))
+    return next(((out, last) for out in want if has_part(rust, out)), None)
+
+
+OWN_SORT = re.compile(r"\bfn\s+(sort_by|then|iter|any)\b")
+SORT_PAIRS = (
+    "(xs: &mut [[Real; 2]]) { if xs.iter().any(|p| { p[0].is_nan() || p[1].is_nan() })"
+    " { xs.sort_by(|a, b| { _1::total_cmp(&a[0], &b[0]).then(_1::total_cmp(&a[1], &b[1])) }); }"
+    " else { xs.sort_by(|a, b| { _2::total_cmp(&a[0], &b[0]).then(_2::total_cmp(&a[1], &b[1])) }); } }"
+)
+
+
+def sorted_pairs(unit, file, f, rust, ts, i):  # rule 231
+    """`g(&mut v);` is `v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));`, by the text of `g`."""
+    call = holes(ts, i, "_1(&mut _2);")
+    if not call or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    found = filled(own_text(unit, file, f, call[0][1])[2:], SORT_PAIRS)
+    if not found or not total_orders(unit, file, [x[1] for x in found]):
+        return None
+    out = [call[1], *toks(".sort_by(|a, b| { a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])) })")]
+    return (out, i + 6) if has_part(rust, out) else None
+
+
 def of_match_and_then(rust, ts, i):  # rule 148
     """`let h = match E { Ok(x) => F, Err(y) => Err(y) };` is `let h = E.and_then(|x| F);`."""
     if not starts(ts, i, "= match"):
@@ -6142,6 +6203,10 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if not {"Vec", "Ok", "Err"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec" and not {word("Vec"), word("Ok"), word("Err")} & {*a.bound()}:
             b.body = scan(b.body, functools.partial(of_match_and_then, a.body))
             a.body = scan(a.body, collected)
+        if not any(OWN_GATHER.search(unit.text[x]) for x in (rust_file, file)) and "Vec" not in found_in(unit, rust_file) and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec" and not word("Vec") in a.bound():
+            b.body = scan(b.body, functools.partial(gathered, unit, rust_file, b, a.body))
+        if not any(OWN_SORT.search(unit.text[x]) for x in (rust_file, file)):
+            b.body = scan(b.body, functools.partial(sorted_pairs, unit, file, b, a.body))
         if "Some" not in {*found_in(unit, rust_file), *found_in(unit, file)} and not own_steps(unit.text[rust_file]) and not own_steps(unit.text[file]):
             while (made := scan(b.body, functools.partial(of_zip, a.body))) != b.body:  # A loop can be in another one.
                 b.body = made
@@ -13194,6 +13259,147 @@ TAKING_WRONG = (
 )
 
 
+# The same for the rule 230.
+GATHERED_RUST = """
+pub struct Row { pub places: Vec<usize>, pub first: usize }
+pub struct Held { all: Vec<f64> }
+impl Held {
+    fn add(&mut self, x: f64) -> usize { self.all.push(x); self.all.len() }
+    pub fn row(&mut self, of: &[f64], first: usize) -> Row { Row { places: of.iter().map(|&x| self.add(x)).collect(), first } }
+}
+"""
+GATHERED_RATTLE = """
+pub struct Row { pub places: Vec<usize>, pub first: usize }
+pub struct Held { all: Vec<Real> }
+impl Held {
+    #[total]
+    fn add(&mut self, x: Real) -> usize { self.all.push(x); self.all.len() }
+    #[total]
+    pub fn row(&mut self, of: &[Real], first: usize) -> Row { Row { places: { let mut out = Vec::new(); for &x in of.iter() { out.push(self.add(x)); } out }, first } }
+}
+"""
+_GATHERED_USES = "use core::num::MaybeNan;\nuse std::vec::Vec;\ntype Real = MaybeNan<f64>;"
+GATHERED = Unit(
+    name="gathered",
+    generic=True,
+    rust={"gathered": "crates/scx-algo/src/gathered.rs"},
+    rattle={"lib": "proofs/gathered/src/lib.rt"},
+    functions={("lib", n): "gathered" for n in ("Held::add", "Held::row")},
+    structs={("lib", "Row"): "gathered", ("lib", "Held"): "gathered"},
+    imports={},
+    fixed={},
+    heads={"lib": _GATHERED_USES + " impl Held {}"},
+    text={"gathered": GATHERED_RUST, "lib": _GATHERED_USES + GATHERED_RATTLE},
+)
+GATHERED_FINE = (
+    (230, "gathered", ("|&x| self.add(x)", "|&x| { self.add(x) }")),
+    (230, "*", ("self.add(x)", "self.all.len()")),
+    (230, "gathered", ("|&x| self.add(x)", "|x| self.add(*x)")),
+    (230, "lib", ("let mut out", "let mut taken"), ("out.push", "taken.push"), ("out }", "taken }")),
+    (230, "gathered", ("of.iter().map(|&x| self.add(x)).collect()", "{ let mut out = Vec::new(); for &x in of.iter() { out.push(self.add(x)); } out }")),
+)
+GATHERED_WRONG = (
+    (230, "gathered", "of.iter().map(", "of.iter().rev().map(", "Held::row (gathered)"),
+    (230, "gathered", "of.iter().map(", "of.iter().skip(1).map(", "Held::row (gathered)"),
+    (230, "gathered", "of.iter().map(", "self.all.iter().map(", "Held::row (gathered)"),
+    (230, "gathered", "self.add(x)", "self.add(-x)", "Held::row (gathered)"),
+    (230, "gathered", "pub places: Vec<usize>", "pub places: Box<[usize]>", "Row"),
+    (230, "*", "pub places: Vec<usize>", "pub places: Box<[usize]>", "Held::row (gathered)"),
+    (230, "gathered", "pub struct Row", "pub struct Vec; pub struct Row", "Held::row (gathered)"),
+    (230, "gathered", "impl Held {", "pub trait Own { fn map(self); } impl Held {", "Held::row (gathered)"),
+    (230, "gathered", "|&x| self.add(x)", "|&x| self.add(first)", "Held::row (gathered)"),
+    (230, "lib", "for &x in of.iter()", "for &x in of.iter().rev()", "Held::row (gathered)"),
+    (230, "lib", "for &x in of.iter()", "for x in of.iter()", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "out.insert(0, self.add(x));", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "out.push(self.add(x)); out.push(self.add(x));", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "self.add(x);", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "out.push(self.add(x)); break;", "Held::row (gathered)"),
+    (230, "lib", "out.push(self.add(x));", "if first == 0 { return Row { places: out, first }; } out.push(self.add(x));", "Held::row (gathered)"),
+    (230, "lib", " out }, first", " Vec::new() }, first", "Held::row (gathered)"),
+    (230, "lib", "let mut out = Vec::new();", "let mut out = Vec::new(); self.add(first);", "Held::row (gathered)"),
+    (230, "*", "self.add(x)", "self.add(out)", "Held::row (gathered)"),
+    (230, "*", "self.add(x)", "x.to_bits() as usize", "Held::row (gathered)"),
+)
+
+
+IN_PAIRS_RUST = """
+pub fn placed(mut v: Vec<[f64; 2]>) -> Vec<[f64; 2]> { v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))); v.dedup(); v }
+"""
+IN_PAIRS_RATTLE = """
+trait AnyOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }
+impl AnyOrder for Real { #[total] fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }
+trait Order: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }
+impl Order for Real { #[total] fn total_cmp(&self, other: &Real) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }
+#[total]
+fn sort_pairs(xs: &mut [[Real; 2]]) ensures { specs.HasSamePairs xs } {
+    if xs.iter().any(|p| p[0].is_nan() || p[1].is_nan()) {
+        xs.sort_by(|a, b| AnyOrder::total_cmp(&a[0], &b[0]).then(AnyOrder::total_cmp(&a[1], &b[1])));
+    } else {
+        xs.sort_by(|a, b| Order::total_cmp(&a[0], &b[0]).then(Order::total_cmp(&a[1], &b[1])));
+    }
+}
+#[total]
+pub fn placed(mut v: Vec<[Real; 2]>) -> Vec<[Real; 2]> { sort_pairs(&mut v); v.dedup(); v }
+"""
+_PAIRS = "{ if xs.iter().any(|p| { p[0].is_nan() || p[1].is_nan() }) { xs.sort_by(|a, b| { X }); } else { xs.sort_by(|a, b| { Y }); } }"
+_BY = "NAME::total_cmp(&a[0], &b[0]).then(NAME::total_cmp(&a[1], &b[1]))"
+IN_PAIRS = dataclasses.replace(
+    ROOTS,
+    name="in_pairs",
+    rust={"in_pairs": "crates/scx-num/src/in_pairs.rs"},
+    rattle={"lib": "proofs/in_pairs/src/lib.rt"},
+    functions={("lib", "placed"): "in_pairs"},
+    fixed={("lib", "sort_pairs"): "fn sort_pairs(xs: &mut [[Real; 2]]) " + _PAIRS.replace("X", _BY.replace("NAME", "AnyOrder")).replace("Y", _BY.replace("NAME", "Order"))},
+    traits={},
+    impls={},
+    text={"in_pairs": IN_PAIRS_RUST, "lib": ROOTS.text["lib"].replace(ROOTS_RATTLE, IN_PAIRS_RATTLE)},
+)
+_CALL = "sort_pairs(&mut v); v.dedup()"
+IN_PAIRS_FINE = (
+    (231, "*", ("v.dedup(); v }", "v.dedup(); v.dedup(); v }")),
+    (231, "in_pairs", ("|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))", "|a, b| { a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])) }")),
+)
+IN_PAIRS_WRONG = (
+    (231, "in_pairs", "a[0].total_cmp(&b[0])", "b[0].total_cmp(&a[0])", "the bodies"),
+    (231, "in_pairs", "a[0].total_cmp(&b[0])", "a[1].total_cmp(&b[1])", "the bodies"),
+    (231, "in_pairs", ".then(a[1].total_cmp(&b[1]))", "", "the bodies"),
+    (231, "in_pairs", "a[0].total_cmp(&b[0])", "a[0].partial_cmp(&b[0])", "the bodies"),
+    (231, "in_pairs", "v.sort_by(", "v.sort_unstable_by(", "the bodies"),
+    (231, "in_pairs", "v.sort_by(", "v[1..].sort_by(", "the bodies"),
+    (231, "lib", _CALL, "sort_pairs(&mut v[1..]); v.dedup()", "the bodies"),
+    (231, "lib", _CALL, "v.dedup(); sort_pairs(&mut v)", "the bodies"),
+    (231, "lib", _CALL, "v.dedup()", "the bodies"),
+    (231, "lib", _CALL, "crate::sort_pairs(&mut v); v.dedup()", "the bodies"),
+    (231, "lib", _CALL, "let sort_pairs = other; sort_pairs(&mut v); v.dedup()", "the bodies"),
+    (231, "lib", "p[1].is_nan()", "p[0].is_nan()", "sort_pairs"),
+    (231, "lib", "(AnyOrder::total_cmp(&a[1], &b[1]))", "(AnyOrder::total_cmp(&b[1], &a[1]))", "sort_pairs"),
+)
+
+
+def in_pairs():  # rule 231
+    """Whether `sort_pairs` can have this text in `fixed`, or an `impl` this text in `rattle_only`."""
+    helper, impl = ("lib", "sort_pairs"), ("lib", "<f64 as Order>")
+    f, ts = Generic(one(IN_PAIRS, "lib", "fn", "placed"), True), toks("{ sort_pairs(&mut v); }")
+    rust = toks("v.sort_by(|a, b| { a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])) });")
+    changes = (
+        (helper, "xs", "xs", True),
+        (helper, "AnyOrder", "Order", True),  # The two branches can have the same trait.
+        (helper, "AnyOrder", "Real", False),
+        (helper, "Order::total_cmp(&a[0], &b[0]).then(Order", "Order::total_cmp(&b[0], &a[0]).then(Order", False),
+        (helper, "&a[1], &b[1]", "&a[0], &b[0]", False),
+        (helper, "} else {", "} if xs.len() > 1 {", False),
+        (helper, "&mut [[Real; 2]]", "&mut [[Real; 3]]", False),
+        (impl, "self.to_bits()", "other.to_bits()", False),
+        (impl, "fn total_cmp", "fn partial_cmp", False),
+    )
+    out = []
+    for at, old, new, fine in changes:
+        changed = [{**x, at: x[at].replace(old, new)} if at in x else x for x in (IN_PAIRS.fixed, IN_PAIRS.rattle_only)]
+        unit = dataclasses.replace(IN_PAIRS, fixed=changed[0], rattle_only=changed[1])
+        out.append((sorted_pairs(unit, "lib", f, rust, ts, 1) is not None) == fine and (old == new or changed != [IN_PAIRS.fixed, IN_PAIRS.rattle_only]))
+    return out + [sorted_pairs(IN_PAIRS, "lib", f, rust[:-3], ts, 1) is None]
+
+
 def examples():
     every = (
         ("22 to 34", EXAMPLE, FINE, WRONG),
@@ -13219,6 +13425,8 @@ def examples():
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
         ("169, 192 to 198, and 207 to 209", JOINED, JOINED_FINE, JOINED_WRONG),
+        ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
+        ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
     methods_ += [PATHS_RATTLE.count(a) == 1 and not no_method(PATHS.changed("lib", PATHS_RATTLE.replace(a, b)), "Out", "all") for a, b in PATHS_METHODS]
@@ -13238,6 +13446,8 @@ def examples():
     print(f"self-test of `NOT_CALLED`: 4 texts, {methods_[-4:].count(False)} errors")
     methods_ += sorts()
     print(f"self-test of the text of `sort_floats`: 9 texts, {methods_[-9:].count(False)} errors")
+    methods_ += in_pairs()
+    print(f"self-test of the text of `sort_pairs`: 10 texts, {methods_[-10:].count(False)} errors")
     methods_ += of_units()
     print(f"self-test of the texts in `units.py` for the rules 184 to 189: 4 questions, {methods_[-4:].count(False)} errors")
     methods_ += only_known()

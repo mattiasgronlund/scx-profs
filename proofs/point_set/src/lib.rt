@@ -37,6 +37,26 @@ impl FloatOrder for Real {
     }
 }
 
+/// `f64::total_cmp` for two numbers that are no NaN, with the same text. Each use proves this condition. Thus a sort knows the order.
+trait NumberOrder: Copy {
+    ghost IsNumber: { Self → Type 0 };
+    ghost ordered: { Self → Self → specs.Ordering };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        requires { IsNumber self.now × IsNumber other.now }
+        ensures { result ≡ ordered self.now other.now };
+}
+
+impl NumberOrder for Real {
+    ghost IsNumber = { specs.IsNumber };
+    ghost ordered = { specs.order_of };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 #[total]
 pub enum PointContainment {
@@ -255,11 +275,30 @@ impl PointSet {
     }
 }
 
+/// Puts the points in the order of the first number, and then of the second one, by `f64::total_cmp`. In Rust this is one call of
+/// `sort_by`, and the two branches here have the text of that call. Only their contracts are different: the contract of `sort_by`
+/// tells the order only if one order is right for all calls of the comparison. The place of a NaN is open, so no order is right if
+/// a number can be a NaN.
+#[total]
+fn sort_pairs(xs: &mut [[Real; 2]])
+    ensures permutes { specs.HasSamePairs xs }
+    ensures sorts { specs.AllNumbers xs.old → specs.InOrder xs.new }
+{
+    if xs.iter().any(|p| ensures { result ≡ specs.has_nan p.now } { p[0].is_nan() || p[1].is_nan() }) {
+        xs.sort_by(|a, b| FloatOrder::total_cmp(&a[0], &b[0]).then(FloatOrder::total_cmp(&a[1], &b[1])));
+    } else {
+        xs.sort_by(|a, b|
+            requires { specs.IsPair a.now × specs.IsPair b.now }
+            ensures { result ≡ specs.before a.now b.now }
+        { NumberOrder::total_cmp(&a[0], &b[0]).then(NumberOrder::total_cmp(&a[1], &b[1])) });
+    }
+}
+
 #[total]
 fn convex_hull(mut pts: Vec<[Real; 2]>) -> Vec<[Real; 2]>
     ensures { specs.HullOf pts result }
 {
-    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    sort_pairs(&mut pts);
     pts.dedup();
     if pts.len() < 3 {
         return pts;
