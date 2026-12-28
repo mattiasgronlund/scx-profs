@@ -171,9 +171,11 @@ UNIT = Unit(
     complete=("cdt", "replay"),
     not_proved=(
         "`InsertionCache`: the promise that each block is true (`Sound`) is an invariant of the type, thus no caller must show it. Rust has only the comment for it",
-        "`Triangulation::new_cached`: no contract says that its result is the result of `Triangulation::new`."
-        " `InsertionCache::build` promises the mesh and the budget of the single insertions for `Ok`, and their first error for `Err`."
-        " The other text of `Triangulation::build` is the same for the two functions, but `hilbert_order` and `constrain` do not promise one result",
+        "`Triangulation::new`, `Triangulation::new_cached`: that they give the same error. If the counter of the budget is not above its limit at the start,"
+        " one gives `Ok` if and only if the other gives `Ok` (`decides`), and then the meshes and the budgets are equal (`makes`, `same`)."
+        " No promise says which index `NotFinite`, `NoSuchPoint` and `Duplicate` name, or which of `Exhausted` and `Crossing` comes",
+        "`Triangulation::new`, `Triangulation::new_cached`: that a segment that occurs two times has no effect. The order of the segments, and the end at which"
+        " each one starts, have no effect (`any_order`)",
         "`Triangulation::insert`, `refine_kept`, `refine_kept_observing`: for a mesh with too few free names for the new triangles, no promise says when they give"
         " the error `Lost`. `check_size` counts only the points. If there are names, and the triangles cover each place one time, `Lost` is impossible"
         " (`Declines` in `specs/Meshes.antt`, `Halts` in `specs/Refine.antt`). `Triangulation::new` gives such a mesh, and the other functions keep it",
@@ -188,7 +190,8 @@ UNIT = Unit(
         " is on a segment of the input",
         "The budget: how many units a call uses. The contracts say that the units left do not become more,"
         " and that `Exhausted` comes only when the counter of the budget is above its limit after the call",
-        "`triangulate`: that the order of the points and of the segments does not change the triangles",
+        "`Triangulation::new`, `triangulate`: that the order of the points does not change the triangles. `triangulate` and `triangulate_as` do not name"
+        " the run of `Triangulation::new`, thus their contracts also do not say that the order of the segments has no effect",
         "`Triangulation::insert`: that the box of the points, with three times its span on each side, is in the enclosing triangle."
         " This is false when the span is one unit in the last place: for the points (1, 1) and (1 + 2^-52, 1 + 2^-52),"
         " the point (1 + 2^-50, 1 + 2^-50) gives `Outside`",
