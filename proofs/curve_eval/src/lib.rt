@@ -820,6 +820,91 @@ where l >= 1, logic l,
     Some((n0, nd))
 }
 
+/// `about`, with the weight 1.
+#[total]
+fn about(q: Point2, o: Option<Point2>) -> Box2
+    ensures { specs.FinitePoint q → specs.FineOrigin o → specs.About q o result }
+{
+    let r = Box2 { x: Ivl::from(q.x), y: Ivl::from(q.y) };
+    match o {
+        Some(o) => Box2 { x: r.x - Ivl::from(ONE) * Ivl::from(o.x), y: r.y - Ivl::from(ONE) * Ivl::from(o.y) },
+        None => r,
+    }
+}
+
+/// `moved`
+#[total]
+fn moved<level l>(c: Box2, o: Option<Point2>) -> Box2
+where l >= 1, logic l,
+    ensures back { specs.FineOrigin o → specs.Moves c o result }
+{
+    match o {
+        Some(o) => Box2 { x: c.x + Ivl::from(o.x), y: c.y + Ivl::from(o.y) },
+        None => c,
+    }
+}
+
+/// `derivative_origin`: in each coordinate the first point of the span, or 0.
+#[total]
+fn derivative_origin(curve: &NurbsCurve, first: usize) -> Option<Point2>
+    requires { specs.CurveWell curve.now }
+    requires { first + curve.now.knots.degree < 2 ^ 64 }
+    ensures { specs.FineOrigin result }
+{
+    let f = *curve.points().get(first)?;
+    let mut spread = Point2 { x: ZERO, y: ZERO };
+    let mut reach = Point2 { x: ZERO, y: ZERO };
+    for i in 0..=curve.knot_vector().degree() {
+        let q = *curve.points().get(first + i)?;
+        spread = Point2 { x: spread.x.max((q.x - f.x).abs()), y: spread.y.max((q.y - f.y).abs()) };
+        reach = Point2 { x: reach.x.max(q.x.abs()), y: reach.y.max(q.y.abs()) };
+    }
+    Some(Point2 { x: if spread.x < reach.x { f.x } else { ZERO }, y: if spread.y < reach.y { f.y } else { ZERO } })
+}
+
+/// The sum of `row[i] P[first + i]` about `o`: `blend_by` in the loop over the points of the span, for one order.
+#[total]
+fn blended<level l>(curve: &NurbsCurve, first: usize, row: &Vec<Ivl>, o: Option<Point2>) -> Option<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { first + curve.now.knots.degree < 2 ^ 64 }
+    requires { specs.FineOrigin o }
+    ensures sums { (b : _) → result ≡ Some b → specs.Blended curve.now first row.now o b }
+{
+    let zero = Ivl::from(ZERO);
+    let mut c = Box2 { x: zero, y: zero };
+    for i in 0..=curve.knot_vector().degree() {
+        let q = about(*curve.points().get(first + i)?, o);
+        let v = *row.get(i)?;
+        c = Box2 { x: c.x + v * q.x, y: c.y + v * q.y };
+    }
+    Some(c)
+}
+
+/// `jet_span` for a curve without weights: the point and the derivatives of the orders 1 to `order`. With `order` 0 it is `point_span`.
+#[total]
+fn jet_span<level l>(curve: &NurbsCurve, u: Ivl, span: usize, order: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { order ≤ 9 }
+    ensures jet { (j : _) → result ≡ Some j → specs.JetOf curve.now span u order j }
+{
+    let kv = curve.knot_vector();
+    let (n0, nd) = derivs_over(kv, span, u, order)?;
+    let first = span.checked_sub(kv.degree())?;
+    let o = if u.lo < u.hi { Some(*curve.points().get(first)?) } else { None };
+    let od = match o {
+        Some(o) => Some(o),
+        None => derivative_origin(curve, first),
+    };
+    let mut out = Vec::new();
+    out.push(moved(blended(curve, first, &n0, o)?, o));
+    for k in 0..order {
+        out.push(blended(curve, first, nd.get(k)?, od)?);
+    }
+    Some(out)
+}
+
 /// THE NAMED PREMISE ON THE CODE, AND IT IS OPEN: `NurbsCurve::jet_over` (crates/scx-nurbs/src/eval_over.rs), with `pieces`, `jet_span`, `derivs_over` and `centred`. Its ranges
 /// hold the point and the derivatives of the orders 1 to `order`, from both sides of each knot inside the range.
 pub trait Evaluator<level l>
