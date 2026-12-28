@@ -1,0 +1,172 @@
+-- The formulas of `Wide`: a double `m` times `2 ^ e`, and the two ways of `inverse` to the rows of the linear part.
+from Prim.Native.Nat use log2, ℕ
+from Rattle.affine.specs.Formulas use columns, first, no_vector, second, third
+from Rattle.affine.specs.Shapes use Map, back, crossed, determinant, linear
+from Rattle.affine.types use Affine, Wide
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg, ◌*◌, ◌+◌, ◌/◌
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.fmath_dd.specs.Promises use power
+from Rattle.small_matrix.specs.Contracts use float
+from Rattle.small_matrix.specs.Formulas use Numbers
+from Rattle.vectors.specs use Crosses, Dots, one, zero
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float, binary64, eq, fin, finite, inf, lt, nan
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Value use val
+from RattleIntegers.Integer use ltb_ℤ, neg_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+use reals.Rational.Rat as Q
+from std.Bool use Bool, cond, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- The number of a `Wide`: `m` times `2 ^ e`
+abbrev pub wide : Float → ℤ → Wide
+wide m e = record { m = m; e = e }
+
+-- 0, an infinity or a NaN: `Wide::new` keeps it with the exponent 0.
+abbrev pub has_none : Float → Bool
+has_none x = eq x zero || not (finite x)
+
+-- The largest `k` with `2 ^ k` at most the size of the number, for a number other than 0
+abbrev pub exponent_of : Float → ℤ
+exponent_of (fin _ m e) = pos (log2 m) +ℤ e
+exponent_of (inf _) = pos 0
+exponent_of (nan _ _ _) = pos 0
+
+-- `x` times `2 ^ k` with one rounding
+abbrev pub scaled_by : Float → ℤ → Float
+scaled_by x k = cond (has_none x) x (round_rat binary64 (val x Q.* power k))
+
+-- The sum of two exponents in 32 bits. It is the exact sum for all exponents that come from a map: `specs/WideSums.antt`.
+abbrev pub plus32 : ℤ → ℤ → ℤ
+plus32 a b = wrapped 32 (a +ℤ b)
+
+abbrev pub minus32 : ℤ → ℤ → ℤ
+minus32 a b = wrapped 32 (a -ℤ b)
+
+-- `Wide::new`
+abbrev pub wide_new : Float → ℤ → Wide
+wide_new x e = cond (has_none x) (wide x (pos 0)) (wide (scaled_by x (neg_ℤ (exponent_of x))) (plus32 e (exponent_of x)))
+
+abbrev pub larger_z : ℤ → ℤ → ℤ
+larger_z a b = cond (ltb_ℤ b a) a b
+
+abbrev pub smaller_z : ℤ → ℤ → ℤ
+smaller_z a b = cond (ltb_ℤ b a) b a
+
+-- The number of `x` over `2 ^ e`. An exponent below -200 counts as -200.
+abbrev pub lined_up : Wide → ℤ → Float
+lined_up x e = scaled_by x.m (larger_z (minus32 x.e e) (negsuc 199))
+
+abbrev pub wide_sum : Wide → Wide → Wide
+wide_sum a b =
+    cond (eq a.m zero && not (eq b.m zero)) b
+      (cond (eq b.m zero && not (eq a.m zero)) a
+        (let e = larger_z a.e b.e in wide_new (lined_up a e + lined_up b e) e))
+
+abbrev pub wide_negated : Wide → Wide
+wide_negated a = wide (neg a.m) a.e
+
+abbrev pub wide_product : Wide → Wide → Wide
+wide_product a b = wide_new (a.m * b.m) (plus32 a.e b.e)
+
+abbrev pub wide_quotient : Wide → Wide → Wide
+wide_quotient a b = wide_new (a.m / b.m) (minus32 a.e b.e)
+
+-- The operators of `Wide` in place of those of the doubles
+abbrev pub wides : Numbers Wide
+wides = record {
+  nought = wide zero (pos 0);
+  plus = wide_sum;
+  minus = λ a b. wide_sum a (wide_negated b);
+  times = wide_product;
+  over = wide_quotient;
+  negated = wide_negated;
+}
+
+-- The exponent in `[-1022, 1023]` that is nearest to `e`
+abbrev pub near : ℤ → ℤ
+near e = cond (ltb_ℤ e (negsuc 1021)) (negsuc 1021) (cond (ltb_ℤ (pos 1023) e) (pos 1023) e)
+
+-- `Wide::double_of_product`
+abbrev pub double_of : Wide → Wide → Float
+double_of a b =
+    let e = plus32 a.e b.e in
+    scaled_by a.m (near e) * scaled_by b.m (near (e -ℤ near e))
+
+-- ---- The rows
+
+-- 2 ^ -128 and 2 ^ 128
+abbrev pub low_plain : Float
+low_plain = lit 4030721666496593920
+
+abbrev pub high_plain : Float
+high_plain = lit 5183643171103440896
+
+-- The entry is 0 or has a size from `2 ^ -128` to `2 ^ 128`. The code gives `true` for a NaN too, and no regular map has one.
+abbrev pub plain_entry : Float → Bool
+plain_entry x = not (lt high_plain (abs x)) && (eq (abs x) zero || not (lt (abs x) low_plain))
+
+abbrev pub plain_vector : Vec3 Float → Bool
+plain_vector v = plain_entry v.x && (plain_entry v.y && plain_entry v.z)
+
+abbrev pub plain_vectors : List (Vec3 Float) → Bool
+plain_vectors [] = true
+plain_vectors (v ∷ l) = plain_vector v && plain_vectors l
+
+abbrev pub is_plain : Affine → Bool
+is_plain m = plain_vectors m.axes
+
+abbrev pub each : {A B : Type 0} → (A → B) → Vec3 A → Vec3 B
+each f v = record { x = f v.x; y = f v.y; z = f v.z }
+
+abbrev pub times_each : Float → Vec3 Float → Vec3 Float
+times_each s = each (λ x. x * s)
+
+-- The three rows of cofactors, and one over the determinant
+pub record Rows (A : Type 0) : Type 0 where
+  pub bc : Vec3 A
+  pub ca : Vec3 A
+  pub ab : Vec3 A
+  pub s : A
+
+abbrev pub rows_of : {A : Type 0} → Numbers A → (a b c : Vec3 A) (one : A) → Rows A
+rows_of {A} N a b c one =
+    let m : Map A = record { x = a; y = b; z = c; shift = record { x = N.nought; y = N.nought; z = N.nought } } in
+    record { bc = crossed N b c; ca = crossed N c a; ab = crossed N a b; s = N.over one (determinant N m) }
+
+-- The relation of `rows_of_inverse`, for the operators of any type
+abbrev pub GivesRows : {T : Type 0} → (plus minus times over : T → T → T → Type 0) → (a b c : Vec3 T) (one : T) → List (Vec3 T) × T → Type 0
+GivesRows {T} plus minus times over a b c one r =
+    (bc : Vec3 T) × (ca : Vec3 T) × (ab : Vec3 T) × (d : T)
+    × Crosses minus times b c bc × Crosses minus times c a ca × Crosses minus times a b ab × Dots plus times a bc d
+    × over one d r.1 × (r.0 ≡ bc ∷ ca ∷ ab ∷ [])
+
+-- Each entry of the rows with `s`, by `times`
+abbrev pub finished : {A : Type 0} → (A → A → Float) → Rows A → Rows Float
+finished times r = record { bc = each (λ x. times x r.s) r.bc; ca = each (λ x. times x r.s) r.ca; ab = each (λ x. times x r.s) r.ab; s = one }
+
+abbrev pub plain_rows : Affine → Rows Float
+plain_rows m = finished (λ x s. x * s) (rows_of float (first m) (second m) (third m) one)
+
+abbrev pub to_wide : Float → Wide
+to_wide x = wide_new x (pos 0)
+
+abbrev pub wide_rows : Affine → Rows Float
+wide_rows m = finished double_of (rows_of wides (each to_wide (first m)) (each to_wide (second m)) (each to_wide (third m)) (to_wide one))
+
+abbrev pub list_of : {A : Type 0} → Rows A → List (Vec3 A)
+list_of r = r.bc ∷ r.ca ∷ r.ab ∷ []
+
+-- The rows as columns, and the translation that undoes the one of the map
+abbrev pub turned_back : Rows Float → Vec3 Float → Affine
+turned_back r shift =
+    let x : Vec3 Float = record { x = r.bc.x; y = r.ca.x; z = r.ab.x } in
+    let y : Vec3 Float = record { x = r.bc.y; y = r.ca.y; z = r.ab.y } in
+    let z : Vec3 Float = record { x = r.bc.z; y = r.ca.z; z = r.ab.z } in
+    columns x y z (back float (linear float (record { x = x; y = y; z = z; shift = no_vector }) shift))
+
+-- The map that `inverse` calculates: in doubles where each entry is plain, in `Wide` where one is not.
+abbrev pub calculated_inverse : Affine → Affine
+calculated_inverse m = turned_back (cond (is_plain m) (plain_rows m) (wide_rows m)) m.shift
