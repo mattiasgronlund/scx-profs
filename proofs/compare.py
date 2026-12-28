@@ -191,7 +191,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 85. `fn g<I: Iterator<Item = T>>(v: I)` is `fn g(v: impl Iterator<Item = T>)`, also for `IntoIterator`, with the limits of rule 64.
 86. A function `f` of Rattle whose fixed text only gives its arguments to `fmath_x::f`, and gives back the same bits, stands for
     `fmath::f` of Rust. Its text can also be `S::new(x, y).m()`, where `vectors` in `units.py` names the Rust file of `S`,
-    `new` only makes `S { x, y }`, and `m` only gives `self.x` and `self.y` to `fmath::f`.
+    `new` only makes `S { x, y }`, and `m` only gives `self.x` and `self.y` to `fmath::f`. The body binds the name `f` nowhere, or
+    only in `let f = f(..)`: then `f` is the function in the value of this `let`, and it stands for `fmath::f` only there.
 87. A parameter `impl IntoIterator<Item = T>` of Rust can be `[T; n]` in Rattle. The proof is then only for that type, and the
     `into_iter` of an array gives its items in turn.
 88. A body that a trait of Rust gives to `f`, and that no `impl` of Rattle shows (rule 75), is `the body of f` in the third part
@@ -461,6 +462,24 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     use of `c` is a call after its `let`, with such a closure as its first argument.
 199. `const _: T = E;` in Rust gives no name, and the compiler only runs `E`. So it can stop a build, and it has no other effect. `E` has no `impl`, no attribute, no `unsafe`, and no macro but `assert!`, `debug_assert!` and `matches!`: an `impl` in it is one of
     the whole program. A unit that compares the file still names it (rule 108), or it is in `Not proved`.
+200. `(E % (1 << 32)) as u32` is `E as u32`, where `E` is one operand, as in rule 120. The number is 2^32, and the cast of Rust takes the value modulo 2^32. Rattle has only a cast that keeps the number.
+201. `= (0..u64::MAX).zip(g(..)).map(|(i, k): (u64, u32)|` is `= (0..).zip(g(..)).map(|(i, k): (u64, u32)|`: the type of the closure shows that the range has the type `u64` in the two texts. `g` is a compared
+    function of the same Rust file that gives a `Vec` of numbers, and the function has no other meaning for its name. Such a `Vec` has less than 2^63 items, because each item has one byte or more. So `zip` ends before the
+    range does, and Rust adds 1 to a number below 2^63 only.
+202. `.zip(y.iter_mut())` is `.zip(&mut y)`, where the last `let` of `y` before it is `let mut y: Vec<T> = ..` or `let mut y = vec![..]`, in a block that is open there. `zip` calls `into_iter`, and for a `&mut Vec<T>` this function
+    is `iter_mut`.
+203. `let n = E;` gives `n` its meaning in the rest of its block, and not the function `n` of the file. The body has no other binding of `n`, and each other `n` comes after this `let` in the same block. It is not a call, a path
+    or a macro. The two bodies have the same tokens, so this is true in the two texts.
+204. `has_room(0, x.len(), N); for (i, p) in (0..N).zip(&x)` is `for (i, p) in (0..).zip(&x)`, and `has_room(n, x.len(), N); for (i, p) in (n..N).zip(&x)` is `for (i, p) in (n..).zip(&x)`. The Rattle file has `HAS_ROOM`:
+    an empty function that requires `n + x.len() < N`, and Rattle proves the `requires` of each call. The call comes directly before the statement, which can also start with `let` or `if let`. Then `zip` ends before the range does,
+    and Rust adds 1 to a number below `N` only. `N` is a compared constant with the type `u32`, and nothing in the body binds this name. `x` is a parameter `&[T]`, or the only `let` of `x` gives it
+    the value of a compared function of the Rust file: `g(..)` with a result `Vec<T>`, or `self.a.g(..)?` with a result `Result<Vec<T>, E>`, where the `struct` shows the type of `a`. So `x.len()` is the number of the items.
+    The Rust text shows that the range has the type `u32`, which is the type of `N`: the known type of `n`, a closure `.map(|(i, p): (u32, T)|`, `.filter_map(..)` or `.find_map(..)` directly after the `zip`,
+    or `if let Some(s) = v.get_mut(E) { *s = i; }` in the loop, with `let mut v = vec![0_u32; E];`.
+205. `T::f` is the same function in the two texts if a unit compares the type `T`, and the function `T::f`. The `impl T` of Rattle can be in another file than `T`: the name `T` of this file, and of the Rust file with the function, is the compared type.
+    A type has only one function `f` that is not from a trait, and it comes before a function of a trait.
+206. `let p = x.v.drain(..).map(C).collect::<A>()?; x.v.clear();` is the same without `x.v.clear();`. `x.v` is a `Vec`: the only binding of `x` is `let mut x = S { .. }`, and the compared `struct S` has `v: Vec<T>`. `drain(..)` of Rust
+    sets the length to 0 before it gives an item, and nothing can use `x.v` before the `collect` ends. So `clear` finds an empty list. The contract of `collect` in Rattle does not say what a `drain` leaves.
 207. `(1u64 << n) as f64` is the number `2^n`, where `n` is an integer of at most 63: the shift loses no bit, and the cast is exact. The text can be in a body, and in a constant that a body uses.
 208. `let g = |a: T, b: T| { E }; let [x, y, z] = v.each_ref().map(f); let m = g(g(x, y), z);` is `let m = v.iter().map(f).reduce(|a, b| E)?;`, where `let v = [A, B, C];` is the one binding of `v`. `reduce` starts with the
     first item and calls the closure for the value that it keeps and the next item. There is an item, so it gives a `Some`, and `?` does not leave the function. The array has two items or more. `f` is a compared function of
@@ -2427,6 +2446,16 @@ for _u in ALL:
         GIVEN |= {f"{module(_u.rattle[_f])}::{_n}": _full for _n, _full in scope(_uses, _u.rattle[_f], True, True)[0].items()}
 
 
+def in_other_file(unit, x, y):  # rule 205
+    """Whether `x` and `y` are `T::f` of a compared type `T`, and the unit compares an `fn f` of an `impl T` that is in a file apart from the one of `T`."""
+    (a, t, f), (b, *of) = x.rsplit("::", 2), y.rsplit("::", 2)
+    if of != [t, f] or not any((n, module(unit.rattle[r]), module(unit.rust[q])) == (t, b, a) for (r, n), q in (*unit.structs.items(), *unit.enums.items())):
+        return False
+    homes = [(r, q) for (r, n), q in unit.functions.items() if n == f"{t}::{f}"]
+    texts = [(unit.text[k], path, rattle, full) for r, q in homes for k, path, rattle, full in ((r, unit.rattle[r], True, f"{b}::{t}"), (q, unit.rust[q], False, f"{a}::{t}"))]
+    return len(homes) == 1 and all(scope(text, path, rattle, True)[0].get(t) == full for text, path, rattle, full in texts)
+
+
 def agree(unit, file, rust_file, name, a, b, used):
     """The names `a` of the Rust text and `b` of the Rattle text, from [`meaning`], are the same items."""
     values_ = {f"{module({**unit.rust, **unit.rattle, **unit.others}[f])}::{n}" for f, n in used}
@@ -2451,6 +2480,8 @@ def agree(unit, file, rust_file, name, a, b, used):
             continue  # Rule 91.
         if unit.generic and x and y and other_default(unit, x, y):
             continue  # Rule 195.
+        if unit.generic and x and y and min(x.count("::"), y.count("::")) > 1 and in_other_file(unit, x, y):
+            continue  # Rule 205.
         if not y and any(x == f"{module(unit.rust[f])}::{n}" for f, m in unit.fixed if m == n and f in unit.rust):
             continue  # `at` and `fma`.
         if not x and y.removesuffix("::new") in ("core::num::MaybeNan", f"{here}::Real"):
@@ -2814,14 +2845,19 @@ def as_array(ts):  # rule 124
     return out, done
 
 
-def low_bits(ts, i):  # rule 120
-    """`(E % 0x1_0000_0000_0000_0000) as u64` is `E as u64`, where `E` is one operand with no operator outside brackets."""
+LOW_BITS = {"u64": [("i", 1 << 64)], "u32": toks("(1 << 32)")}  # The number of values of each type
+
+
+def low_bits(ts, i):  # rules 120 and 200
+    """`(E % 0x1_0000_0000_0000_0000) as u64` is `E as u64`, and `(E % (1 << 32)) as u32` is `E as u32`, where `E` is one operand with no operator outside brackets."""
     k = end(ts, i) if ts[i] == P["("] else 0
-    if not k or ts[k - 3 : k + 2] != [("p", "%"), ("i", 1 << 64), P[")"], word("as"), word("u64")]:
+    to = ts_at(ts, k + 1)
+    size = LOW_BITS.get(to[1]) if k and to and to[0] == "id" and ts[k] == word("as") else None
+    if not size or ts[k - 2 - len(size) : k] != [("p", "%"), *size, P[")"]]:
         return None
     if ts_at(ts, i - 1) not in (None, P["("], P["["], P["{"], P[","], P[";"], P["="], ("p", "=>")):
         return None
-    e, n = ts[i + 1 : k - 3], 0
+    e, n = ts[i + 1 : k - 2 - len(size)], 0
     while n < len(e):  # Each part comes after `.` or `::`, or it is a call or an index.
         t = e[n]
         name = t[0] in ("id", "local") and t not in NO_CALL and ts_at(e, n - 1) in (None, P["."], P["::"])
@@ -2829,7 +2865,7 @@ def low_bits(ts, i):  # rule 120
         if not (name or group or t in (P["."], P["::"]) and n):
             return None
         n = end(e, n) if group else n + 1
-    return ([*scan(e, low_bits), word("as"), word("u64")], k + 2) if e else None
+    return ([*scan(e, low_bits), word("as"), to], k + 2) if e else None
 
 
 def of_match(ts):
@@ -3689,14 +3725,14 @@ def of_f64(unit, file, ts, i):  # rule 57
     return [*call[:4], *given, P[")"]], j
 
 
-def of_fmath(unit, file, paths, ts, i):  # rule 86
+def of_fmath(unit, file, paths, own, ts, i):  # rule 86
     """`f(..)` is `fmath_x::f(..)`, where the text of `f` in `fixed` only gives its arguments to `fmath_x::f`."""
     if starts(ts, i, "crate::fmath::") and "fmath" in unit.rattle and ts_at(ts, i - 1) != P["::"]:  # The module of this crate.
         file, i = "fmath", i + 4
     f = ts_at(ts, i)
     if not f or f[0] != "id" or ts_at(ts, i + 1) != P["("] or f not in paths:
         return None
-    if file != "fmath" and ts_at(ts, i - 1) in (P["."], P["::"], word("fn")):
+    if file != "fmath" and ts_at(ts, i - 1) in (P["."], P["::"], word("fn")) or f in own and ts[max(i - 3, 0) : i] != [word("let"), f, P["="]]:
         return None
     text = toks(unit.fixed.get((file, f[1]), ""))
     text = [t for n, t in enumerate(text) if n not in last_commas(text)]
@@ -4492,7 +4528,7 @@ def same_names(unit, file, rust_file, name, rust, rattle, used, params=(), stars
     own = {p for p, _ in params if p[0] == "id"}
     for f, rs in ((rust_file, False), (file, True)):
         own &= {word(x.name) for x in items(unit.text[f], rs, True) if x.kind == "fn"}
-    own |= {*stars}  # rule 155
+    own |= {*stars}  # rules 155 and 203
     if own:
         before, after = (P["::"], P["."]), (P["::"], ("p", "!"))
         rust, rattle = (
@@ -6295,6 +6331,185 @@ def of_closure(unit, file, ts, i):  # rule 153
     return [BAR, r, BAR, *(out if simple else [P["{"], *out, P["}"]])], end(ts, i + 1)
 
 
+def last_binding(ts, i, v):
+    """The place of the last `let`, `for` or closure before `i` that has the name `v`, if its block is open at `i`, or None."""
+    made = [k for k, m in binding_spans(ts) if k < i and v in ts[k:m] and not (ts[k] == word("for") and i < find(ts, (P["{"],), m))]
+    return made[-1] if made and is_open(ts, made[-1], i) else None
+
+
+def is_list(ts, i, v):
+    """Whether the text shows that `v` is a `Vec` at `i`: `let mut v: Vec<T> = ..` or `let mut v = vec![..]`."""
+    k = last_binding(ts, i, v)
+    return k is not None and any(starts(ts, k, x) for x in (f"let mut {v[1]}: Vec<", f"let mut {v[1]} = vec!["))
+
+
+def has_sizes(unit, rust_file, f, name):
+    """Whether the compared function `name` gives a `Vec` of numbers, and `f` has no other meaning for this name."""
+    if name[0] != "id" or bound_times(f, name) or rust_file not in {u for (_, n), u in unit.functions.items() if n == name[1]}:
+        return False
+    result = Generic(one(unit, rust_file, "fn", name[1]), False).result
+    return len(result) == 5 and result[:3] == toks("-> Vec<") and result[3][1] in NUMBERS - {"Vec"} and result[4] == ("p", ">")
+
+
+def with_let(ts):  # rule 203
+    """The names that one `let n = E;` binds, and that have each other place after it in its block, not as a call or a path."""
+    spans, out = [*binding_spans(ts)], set()
+    for i, j in spans:
+        n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
+        name = ts_at(ts, n)
+        if ts[i] != word("let") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]) or name[0] != "id" or name in KEYWORDS or ts_at(ts, n + 1) not in (P["="], P[":"]) or ts_at(ts, j) != P["="]:
+            continue
+        stop = find(ts, (P[";"],), j)
+        uses = [k for k, t in enumerate(ts) if t == name and k != n and ts_at(ts, k - 1) not in (P["."], P["::"])]
+        alone = sum(name in ts[a:b] for a, b in spans) == 1
+        if alone and all(k > stop and is_open(ts, i, k) and ts_at(ts, k + 1) not in (P["("], P["::"], ("p", "!")) for k in uses):
+            out.add(name)
+    return out
+
+
+def of_all_numbers(unit, rust_file, f, rust, ts, i):  # rule 201
+    """`(0..u64::MAX).zip(g(..)).map(|(a, b): (u64, u32)|` is `(0..).zip(g(..)).map(|(a, b): (u64, u32)|`, where `g` gives a `Vec` of numbers."""
+    k = i + 10
+    if not starts(ts, i, "(0..u64::MAX).zip(") or ts_at(ts, i - 1) != P["="] or ts_at(ts, k + 1) != P["("] or end(ts, k + 1) != end(ts, k - 1) - 1:
+        return None
+    last = end(ts, k - 1)
+    head = holes(ts, last, ".map(|(_1, _2): (u64, u32)|")
+    out = [*toks("(0..).zip("), *ts[k : last + 16]]
+    if not head or head[0] == head[1] or not has_sizes(unit, rust_file, f, ts[k]) or not has_part(rust, out):
+        return None
+    return toks("(0..).zip("), k
+
+
+def of_lent_list(rust, ts, i):  # rule 202
+    """`.zip(y.iter_mut())` is `.zip(&mut y)`, where the text shows that `y` is a `Vec`."""
+    found = holes(ts, i, ".zip(_1.iter_mut())")
+    if not found or not is_list(ts, i, found[0]) or not has_part(rust, out := [*toks(".zip(&mut"), found[0], P[")"]]):
+        return None
+    return out, i + 9
+
+
+def gives_list(unit, rust_file, name, f, ts, i, x):  # rule 204
+    """Whether the text shows that `x` is a slice or a `Vec` at `i`: a parameter `&[T]`, or the value of a compared function of the Rust file that gives a `Vec`."""
+    if bound_times(f, x) != 1:
+        return False
+    if any(p == x for p, _ in f.params):
+        return any(p == x and t[:2] == toks("&[") and end(t, 1) == len(t) for p, t in f.params)
+    k = last_binding(ts, i, x)
+    if k is None or ts[k] != word("let"):
+        return False
+    k += 1 + (ts_at(ts, k + 1) == word("mut"))
+    if ts[k : k + 2] != [x, P["="]]:
+        return False
+    value, of = ts[k + 2 : find(ts, (P[";"],), k)], name.split("::")[0]
+    g, want = value[0], "-> Vec<"
+    if starts(value, 0, "self.") and ts_at(value, 3) == P["."] and ts_at(value, 5) == P["("] and value[-1:] == [("p", "?")] and end(value, 5) == len(value) - 1:
+        fields = [y.ts for y in items(unit.text[rust_file], False, True) if (y.kind, y.name) == ("struct", of)]
+        typed = [[t for t in y if t != word("pub")] for y in type_split(fields[0][3:-1], P[","])] if len(fields) == 1 and fields[0][2:3] == [P["{"]] else []
+        owner = [y[2][1] for y in typed if len(y) == 3 and y[:2] == [value[2], P[":"]] and y[2][0] == "id"]
+        g, want = word(f"{owner[0]}::{value[4][1]}") if owner else g, "-> Result<Vec<"
+    elif g[0] != "id" or ts_at(value, 1) != P["("] or end(value, 1) != len(value) or bound_times(f, g):
+        return False
+    if rust_file not in {u for (_, n), u in unit.functions.items() if n == g[1]}:
+        return False
+    return starts(Generic(one(unit, rust_file, "fn", g[1]), False).result, 0, want)
+
+
+# The function of rule 204. Rattle proves its `requires` at each call, also in a function that can panic.
+HAS_ROOM = "fn has_room(_first: u32, _count: usize, _most: u32) requires { _first + _count < _most } { }"
+
+
+def has_room(unit, file, f):  # rule 204
+    """Whether the name `has_room` in the body `f` of the Rattle file is the function with the text `HAS_ROOM`."""
+    full, name = found_in(unit, file).get("has_room"), word("has_room")
+    homes = [r for r, path in unit.rattle.items() if full == f"{module(path)}::has_room"]
+    if len(homes) != 1 or bound_times(f, name):
+        return False
+    made = one(unit, homes[0], "fn", "has_room")
+    return made.total and made.ts == toks(HAS_ROOM)
+
+
+def without_end(unit, file, rust_file, name, f, rust, ts, i):  # rule 204
+    """`has_room(n, x.len(), N); for p in (n..N).zip(x) {` is `for p in (n..).zip(x) {`."""
+    if not starts(ts, i, "has_room(") or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]) or ts_at(ts, i + 2)[:2] != ("i", 0) and ts[i + 2][0] != "id":
+        return None
+    first, found = ts[i + 2], holes(ts, i + 3, ", _1.len(), _2);")
+    if not found or not has_room(unit, file, f):
+        return None
+    x, last = found
+    homes = [q for (_, n), q in unit.consts.items() if n == last[1]]
+    if len(homes) != 1 or bound_times(f, last) or one(unit, homes[0], "const", last[1]).ts[2:4] != toks(": u32") or not gives_list(unit, rust_file, name, f, ts, i, x):
+        return None
+    j = i + 3 + len(toks(", _1.len(), _2);"))
+    loop = ts_at(ts, j) == word("for")
+    if not loop and not starts(ts, j, "let") and not starts(ts, j, "if let"):
+        return None
+    k = find(ts, (word("in") if loop else P["="],), j) + 1
+    m = k + 8
+    if ts[k:m] != [P["("], first, ("p", ".."), last, *toks(").zip(")]:
+        return None
+    m += ts_at(ts, m) == P["&"]
+    if ts[m : m + 2] != [x, P[")"]]:
+        return None
+    m += 2
+    if first[0] == "id":
+        typed, stop = f.known_type(first, (), ts), m
+    elif loop:
+        typed, stop = placed_number(f, rust, ts, j, k, m), m + 1
+    else:
+        of = ts_at(ts, m + 1)
+        typed = of in map(word, ("map", "filter_map", "find_map")) and starts(ts, m, f".{of[1]}(|(") and end(ts, m + 4) == m + 9 + (ts_at(ts, m + 7) == P["&"])
+        stop = end(ts, m + 4) + 4
+        typed = typed and starts(ts, stop - 4, ": (u32,")
+    out = [*ts[j:k], P["("], first, ("p", ".."), *toks(").zip(")]
+    return (out, k + 8) if typed and has_part(rust, [*out, *ts[k + 8 : stop]]) else None
+
+
+def placed_number(f, rust, ts, j, k, m):  # rule 204
+    """Whether the block of `for (r, p) in .. {` at `j` has `if let Some(s) = v.get_mut(E) { *s = r; }`, where `let mut v = vec![0_u32; E];` shows the type of `r`."""
+    r = ts_at(ts, j + 2)
+    if ts_at(ts, j + 1) != P["("] or r[0] != "id" or ts_at(ts, j + 3) != P[","] or ts_at(ts, m) != P["{"] or bound_times(f, r) != 1:
+        return False
+    for n in range(m, end(ts, m)):
+        s, v = ts_at(ts, n + 4), ts_at(ts, n + 7)
+        if not starts(ts, n, "if let Some(") or not v or not starts(ts, n + 5, ") =") or not starts(ts, n + 8, ".get_mut(") or bound_times(f, s) != 1:
+            continue
+        a, of = end(ts, n + 10), last_binding(ts, j, v)
+        if ts[a : a + 7] != [P["{"], ("p", "*"), s, P["="], r, P[";"], P["}"]] or of is None:
+            continue
+        made = ts[of : of + 9]
+        if made == [*toks("let mut"), v, *toks("= vec![0_u32;")] and has_part(rust, made):
+            return True
+    return False
+
+
+def has_list(unit, rust_file, f, ts, i, x, field):  # rule 206
+    """Whether the text shows that `x.field` is a `Vec` at `i`: `let mut x = S { .. }`, and a compared struct `S` of the Rust file has `field: Vec<T>`."""
+    k = last_binding(ts, i, x)
+    if bound_times(f, x) != 1 or k is None or ts[k : k + 4] != [*toks("let mut"), x, P["="]] or ts_at(ts, k + 5) != P["{"]:
+        return False
+    made = [y.ts for y in items(unit.text[rust_file], False, True) if (y.kind, y.name) == ("struct", ts[k + 4][1])]
+    if len(made) != 1 or rust_file not in {q for (_, n), q in unit.structs.items() if n == ts[k + 4][1]} or made[0][2:3] != [P["{"]]:
+        return False
+    return any(y[:4] == [field, P[":"], *toks("Vec<")] for y in type_split(made[0][3:-1], P[","]))
+
+
+def emptied(unit, rust_file, f, rust, ts, i):  # rule 206
+    """`let p = x.v.drain(..).map(C).collect::<A>()?; x.v.clear();` is the same without `x.v.clear();`."""
+    found = holes(ts, i, "_1._2.clear();")
+    if not found or ts_at(ts, i - 1) != P[";"]:
+        return None
+    x, v = found
+    j = next((k for k in range(i - 1, -1, -1) if ts[k] == word("let") and find(ts, (P[";"],), k) == i - 1), None)
+    if j is None or ts_at(ts, j - 1) not in (None, P["{"], P["}"], P[";"]):
+        return None
+    if ts[j + 1][0] != "id" or not starts(ts, j + 2, f"= {x[1]}.{v[1]}.drain(..).map("):
+        return None
+    k = end(ts, j + 13)
+    if not starts(ts, k, ".collect::<") or ts[i - 4 : i] != toks("()?;") or ts[i - 5] not in (("p", ">"), ("p", ">>")) or P["("] in ts[k : i - 4]:
+        return None
+    return ([], i + 8) if has_list(unit, rust_file, f, ts, i, x, v) and has_part(rust, ts[j:i]) else None
+
+
 def generic_function(unit, file, name, used, kind="fn", rust_file=None):
     """Compares a function, or with `kind` "signature" one that has no body."""
     rust_file = rust_file or unit.functions[file, name]
@@ -6398,7 +6613,9 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = without_wrapping(unit, file, name, b, a.body)
         b.body = scan(b.body, functools.partial(of_twin, unit, file, name, ()))
         paths = {t for n, t in enumerate(a.body) if a.body[n - 2 : n] == toks("fmath::")}
-        b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - {*b.bound(), *sum(bindings(b.body), [])}))
+        bound = {*b.bound(), *sum(bindings(b.body), [])}
+        own = {f for f in paths & bound if bound_times(b, f) == 1 and has_part(b.body, [word("let"), f, P["="], f])}
+        b.body = scan(b.body, functools.partial(of_fmath, unit, file, paths - (bound - own), own))
         if toks(unit.fixed.get((file, "call_failed"), "")) == CALL_FAILED:
             b.body = scan(b.body, failed_call)
         b.body = of_visit(unit, file, of_low_half(unit, file, of_signs(unit, file, rust_file, b)))
@@ -6449,6 +6666,11 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         b.body = scan(b.body, functools.partial(of_named, b, a.body))
         if not re.search(OWN_REDUCE, unit.text[rust_file] + unit.text[file]) and not {"Some", "None", "Option", "Vec"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
             b.body = scan(b.body, functools.partial(of_reduce, unit, file, name, b, a.body))
+        if not {"Vec", "vec"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Vec", "std::vec::Vec") == "std::vec::Vec":
+            b.body = scan(b.body, functools.partial(of_all_numbers, unit, rust_file, b, a.body))
+            b.body = scan(b.body, functools.partial(of_lent_list, a.body))
+            b.body = scan(b.body, functools.partial(emptied, unit, rust_file, b, a.body))
+            b.body = scan(b.body, functools.partial(without_end, unit, file, rust_file, name, b, a.body))
         b.body = scan(b.body, functools.partial(equal_parts, unit, rust_file, name, a.body))
         b.body = scan(b.body, functools.partial(same_variant, unit, rust_file, a.body))
         b.body = scan(b.body, functools.partial(of_closure, unit, file))
@@ -6496,7 +6718,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         raise Differs("`ExactClone` is not the one of `core`")
     if "Drop" in of_rattle or of_rattle.get("Unconditional", UNCONDITIONAL) != UNCONDITIONAL:  # rule 26
         raise Differs("`Drop` or `Unconditional` is not the one of `core`")
-    same_names(unit, file, rust_file, name, a.every(), b.every(), used, a.params, with_star(a.body or []))
+    same_names(unit, file, rust_file, name, a.every(), b.every(), used, a.params, with_star(a.body or []) | with_let(a.body or []))
     methods(unit, [*listed(a.kept), *(a.body or [])], rust_file, name)
 
 
@@ -13226,6 +13448,284 @@ JOINED_WRONG = (
     (209, "joined", ".is_some_and(few", ".is_none_or(few", "room (joined)"),
     (209, "joined", "few::<f64>", "|k| !few::<f64>(k)", "room (joined)"),
 )
+# The same for the rules 200 to 206. The Rattle text has two files: `Cells::new` is not in the file of `Cells`, and `mixed` not in the file of `turn`.
+LIMITED_RUST = """
+const NONE: u32 = u32::MAX;
+const WIDE: u64 = 7;
+fn turn(a: u32) -> u32 { a ^ 1 }
+fn keys(p: &[f64]) -> Vec<u32> { let mut out = Vec::new(); for _ in p { out.push(3); } out }
+fn far(p: &[f64]) -> Vec<f64> { p.to_vec() }
+pub fn curved(x: f64) -> f64 { let sin = crate::fmath::sin(x); sin * 2.0 }
+pub fn numbered(p: &[f64]) -> Vec<u64> { (0..p.len()).map(|_| 1).collect() }
+pub fn order(p: &[f64]) -> Vec<u32> {
+    let mut keyed: Vec<u64> = (0..).zip(keys(p)).map(|(i, k): (u64, u32)| u64::from(k) << 32 | i).collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|v| v as u32).collect()
+}
+pub fn mixed(a: u32, p: &[f64]) -> Vec<u32> {
+    let mut x: Vec<u32> = keys(p);
+    let mut y = vec![0_u32; p.len()];
+    for (x, y) in x.iter_mut().zip(&mut y) {
+        let turn = if *x == 1 { a } else { 0 };
+        *y = *x ^ turn;
+    }
+    y
+}
+pub fn both(a: u32) -> u32 { turn(a) }
+pub struct Cells { size: usize }
+impl Cells {
+    pub fn new(size: usize) -> Self { Self { size } }
+    fn marks(&self, most: usize) -> Result<Vec<bool>, usize> { if self.size > most { return Err(most); } Ok(vec![true; self.size]) }
+}
+pub fn cells(size: usize) -> Cells { Cells::new(size) }
+pub struct Grid { cells: Cells }
+impl Grid {
+    pub fn marked(&self, most: usize) -> Result<Vec<u32>, usize> {
+        let mut inner = self.cells.marks(most)?;
+        let out: Vec<u32> = (0..).zip(&inner).filter_map(|(t, &i): (u32, &bool)| i.then_some(t)).collect();
+        inner.clear();
+        Ok(out)
+    }
+}
+pub fn first(p: &[f64]) -> Option<u32> {
+    if let Some(at) = (0..).zip(p).find_map(|(i, x): (u32, &f64)| (*x > 1.0).then_some(i)) { return Some(at); }
+    None
+}
+pub fn ranks(p: &[f64]) -> Vec<u32> {
+    let line = order(p);
+    let mut rank = vec![0_u32; p.len()];
+    for (r, &i) in (0..).zip(&line) {
+        if let Some(slot) = rank.get_mut(i as usize) { *slot = r; }
+    }
+    rank
+}
+pub fn placed(n: u32, p: &[f64]) -> f64 {
+    let mut s = 0.0;
+    for (v, x) in (n..).zip(p) { if v > 4 { s = s + *x; } }
+    s
+}
+pub struct Store { parts: Vec<f64>, count: usize }
+pub fn moved(p: &[f64]) -> Option<usize> {
+    let mut store = Store { parts: p.to_vec(), count: 0 };
+    for x in p {
+        let all = store.parts.drain(..).map(|y| (y > *x).then_some(y)).collect::<Option<Vec<_>>>()?;
+        store.count += all.len();
+    }
+    Some(store.count)
+}
+"""
+LIMITED_RATTLE = """use core::num::MaybeNan;
+mod start;
+type Real = MaybeNan<f64>;
+const NONE: u32 = u32::MAX;
+const WIDE: u64 = 7;
+#[total]
+fn turn(a: u32) -> u32 { a ^ 1 }
+#[total]
+fn keys(p: &[Real]) -> Vec<u32> { let mut out = Vec::new(); for _ in p { out.push(3); } out }
+#[total]
+fn far(p: &[Real]) -> Vec<Real> { p.to_vec() }
+#[total]
+fn sin(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits())) }
+#[total]
+pub fn curved(x: Real) -> Real { let sin = sin(x); sin * 2.0 }
+#[total]
+pub fn numbered(p: &[Real]) -> Vec<u64> { (0..p.len()).map(|_| 1).collect() }
+#[total]
+fn has_room(_first: u32, _count: usize, _most: u32) requires { _first + _count < _most } {}
+#[total]
+pub fn order(p: &[Real]) -> Vec<u32> {
+    let mut keyed: Vec<u64> = (0..u64::MAX).zip(keys(p)).map(|(i, k): (u64, u32)| u64::from(k) << 32 | i).collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|v| (v % (1 << 32)) as u32).collect()
+}
+#[total]
+pub fn both(a: u32) -> u32 { turn(a) }
+pub struct Cells { size: usize }
+impl Cells {
+    #[total]
+    fn marks(&self, most: usize) -> Result<Vec<bool>, usize> { if self.size > most { return Err(most); } Ok(vec![true; self.size]) }
+}
+#[total]
+pub fn cells(size: usize) -> Cells { Cells::new(size) }
+pub struct Grid { cells: Cells }
+impl Grid {
+    #[total]
+    pub fn marked(&self, most: usize) -> Result<Vec<u32>, usize>
+        requires { most < 9 }
+    {
+        let mut inner = self.cells.marks(most)?;
+        has_room(0, inner.len(), NONE);
+        let out: Vec<u32> = (0..NONE).zip(&inner).filter_map(|(t, &i): (u32, &bool)| i.then_some(t)).collect();
+        inner.clear();
+        Ok(out)
+    }
+}
+#[total]
+pub fn first(p: &[Real]) -> Option<u32>
+    requires { length p.now < 9 }
+{
+    has_room(0, p.len(), NONE);
+    if let Some(at) = (0..NONE).zip(p).find_map(|(i, x): (u32, &Real)| (*x > 1.0).then_some(i)) { return Some(at); }
+    None
+}
+#[total]
+pub fn ranks(p: &[Real]) -> Vec<u32>
+    requires { length p.now < 9 }
+{
+    let line = order(p);
+    let mut rank = vec![0_u32; p.len()];
+    has_room(0, line.len(), NONE);
+    for (r, &i) in (0..NONE).zip(&line) {
+        if let Some(slot) = rank.get_mut(i as usize) { *slot = r; }
+    }
+    rank
+}
+#[total]
+pub fn placed(n: u32, p: &[Real]) -> Real
+    requires { n + length p.now < 9 }
+{
+    let mut s = 0.0;
+    has_room(n, p.len(), NONE);
+    for (v, x) in (n..NONE).zip(p) { if v > 4 { s = s + *x; } }
+    s
+}
+pub struct Store { parts: Vec<Real>, count: usize }
+#[total]
+pub fn moved(p: &[Real]) -> Option<usize> {
+    let mut store = Store { parts: p.to_vec(), count: 0 };
+    for x in p {
+        let all = store.parts.drain(..).map(|y| (y > *x).then_some(y)).collect::<Option<Vec<_>>>()?;
+        store.parts.clear();
+        store.count += all.len();
+    }
+    Some(store.count)
+}
+"""
+LIMITED_START = """use core::num::MaybeNan;
+use crate::{Cells, far, keys};
+type Real = MaybeNan<f64>;
+impl Cells {
+    #[total]
+    pub fn new(size: usize) -> Self { Self { size } }
+}
+#[total]
+pub fn mixed(a: u32, p: &[Real]) -> Vec<u32> {
+    let mut x: Vec<u32> = keys(p);
+    let mut y = vec![0_u32; p.len()];
+    for (x, y) in x.iter_mut().zip(y.iter_mut()) {
+        let turn = if *x == 1 { a } else { 0 };
+        *y = *x ^ turn;
+    }
+    y
+}
+"""
+LIMITED = Unit(
+    name="limited",
+    generic=True,
+    rust={"limited": "crates/scx-num/src/limited.rs"},
+    rattle={"lib": "proofs/limited/src/lib.rt", "start": "proofs/limited/src/start.rt"},
+    functions={
+        **{("lib", n): "limited" for n in ("turn", "keys", "far", "curved", "numbered", "order", "both", "Cells::marks", "cells", "Grid::marked", "first", "ranks", "placed", "moved")},
+        **{("start", n): "limited" for n in ("Cells::new", "mixed")},
+    },
+    structs={("lib", n): "limited" for n in ("Cells", "Grid", "Store")},
+    consts={("lib", n): "limited" for n in ("NONE", "WIDE")},
+    helpers={("lib", "fn has_room"): "rule 204"},
+    imports={"limited": {}},
+    fixed={("lib", "sin"): "fn sin(x: Real) -> Real { MaybeNan::new(f64::from_bits(fmath_trig::sin(f64::from_bits(x.to_bits())).to_bits())) }"},
+    heads={"lib": "use core::num::MaybeNan; mod start; type Real = MaybeNan<f64>; impl Cells {} impl Grid {}", "start": "use core::num::MaybeNan; use crate::{Cells, far, keys}; type Real = MaybeNan<f64>; impl Cells {}"},
+    text={"limited": LIMITED_RUST, "lib": LIMITED_RATTLE, "start": LIMITED_START},
+)
+LIMITED_FINE = (
+    (86, "*", ("sin * 2.0", "sin * sin")),
+    (200, "lib", ("(v % (1 << 32)) as u32", "v as u32")),
+    (201, "*", ("u64::from(k) << 32 | i", "u64::from(k) << 31 | i")),
+    (202, "start", (".zip(y.iter_mut())", ".zip(&mut y)")),
+    (202, "*", ("let mut y = vec![0_u32; p.len()];", "let mut y: Vec<u32> = keys(p);")),
+    (203, "*", ("let turn = if", "let turn: u32 = if")),
+    (204, "*", ("let line = order(p);", "let mut line = order(p);")),
+    (204, "lib", ("has_room(0, inner.len(), NONE);\n", ""), ("(0..NONE).zip(&inner)", "(0..).zip(&inner)")),
+    (205, "*", ("{ Cells::new(size) }", "{ Cells::new(size + 1) }")),
+    (206, "lib", ("store.parts.clear();\n", "")),
+)
+LIMITED_WRONG = (
+    (86, "*", "sin * 2.0", "{ let sin = 1.0; sin * 2.0 }", "curved (limited)"),
+    (86, "lib", "let sin = sin(x);", "let sin = sin(sin(x));", "curved (limited)"),
+    (86, "lib", "let sin = sin(x);", "let sin = |x: Real| x; let sin = sin(x);", "curved (limited)"),
+    (86, "limited", "crate::fmath::sin(x)", "crate::fmath::cos(x)", "curved (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v % (1 << 31)) as u32", "order (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v % (1 << 32)) as u16", "order (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v / (1 << 32)) as u32", "order (limited)"),
+    (200, "lib", "(v % (1 << 32)) as u32", "(v + 1 % (1 << 32)) as u32", "order (limited)"),
+    (200, "limited", "v as u32", "(v >> 1) as u32", "order (limited)"),
+    (201, "lib", "(0..u64::MAX)", "(1..u64::MAX)", "order (limited)"),
+    (201, "lib", "(0..u64::MAX)", "(0..WIDE)", "order (limited)"),
+    (201, "lib", "(0..u64::MAX)", "(0..u32::MAX)", "order (limited)"),
+    (201, "limited", "(0..).zip(keys(p))", "(1..).zip(keys(p))", "order (limited)"),
+    (201, "*", ".zip(keys(p))", ".zip(p)", "order (limited)"),
+    (201, "*", ".zip(keys(p))", ".zip(keys(p).iter())", "order (limited)"),
+    (201, "*", "|(i, k): (u64, u32)|", "|(i, k)|", "order (limited)"),
+    (201, "*", "|(i, k): (u64, u32)|", "|(i, k): (u8, u32)|", "order (limited)"),
+    (201, "*", "let mut keyed: Vec<u64>", "let keys = turn; let mut keyed: Vec<u64>", "order (limited)"),
+    (202, "start", ".zip(y.iter_mut())", ".zip(y.iter())", "mixed (limited)"),
+    (202, "start", ".zip(y.iter_mut())", ".zip(x.iter_mut())", "mixed (limited)"),
+    (202, "limited", ".zip(&mut y)", ".zip(&y)", "mixed (limited)"),
+    (202, "*", "let mut y = vec![0_u32; p.len()];", "let mut y = far(p);", "mixed (limited)"),
+    (202, "*", "let mut y = vec![0_u32; p.len()];", "let mut y = vec![0_u32; p.len()]; let mut y = far(p);", "mixed (limited)"),
+    (202, "*", "let mut y = vec![0_u32; p.len()];", "{ let mut y = vec![0_u32; p.len()]; }", "mixed (limited)"),
+    (202, "limited", "const WIDE: u64 = 7;", "const WIDE: u64 = 7; struct Vec;", "mixed (limited)"),
+    (203, "*", "*y = *x ^ turn;", "*y = *x ^ turn(a);", "mixed (limited)"),
+    (203, "*", "let turn = if *x == 1 { a } else { 0 };", "{ let turn = if *x == 1 { a } else { 0 }; }", "mixed (limited)"),
+    (203, "*", "let turn = if *x == 1 { a } else { 0 };", "let turn = if *x == 1 { a } else { turn };", "mixed (limited)"),
+    (203, "*", "let turn = if *x == 1 { a } else { 0 };", "let turn = if *x == 1 { a } else { 0 }; let turn = 3;", "mixed (limited)"),
+    (204, "lib", "    has_room(0, line.len(), NONE);\n", "", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(0, rank.len(), NONE);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(1, line.len(), NONE);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(0, line.len(), WIDE);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "debug_assert!(line.len() < NONE as usize);", "ranks (limited)"),
+    (204, "lib", "has_room(0, line.len(), NONE);", "has_room(0, line.len(), NONE); rank.clear();", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(1..NONE).zip(&line)", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(0..=NONE).zip(&line)", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(0..7).zip(&line)", "ranks (limited)"),
+    (204, "lib", "(0..NONE).zip(&line)", "(0..NONE).zip(&rank)", "ranks (limited)"),
+    (204, "limited", "(0..).zip(&line)", "(1..).zip(&line)", "ranks (limited)"),
+    (204, "limited", "(0..).zip(&line)", "(0..9).zip(&line)", "ranks (limited)"),
+    (204, "lib", "{ _first + _count < _most }", "{ _first + _count ≤ _most }", "ranks (limited)"),
+    (204, "lib", "{ _first + _count < _most }", "{ _count < _most }", "placed (limited)"),
+    (204, "lib", "requires { _first + _count < _most }", "ensures { _first + _count < _most }", "ranks (limited)"),
+    (204, "lib", "#[total]\nfn has_room(", "fn has_room(", "ranks (limited)"),
+    (204, "lib", "_first: u32, _count: usize, _most: u32", "_first: u32, _most: usize, _count: u32", "ranks (limited)"),
+    (204, "lib", "const NONE: u32 = u32::MAX;", "const NONE: u32 = 7;", "NONE"),
+    (204, "*", "const NONE: u32 = u32::MAX;", "const NONE: u16 = u16::MAX;", "ranks (limited)"),
+    (204, "*", "*slot = r;", "*slot = i;", "ranks (limited)"),
+    (204, "*", "let mut rank = vec![0_u32; p.len()];", "let mut rank = vec![0; p.len()];", "ranks (limited)"),
+    (204, "*", "let line = order(p);", "let line = Some(order(p));", "ranks (limited)"),
+    (204, "*", "let line = order(p);", "let line = order(p).iter();", "ranks (limited)"),
+    (204, "*", "let line = order(p);", "let line = order(p); let line = turn;", "ranks (limited)"),
+    (204, "*", "|(t, &i): (u32, &bool)|", "|(t, &i)|", "Grid::marked (limited)"),
+    (204, "*", "|(t, &i): (u32, &bool)|", "|(t, &i): (u8, &bool)|", "Grid::marked (limited)"),
+    (204, "*", "self.cells.marks(most)?", "self.cells.marks(most).unwrap()", "Grid::marked (limited)"),
+    (204, "*", "-> Result<Vec<bool>, usize>", "-> Result<Cells, usize>", "Grid::marked (limited)"),
+    (204, "*", "pub struct Grid { cells: Cells }", "pub struct Grid { cells: Store }", "Grid::marked (limited)"),
+    (204, "lib", "has_room(n, p.len(), NONE);", "has_room(0, p.len(), NONE);", "placed (limited)"),
+    (204, "lib", "(n..NONE)", "(0..NONE)", "placed (limited)"),
+    (204, "limited", "(n..)", "(0..)", "placed (limited)"),
+    (204, "*", "placed(n: u32,", "placed(n: impl Step,", "placed (limited)"),
+    (204, "*", "let mut s = 0.0;", "let mut s = 0.0; let NONE = 7;", "placed (limited)"),
+    (205, "start", "Self { size }", "Self { size: 1 }", "Cells::new (limited)"),
+    (205, "limited", "{ Cells::new(size) }", "{ Grid::new(size) }", "cells (limited)"),
+    (205, "start", "{Cells, far, keys}", "{Grid as Cells, far, keys}", "cells (limited): `Cells::new` is"),
+    (205, "start", "use crate::{Cells, far, keys};", "use crate::{far, keys}; pub struct Cells { size: usize }", "start"),
+    (206, "lib", "store.parts.clear();", "store.count = 0;", "moved (limited)"),
+    (206, "lib", "store.parts.clear();", "store.parts.clear(); store.parts.clear();", "moved (limited)"),
+    (206, "lib", "store.parts.clear();\n        store.count += all.len();", "store.count += all.len(); store.parts.clear();", "moved (limited)"),
+    (206, "lib", "store.parts.clear();", "all.clear();", "moved (limited)"),
+    (206, "*", "store.parts.drain(..)", "store.parts.drain(1..)", "moved (limited)"),
+    (206, "*", "store.parts.drain(..)", "store.parts.iter()", "moved (limited)"),
+    (206, "*", "pub struct Store { parts: Vec<", "pub struct Store { parts: List<", "moved (limited)"),
+    (206, "*", "let mut store = Store {", "let store = &mut Store {", "moved (limited)"),
+)
 # The same for the rules 156 to 162, and for `use super::m;` of rule 55.
 TAKING_PAIRS = """
 pub(super) fn either(x: f64, k: u64, last: impl FnOnce() -> f64) -> f64 { if k > 4 { x } else { last() } }
@@ -14046,6 +14546,7 @@ def examples():
         ("178 to 182", SEARCHED, SEARCHED_FINE, SEARCHED_WRONG),
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
         ("169, 192 to 198, and 207 to 209", JOINED, JOINED_FINE, JOINED_WRONG),
+        ("86, and 200 to 206", LIMITED, LIMITED_FINE, LIMITED_WRONG),
         ("210 to 212", SUMMED, SUMMED_FINE, SUMMED_WRONG),
         ("213", NESTED, NESTED_FINE, NESTED_WRONG),
         ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
