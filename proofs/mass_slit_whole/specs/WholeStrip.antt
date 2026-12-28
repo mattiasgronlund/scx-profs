@@ -1,4 +1,4 @@
--- ONE STRIP OF A FACE WITH A SLIT, from one record of premises: `Premises`. `strip_whole` is the theorem, and `shares` gives the part of each cell.
+-- ONE STRIP OF A FACE WITH A SLIT, from one record of premises: `Premises`. `strip_whole` is the theorem, and `cell_share` gives the part of each cell.
 --
 -- IN PLAIN WORDS: the sum of the intervals that `strip_value` leaves in the cells of a strip holds the weighted flux of the full strip, from the edge to the true surface. The flux has a triangle at each line that the
 -- trim crosses, also where the crossing is exactly at the common end of two cells. A cell takes the triangle over a line of u at its right end, and the triangle over a line of v at its left end.
@@ -18,25 +18,28 @@ from Rattle.interval.specs.Holding use Holds
 from Rattle.interval.specs.Laws use AddsQ
 from Rattle.interval.types use Ivl
 from Rattle.mass_slit.specs.LinkPath use CellOf, Joined, StepsOf, Strip, full_flux, strip_law
-from Rattle.mass_slit.specs.Path use back_steps, nought
+from Rattle.mass_slit.specs.Path use back_fluxes, back_steps, no_triangle, nought
+from Rattle.mass_slit.specs.Turned use back, turned_law
 from Rattle.mass_slit.specs.Stripped use Around, Given, Outcome, Reads, StripAs, given, reads
 from Rattle.mass_slit.types use slits-Slits as Slits, strip-FaceData as FaceData, strip-Strip as CodeStrip, strip-Target as Target
 from Rattle.mass_slit_whole.specs.WholeBox use Code, Slit, Trim, reads_of
 from Rattle.mass_slit_whole.specs.WholeCell use Cell, cell_whole, premises_of
 from Rattle.mass_strip.specs.Crossing use TriangleFlux
 from Rattle.mass_strip.specs.Counts use Kind
+from Rattle.mass_strip.specs.Stray use sum
 from Rattle.mass_strip.specs.Vectors use Vector, plus
 from Rattle.mass_strip.types use Dir, NurbsSurface, ParamAxis, breaks-Curve2 as Curve2, past-Patch as Patch, past-Point2 as Point2, past-seam-Flux as Flux
 from Rattle.mass_slit.specs.FaceCuts use CountsCuts, is_long
 from Rattle.mass_strip.specs.Passed use Taylor
 from Rattle.ranges.types use ParamDomain
 from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Real use alike, atom, ring
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
-from reals.Field.CompleteField use 𝟘, ◌*◌, ◌+◌
+from reals.Field.CompleteField use neg, 𝟘, ◌*◌, ◌+◌, ◌-◌
 from std.Bool use Bool, false, true
 from std.List use List
-from std.Path use ap, refl, subst, sym, ◌≡◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
 
 -- ---- The contract of `strip_value`
 
@@ -91,13 +94,42 @@ mod _ (c : Code) (slits : Slits) (f : Slit c slits) (z0 W : ℝ) (s : Strip) whe
   pub strip_whole : (value whole : ℕ → Ivl) → Premises value → Holds (whole 0) 𝟘 → ((k : ℕ) → N.◌<◌ k (suc s.m) → AddsQ (whole k) (value k) (whole (suc k))) → Holds (whole (suc s.m)) (W * full_flux z0 W s)
   strip_whole value whole p begin steps = strip_law z0 W s value (λ k l. cell_of k (value k) (p.cells k l)) whole p.joined begin steps
 
-  -- What the cell `k` takes: its own flux, the triangle over a line of u at its right end, and that over a line of v at its left end
-  abbrev pub before_end : ℕ → ℝ
-  before_end zero = 𝟘
-  before_end (suc k) = s.tv k
-
-  abbrev pub after_end : ℕ → ℝ
-  after_end k = elim (native.Decide.dec_lt k s.m) [ | yes _ ↦ s.tu k | no _ ↦ 𝟘 ]
-
+  -- WHAT THE CELL `k` TAKES: its own flux, the triangle over a line of u at its right end, and that over a line of v at its left end (`back_fluxes` has it with the other sign)
   abbrev pub share : ℕ → ℝ
-  share k = W * (s.own k + (after_end k + before_end k))
+  share k = W * (s.own k + (s.tu k - back_fluxes s.tv k))
+
+  -- The value of each cell holds its share.
+  pub cell_share : (value : ℕ → Ivl) → Premises value → (k : ℕ) → N.◌<◌ k (suc s.m) → Holds (value k) (share k)
+  cell_share value p k l =
+      let x = p.cells k l in
+      let (t, c0, c1, at_start, at_finish, room) = cell_whole c x.trim x.g (subst (Slit c) (sym x.same_slits) f) x.around z0 W (s.own k) (s.C k) (s.C (suc k)) (s.start k) (s.finish k) (StepsOf z0 W s k) x.cell (value k) x.out in
+      t.gives (s.U k) (back_steps s.V k) (s.tu k) (back_fluxes s.tv k) (room _ _ (refl, refl))
+        (subst₂ (λ C D. TriangleFlux z0 C D (s.U k) (s.tu k)) (sym c1) (sym at_finish) (right k l))
+        (subst₂ (λ C D. TriangleFlux z0 C D (back_steps s.V k) (back_fluxes s.tv k)) (sym c0) (sym at_start) (left k l))
+    where
+      j : Joined z0 W s
+      j = p.joined
+      right : (k : ℕ) → N.◌<◌ k (suc s.m) → TriangleFlux z0 (s.C (suc k)) (s.finish k) (s.U k) (s.tu k)
+      right k l = elim (native.Decide.dec_lt k s.m) [
+          | yes h ↦ j.on_u k h
+          | no h ↦ subst (λ i. TriangleFlux z0 (s.C (suc i)) (s.finish i) (s.U i) (s.tu i)) (let is : s.m ≡ k = omega in is)
+              (subst₂ (TriangleFlux z0 (s.C (suc s.m)) (s.finish s.m)) (sym j.last.0) (sym j.last.1) (no_triangle z0 (s.C (suc s.m)) (s.finish s.m))) ]
+      left : (k : ℕ) → N.◌<◌ k (suc s.m) → TriangleFlux z0 (s.C k) (s.start k) (back_steps s.V k) (back_fluxes s.tv k)
+      left zero _ = no_triangle z0 (s.C 0) (s.start 0)
+      left (suc k) l = subst (λ D. TriangleFlux z0 (s.C (suc k)) D (back (s.V k)) (neg (s.tv k))) (sym (j.meets k omega)) (turned_law z0 (s.C (suc k)) (plus (s.finish k) (s.U k)) (s.V k) (s.tv k) (j.on_v k omega))
+
+  -- The shares of all cells sum to the flux of the full strip.
+  pub all_shares : Joined z0 W s → sum share (suc s.m) ≡ W * full_flux z0 W s
+  all_shares j = all s.m ∙ ap (λ x. W * (sum s.own (suc s.m) + sum (λ j. s.tu j + s.tv j) s.m + x)) j.last.1 ∙ none _ _
+    where
+      none : (w x : ℝ) → w * (x + 𝟘) ≡ w * x
+      none w x = ring (reify atom) unfold alike in tt
+      all : (m : ℕ) → sum share (suc m) ≡ W * (sum s.own (suc m) + sum (λ j. s.tu j + s.tv j) m + s.tu m)
+      all zero = go W (s.own 0) (s.tu 0)
+        where
+          go : (w a x : ℝ) → 𝟘 + w * (a + (x - 𝟘)) ≡ w * (𝟘 + a + 𝟘 + x)
+          go w a x = ring (reify atom) unfold alike in tt
+      all (suc m) = ap (λ x. x + share (suc m)) (all m) ∙ go W (sum s.own (suc m)) _ (s.tu m) (s.own (suc m)) (s.tu (suc m)) (s.tv m)
+        where
+          go : (w a s x b y v : ℝ) → w * (a + s + x) + w * (b + (y - neg v)) ≡ w * (a + b + (s + (x + v)) + y)
+          go w a s x b y v = ring (reify atom) unfold alike in tt
