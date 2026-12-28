@@ -26,6 +26,11 @@ const ONE: Real = 1.0;
 const MAX_DEGREE: usize = 31;
 /// How much narrower than its span a range is before its derivative comes from the direction's blossoms.
 const NARROW: Real = 1024.0;
+/// The orders that the ordinary jet has.
+const JET: usize = 4;
+const SMALL_TOP: usize = 4;
+const SMALL: usize = 21;
+const LEN: usize = 55;
 
 /// `[f64; 2]`
 #[derive(Clone, Copy)]
@@ -634,4 +639,152 @@ where l >= 1, logic l,
     }
     let h = all?;
     if h.point.x.is_finite() && h.point.y.is_finite() && h.d.x.is_finite() && h.d.y.is_finite() { Some(h) } else { None }
+}
+
+/// `boxes.iter().flatten().all(|v| v.is_finite())`: a block of `boxes_over`.
+#[total]
+fn all_finite(boxes: &[Box2]) -> bool
+    ensures { result ≡ true → specs.FiniteBoxes boxes.now }
+{
+    for (_, b) in boxes.iter().enumerate() {
+        if !(b.x.is_finite() && b.y.is_finite()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// [`derivatives`] of a curve without weights, for a range in the domain. The part of `boxes_over` for a range past an end of the domain is not here. The box `k` of the
+/// result is that of the order `k`; the box 0 is not used.
+#[total]
+fn derivatives<level l>(curve: &NurbsCurve, a: Real, b: Real, order: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    ensures holds { (d : _) → result ≡ Some d → (t : _) → t.lo ≡ a → t.hi ≡ b → specs.RawOver curve.now t order d }
+{
+    if !(a.is_finite() && b.is_finite() && a < b) {
+        return None;
+    }
+    let (low, high) = curve.knot_vector().ends();
+    if !(low <= a && b <= high) {
+        return None;
+    }
+    let boxes = hodograph_boxes(curve, a, b)?;
+    if !all_finite(&boxes) {
+        return None;
+    }
+    let none = Ivl::from(ZERO);
+    let mut out = Vec::new();
+    for k in 0..=order {
+        out.push(match boxes.get(k) {
+            Some(b) => *b,
+            None => Box2 { x: none, y: none },
+        });
+    }
+    Some(out)
+}
+
+/// THE NAMED PREMISE ON THE CODE, AND IT IS OPEN: `NurbsCurve::jet_over` (crates/scx-nurbs/src/eval_over.rs), with `pieces`, `jet_span`, `derivs_over` and `centred`. Its ranges
+/// hold the point and the derivatives of the orders 1 to `order`, from both sides of each knot inside the range.
+pub trait Evaluator<level l>
+where l >= 1, logic l,
+{
+    fn jet_over(&self, curve: &NurbsCurve, t: Ivl, order: usize) -> Vec<Box2>
+        requires { specs.CurveWell curve.now }
+        ensures holds { specs.RawOver curve.now t order result };
+}
+
+/// `v.narrowed(h)`, for the two coordinates: `meet2` of `enclose_derivs_over`.
+#[total]
+fn meet2(v: Box2, h: Box2) -> Box2
+    ensures { (result.x ≡ specs.narrowed v.x h.x) × (result.y ≡ specs.narrowed v.y h.y) }
+{
+    Box2 { x: v.x.narrowed(h.x), y: v.y.narrowed(h.y) }
+}
+
+/// The box `k` of `j`, cut down to `h`.
+#[total]
+fn cut<level l>(j: &mut Vec<Box2>, k: usize, h: Box2)
+where l >= 1, logic l,
+    ensures cuts { specs.CutsBox j.old k h j.new }
+{
+    if let Some(v) = j.get_mut(k) {
+        *v = meet2(*v, h);
+    }
+}
+
+/// `Curve2::enclose_derivs_over` for a NURBS curve without weights: the point is the box 0.
+fn enclose_derivs_over<level l, E: Evaluator<l>>(eval: &E, curve: &NurbsCurve, t: Ivl, order: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { specs.InDomain curve.now t.lo t.hi }
+    ensures holds { specs.RawOver curve.now t order result }
+{
+    let mut j = eval.jet_over(curve, t, order);
+    if t.lo.is_nan() || t.hi.is_nan() || t.lo >= t.hi {
+        return j;
+    }
+    if let Some(h) = hull_with(curve, t.lo, t.hi) {
+        cut(&mut j, 0, h.point);
+        cut(&mut j, 1, h.d);
+    }
+    if order > 1 {
+        if let Some(hd) = derivatives(curve, t.lo, t.hi, order) {
+            for k in 2..=order {
+                if let Some(h) = hd.get(k) {
+                    cut(&mut j, k, *h);
+                }
+            }
+        }
+    }
+    j
+}
+
+/// [`centred_in`] in the smaller capacity where the order permits it.
+#[total]
+fn curve_centred<level l>(c: &NurbsCurve, t: Ivl, n: usize) -> Option<Vec<Box2>>
+where l >= 1, logic l,
+    requires { specs.CurveWell c.now }
+    ensures holds { (out : _) → result ≡ Some out → specs.Inside c.now t → specs.HoldsOver c.now t n out }
+{
+    if n <= SMALL_TOP { centred_in::<SMALL>(c, t, n) } else { centred_in::<LEN>(c, t, n) }
+}
+
+/// The derivatives of the orders 0 to `order`, each divided by the factorial of its order. The case `Curve2::OnChart` is not here.
+fn take2<level l, E: Evaluator<l>>(eval: &E, c: &NurbsCurve, t: Ivl, n: usize, order: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell c.now }
+    requires { specs.InDomain c.now t.lo t.hi }
+    requires { n ≤ order }
+    requires { order ≤ 9 }
+    ensures holds { specs.Inside c.now t → specs.HoldsOver c.now t n result }
+{
+    let j = if t.lo < t.hi { enclose_derivs_over(eval, c, t, order) } else { eval.jet_over(c, t, order) };
+    let mut out = Vec::new();
+    if let Some(point) = j.get(0) {
+        out.push(*point);
+    }
+    let mut fact: Real = ONE;
+    for k in 1..=n {
+        if let Some(d) = j.get(k) {
+            fact *= FloatCast::<Real>::cast(k);
+            let f = Ivl::from(fact);
+            out.push(Box2 { x: d.x / f, y: d.y / f });
+        }
+    }
+    out
+}
+
+/// The point and the Taylor coefficients of the orders 1 to `n` of a curve over the range `t`.
+pub fn coeffs2<level l, E: Evaluator<l>>(eval: &E, c: &NurbsCurve, t: Ivl, n: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell c.now }
+    requires { specs.InDomain c.now t.lo t.hi }
+    requires { n ≤ 9 }
+    ensures holds { specs.Inside c.now t → specs.HoldsOver c.now t n result }
+{
+    if let Some(out) = curve_centred(c, t, n) {
+        return out;
+    }
+    if n <= JET { take2(eval, c, t, n, JET) } else { take2(eval, c, t, n, 9) }
 }
