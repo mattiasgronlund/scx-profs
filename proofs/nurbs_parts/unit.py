@@ -91,29 +91,32 @@ UNIT = Unit(
         " use knots::{Approach, KnotVector}; use nurbs_net::Net; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
     # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
-    # - A piece holds the place (`home`) of each double of the range (`range_held`). For a range below a period that `wrapped` moves,
-    #   this needs `Fair`: `Margin`, or a period of at most 2^1022 with a low end of the domain of at most 2^1022 in size (`Sized`). All
-    #   doubles of the law are at most 2^1022 in size (`Usual`). The second condition is only about the domain. Thus it includes a range
-    #   over two cuts, one that is almost a period long (`specs/WitnessFar.antt`), a domain that starts more than 2^48 periods from 0
-    #   (`specs/Far.antt`, `specs/WitnessDistant.antt`), and the smallest periods, down to one step of 2^-1074 (`specs/TinyWitness.antt`).
+    # In this text a "usual" double is finite and at most 2^1022 in size (`Usual`). The ends of the domain and the period are usual doubles. The ends of
+    # the range are finite, and the low end is below the high end. The size of the range has no limit in the first two laws.
+    # - A piece holds the place (`home`) of each double `v` of the range (`range_held_any`). With a period, the rounded distance of `v` to the low end of the
+    #   domain must be finite (`Placeable`), because the place of the other doubles is a NaN. For a range shorter than a period, the rounded distances of its
+    #   two ends must be finite, too. A range below a period that `wrapped` moves also needs `Fair`: `Margin`, or `Sized`. `Sized` is a period above 0 and a low end
+    #   of the domain that are at most 2^1022 in size. It tells nothing of the range. Thus the law includes a range over two cuts, one that is almost a period
+    #   long (`specs/WitnessFar.antt`), a domain that starts more than 2^48 periods from 0 (`specs/Far.antt`, `specs/WitnessDistant.antt`), the smallest
+    #   periods, down to one step of 2^-1074 (`specs/TinyWitness.antt`), and a range above 2^1022 (`specs/TopWitness.antt`).
     # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it. For
     #   a range of a period or longer, the pieces hold each number of the domain (`every_sized`). `cut` is a rounding of the ends.
-    #   The sizes are those of `Sizable`: a period of at most 2^946 on a domain that starts at most 2^996 from 0, with no limit for the
-    #   range; or at most 2^1022 for the period, the low end of the domain and the ends of the range.
+    #   The premise is `Sized`, and the ends of the range have no limit.
     #   For a domain of at most 2^48 steps of 2^-1074, no copy strictly between the ends is lost (`every_inside` in `specs/TinyEvery.antt`).
     # - The high limit of a piece is `max(b, fl(a + p))` (`range_sits`), and `a + p` can round above `b` (`past_end`).
-    # `None` has a reason in `PartsOf`. `specs/Given.antt` proves that a finite range in order gives `Some`, with these conditions:
-    # sizes of at most 2^1022, and, for a range that is not read in place, a low end that is `Near`, the sizes of `Wrappable`, and a
-    # length of at most 13/8 of 2^1022.
-    # The doc comment of `parts` says more than this, and these two parts of it are false:
-    # - "the exact copy of each that lies in the domain". At the cut `side` picks one end, and the copy at the other end can be lost.
-    #   The domain from 0 to 1, the range from 1 to 1.5 and the side `Above` lose the copy 1 of 1 (`copy_lost`).
-    # - `None` only "for a range too many periods out". The difference of an end and `a` can overflow: the domain from -8e307 to
-    #   8e307 and the range from 1e308 to 1.5e308 give `None`, one period out. This is a test of the Rust code, not a proof here.
-    # Near the largest double, `parts` can lose a point. `k * p` can be above the largest double when the range less `k * p` is not. Then the
-    # ends of a part of `wrapped` are NaN (`law_is_false` in `ranges/specs/HugeExamples.antt`), and `parts` does not read that part. This is a test of
-    # the Rust code: the domain from 2.3004882653444485e307 to 2.30569921477124e307, the range from -1.5672076307658717e308 to
-    # -1.5666865358231927e308 and the side `Above` give no piece for the place 2.3024423713794946e307 of -1.567012220162367e308.
-    # This point of the promise is open:
-    # - Places and copies for sizes from 2^1022 to 2^1023. Tests found no lost point there.
+    # `None` has a reason in `PartsOf`: the low end is not `Near`; or the range is shorter than a period and an end of a part of `wrapped` is a NaN (`Lost`);
+    # or a part that the code moves has no place in the pieces. `specs/Given.antt` proves that a finite range in order gives `Some`, with these
+    # conditions: sizes of at most 2^1022, and, for a range that is not read in place, a low end that is `Near`, and a length of at most 13/8 of 2^1022.
+    # The doc comment of `parts` agrees with this. Two examples for its text:
+    # - "where `side` picks the end": at the cut, the copy at the other end can be lost. The domain from 0 to 1, the range from 1 to 1.5 and the side `Above`
+    #   lose the copy 1 of 1 (`copy_lost`).
+    # - "so far from the domain that a difference overflows": the domain from -8e307 to 8e307 and the range from 1e308 to 1.5e308 give `None`, one period out.
+    #   This is a test of the Rust code, not a proof here.
+    # Near the largest double, `k * p` can be above the largest double when the range less `k * p` is not. Then the ends of a part of `wrapped` are NaN
+    # (`law_is_false` in `ranges/specs/HugeExamples.antt`), and `parts` gives `None`. `no_list` in `specs/LostWitness.antt` proves that no list meets the contract
+    # for such a range. `gap_no_list` is the range that lost a place before the code had the test for a NaN.
+    # These points are open:
+    # - The place of a double of a range that is shorter than a period, when the rounded distance of an end of the range to the low end of the domain
+    #   overflows. The tests of the Rust code found no lost place there.
+    # - A period, or an end of the domain, above 2^1022.
 )
