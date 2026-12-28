@@ -98,13 +98,15 @@ knot span of the surface, and a sum in `span_range` that does not overflow.
   contract refuses a box that does not have the point which the text before the repair left out.
 - `specs/Rational.antt`: with weights, each box of `boxes_over` holds the derivative of the quotient, if the range is in the domain and the seed holds the point
   and the first derivative. There is one such quotient, and only one, where the weight is not 0. `slow_refused` in `specs/Weighted.antt` refuses a wrong result.
+- `specs/Frame.antt`: `blossoms` with weights. The boxes hold the Bezier points of the homogeneous curve less `w o`, and those of the weight, times one power of
+  two. `level_refused` in `specs/Weighted.antt` refuses a wrong result. `piece` does not use this yet: it has the condition that the curve has no weights.
 - `specs/Agree.antt`: the formulas of two spans that meet agree at the knot, if the knot is there p times or less. So the curve is one function
   (`continuous_of`). This was a premise of `coeffs2` before.
 - `coeffs_path` in `specs/Centre.antt`: from the contract of `coeffs2` to the premise `HoldsPath` of `mass_slivers`.
 
 The premises: the numbers of the curve are as `NurbsCurve::new` and `KnotVector::new` test them (`CurveWell`, `RationalWell`, `FewEqual`). This is from a review.
 
-**Open in `curve_eval`:** weights in `centred_in`, `jet_span` and `hull_with`; `Curve2::OnChart`; the result of `boxes_over` for a range past the domain. Four parts of
+**Open in `curve_eval`:** weights in `centred_in`, `jet_span`, `piece` and `hull_with`; `Curve2::OnChart`; the result of `boxes_over` for a range past the domain. Four parts of
 the Rust text have only a review:
 
 - `centred_in` takes the place in the middle by `short_of`, the text of SCX #1029. Without it, the place can be the high end of the range, and then the span can be the wrong one;
