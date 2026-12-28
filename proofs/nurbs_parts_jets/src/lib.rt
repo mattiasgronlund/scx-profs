@@ -1,0 +1,349 @@
+//! What the pieces of `NurbsSurface::parts` keep of a ring with derivatives: `parts`, `at_value` and `add` of
+//! `crates/scx-nurbs-surface/src/eval_over.rs` once more, with the contract that each piece is made from the range `t`.
+//!
+//! The functions have the text of the Rust file, as in `proofs/nurbs_parts`. There the contract says where the pieces are.
+//! `specs/Origin.antt` says how a piece is made. The laws in `specs/` say what this means for `Jet2` and for `D1<T>`.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::ops::{Add, Div, Mul, Neg, Sub};
+
+use interval::{Ivl, Ring};
+use knots::Approach;
+use nurbs_parts::{NurbsSurface, ParamAxis, pieces};
+use ranges::FloatTests;
+use trig::Ranged;
+
+type Real = MaybeNan<f64>;
+
+const HALF: Real = 0.5;
+
+/// `NurbsSurface::parts`. It is a free function because the type is of another crate: `this` is `self`.
+#[total]
+pub fn parts<level l, const D: usize, T: Ranged<l>>(this: &NurbsSurface<D>, axis: ParamAxis, t: T, side: Approach) -> Option<Vec<(usize, T)>>
+where l >= 1, logic l,
+    ensures { specs.AllFrom T-Ring.lifted T-Add.gives T-Sub.gives T-Mul.gives T-Ranged.clips T-Ranged.joined t result }
+{
+    let kv = this.knot_vector(axis);
+    if this.period(axis).is_none() {
+        return pieces(kv, t, side);
+    }
+    let (lo, hi) = t.ends();
+    if lo == hi {
+        let (h, side) = this.home(axis, lo, side);
+        let t = if h == lo { t } else { at_value(t, lo, h) };
+        return pieces(kv, t, side);
+    }
+    if this.read_in_place(axis, lo, hi) {
+        return pieces(kv, t, side);
+    }
+    this.copies_met(axis, lo, lo)?;
+    let domain = this.param_domain(axis);
+    let wrapped = domain.wrapped(lo, hi);
+    let (a, b) = kv.ends();
+    let p = this.period(axis)?;
+    let turns = domain.turns(lo)?;
+    let moved = |k: Real| t + T::lift(-k) * T::lift(p);
+    let mut out = Vec::new();
+    if !this.period_meets_knots(axis) && lo <= b && a <= hi {
+        add(&mut out, pieces(kv, t.clip(a, b), side)?);
+    }
+    let at = |x: Real| at_value(t, lo, x);
+    if hi - lo >= p {
+        add(&mut out, pieces(kv, at(a).join(at(b)), side)?);
+        return Some(out);
+    }
+    if let Some(wrapped) = wrapped {
+        for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
+            let part = moved(k);
+            let (lo, hi) = part.ends();
+            if lo <= b && a <= hi {
+                add(&mut out, pieces(kv, part.clip(a, b), side)?);
+            }
+        }
+    } else {
+        // On the domain as `a + p` rounds, which can be past the last knot.
+        add(&mut out, pieces(kv, t, side)?);
+    }
+    let [from, to] = [lo, hi].map(|x| this.home(axis, x, side).0);
+    if from <= to && to - from >= (hi - lo) - HALF * p {
+        add(&mut out, pieces(kv, at(from).join(at(to)), side)?);
+    } else {
+        add(&mut out, pieces(kv, at(from).join(at(b)), side)?);
+        add(&mut out, pieces(kv, at(a).join(at(to)), side)?);
+    }
+    Some(out)
+}
+
+/// `t`, whose value is the one point `from`, with the value `to` and its own derivatives.
+#[total]
+fn at_value<level l, T: Ranged<l>>(t: T, from: Real, to: Real) -> T
+where l >= 1, logic l,
+    ensures { specs.From T-Ring.lifted T-Add.gives T-Sub.gives T-Mul.gives T-Ranged.clips T-Ranged.joined t result }
+{
+    (T::lift(to) + (t - T::lift(from))).clip(to, to)
+}
+
+/// The pieces `more` added to `out`, one that touches a piece on the same span joined to it: a
+/// range read twice, a rounding apart, is evaluated once.
+#[total]
+fn add<level l, T: Ranged<l>>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>)
+where l >= 1, logic l,
+    ensures { specs.Gathers T-Ranged.joined out.old more out.new }
+{
+    for (span, u) in more {
+        let (lo, hi) = u.ends();
+        let touching = out.iter().position(|(on, x)| {
+            let (from, to) = x.ends();
+            *on == span && from <= hi && lo <= to
+        });
+        match touching {
+            Some(k) => {
+                let (_, x) = &mut out[k];
+                *x = x.join(u);
+            }
+            None => out.push((span, u)),
+        }
+    }
+}
+
+/// `v + du e_u + dv e_v` with `e_u^2 = e_u e_v = e_v^2 = 0`: `D1` of `crates/scx-surface/src/procedural/dual.rs`, with the
+/// operations that `parts` and its traits need.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct D1<T> {
+    /// The value.
+    pub v: T,
+    /// The partial in the base's `u`.
+    pub du: T,
+    /// The partial in the base's `v`.
+    pub dv: T,
+}
+
+impl<level l, T: Ring<l>> Add for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.SumDual T-Add.gives };
+
+    #[total]
+    fn add(self, b: Self) -> Self {
+        Self {
+            v: self.v + b.v,
+            du: self.du + b.du,
+            dv: self.dv + b.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Sub for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.SumDual T-Sub.gives };
+
+    #[total]
+    fn sub(self, b: Self) -> Self {
+        Self {
+            v: self.v - b.v,
+            du: self.du - b.du,
+            dv: self.dv - b.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Mul for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.ProductDual T-Add.gives T-Mul.gives };
+
+    #[total]
+    fn mul(self, b: Self) -> Self {
+        Self {
+            v: self.v * b.v,
+            du: self.du * b.v + self.v * b.du,
+            dv: self.dv * b.v + self.v * b.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Div for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.QuotientDual T-Sub.gives T-Mul.gives T-Div.gives };
+
+    #[total]
+    fn div(self, b: Self) -> Self {
+        let q = self.v / b.v;
+        Self {
+            v: q,
+            du: (self.du - q * b.du) / b.v,
+            dv: (self.dv - q * b.dv) / b.v,
+        }
+    }
+}
+
+impl<level l, T: Ranged<l>> Neg for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.NegativeDual T-Neg.gives };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self {
+            v: -self.v,
+            du: -self.du,
+            dv: -self.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Ring<l> for D1<T>
+where l >= 1,
+{
+    ghost Place = { T-Ring.Place };
+    ghost holds = { specs.ValueHolds T-Ring.holds };
+    ghost adds = { λ t p a b r made. T-Ring.adds t p a.v b.v r.v made.0 };
+    ghost subs = { λ t p a b r made. T-Ring.subs t p a.v b.v r.v made.0 };
+    ghost muls = { λ t p a b r made. T-Ring.muls t p a.v b.v r.v made.0 };
+    ghost Divided = { λ a b r made. T-Ring.Divided a.v b.v r.v made.0 };
+    ghost divs = { λ t p a b r made. T-Ring.divs t p a.v b.v r.v made.0 };
+    ghost ranges = { specs.NoRange };
+    ghost joins = { specs.PadsDual T-Ring.joins };
+    ghost lifted = { specs.LiftDual T-Ring.lifted };
+
+    #[total]
+    fn lift(d: Real) -> Self {
+        Self {
+            v: T::lift(d),
+            du: T::lift(0.0),
+            dv: T::lift(0.0),
+        }
+    }
+
+    #[total]
+    fn range_ends(self) -> Option<(Real, Real)> {
+        None
+    }
+
+    /// The values joined and padded as `T` pads them, the partials joined: a constant
+    /// enclosed in `D1<Ivl>` is as wide as in `Ivl`.
+    #[total]
+    fn join_padded(self, other: Self, pad: Real) -> Self {
+        Self {
+            v: self.v.join_padded(other.v, pad),
+            du: self.du.join_padded(other.du, 0.0),
+            dv: self.dv.join_padded(other.dv, 0.0),
+        }
+    }
+
+    #[total]
+    fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
+        (self / d, other / d)
+    }
+}
+
+/// The value's range is the dual's: a piecewise evaluator picks its pieces by it and clips
+/// it to each, the partials kept as they are.
+impl<level l, T: Ranged<l>> Ranged<l> for D1<T>
+where l >= 1,
+{
+    ghost has_ends = { specs.EndsDual T-Ranged.has_ends };
+    ghost clips = { specs.ClipsDual T-Ranged.clips };
+    ghost joined = { specs.JoinsDual T-Ranged.joined };
+    ghost anything = { specs.AllDual T-Ranged.anything };
+    ghost gaps = { specs.GapDual T-Ring.lifted T-Ranged.gaps };
+    ghost squares = { specs.SquareDual T-Ring.lifted T-Mul.gives T-Ranged.squares };
+    ghost is_ivl = { specs.FromDual T-Ring.lifted T-Ranged.is_ivl };
+    ghost sound = { λ d. T-Ranged.sound d.v };
+    ghost ends_law = { λ t p a. T-Ranged.ends_law t p a.v };
+    ghost clips_law = { λ t p a lo hi r made. T-Ranged.clips_law t p a.v lo hi r.v made.0 };
+    ghost joins_law = { λ t p a b r made. T-Ranged.joins_law t p a.v b.v r.v made.0 };
+    ghost undefined_law = { λ t p r made. T-Ranged.undefined_law t p r.v made.0 };
+    ghost gaps_law = { λ t p high low r made. T-Ranged.gaps_law t p high low r.v made.0 };
+    ghost squares_law = { λ t p a r made. T-Ranged.squares_law t p a.v r.v made.0 };
+    ghost from_law = { λ t p i r made. T-Ranged.from_law t p i r.v (made r refl).0 };
+
+    #[total]
+    fn from_ivl(x: Ivl) -> Option<Self> {
+        let _ = x;
+        None
+    }
+
+    #[total]
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self {
+            v: T::constant_in(x)?,
+            du: T::lift(0.0),
+            dv: T::lift(0.0),
+        })
+    }
+
+    #[total]
+    fn ends(self) -> (Real, Real) {
+        self.v.ends()
+    }
+
+    #[total]
+    fn clip(self, lo: Real, hi: Real) -> Self {
+        Self {
+            v: self.v.clip(lo, hi),
+            ..self
+        }
+    }
+
+    #[total]
+    fn join(self, other: Self) -> Self {
+        Self {
+            v: self.v.join(other.v),
+            du: self.du.join(other.du),
+            dv: self.dv.join(other.dv),
+        }
+    }
+
+    #[total]
+    fn undefined() -> Self {
+        Self {
+            v: T::undefined(),
+            du: T::undefined(),
+            dv: T::undefined(),
+        }
+    }
+
+    /// `high - low` is a constant: its partials are zero.
+    #[total]
+    fn gap(right: Self, left: Self, high: Real, low: Real) -> Self {
+        Self {
+            v: T::gap(right.v, left.v, high, low),
+            du: T::lift(0.0),
+            dv: T::lift(0.0),
+        }
+    }
+
+    #[total]
+    fn sqr(self) -> Self {
+        let two_v = T::lift(2.0) * self.v;
+        Self {
+            v: self.v.sqr(),
+            du: two_v * self.du,
+            dv: two_v * self.dv,
+        }
+    }
+}
+
+/// `parts` for `D1<Ivl>`: its contract is the premise of the laws in `specs/Partials.antt`.
+#[total]
+pub fn parts_of_dual<const D: usize>(this: &NurbsSurface<D>, axis: ParamAxis, t: D1<Ivl>, side: Approach) -> Option<Vec<(usize, D1<Ivl>)>>
+    ensures { specs.IvlDualsFrom t result }
+{
+    parts(this, axis, t, side)
+}
