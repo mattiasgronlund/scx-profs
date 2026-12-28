@@ -46,9 +46,12 @@ UNIT = Unit(
         "A useful limit for small point sets: two parts of `leftover` do not follow the size of the points. The part `17/8 * sum` is there"
         " because the solver stops at the absolute limit 1e-12, and for points about 1e-7 apart the direction can be wrong. For each"
         " sweep after the third one there is 2^-42 more, because the solver drops entries near 1e-14",
+        "A limit that is only relative to the spread for a set that is far from the origin: the rounding of the centroid adds n (2^-52 n M)² to"
+        " the limits `leftover` and `fit_error`, for `n` points and the largest coordinate `M`. The limits also have an absolute part of about"
+        " 2^-898",
         "The angle of the direction is a lemma from the contracts (`best_is_near` and `plane_is_near` in `specs/BestFits.antt`), and not a clause:"
-        " it has a real number for each part of a direction, and a clause of that type changes the levels in `align_321`. No proof says that an"
-        " exact best direction exists",
+        " it has a real number for each part of a direction, and a clause of that type changes the levels in `align_321`. It is proved that it is not"
+        " possible that there is no exact best direction (`line_exists` and `plane_exists` in `specs/Witness.antt`), but no proof gives that direction",
         "The limits hold for 2 to 2^32 points with finite coordinates: at most 2^480 for the centroid, the scatter matrix and the reported gaps"
         " (`specs/Distance.antt`, `specs/Gaps.antt`, `specs/LineLimits.antt`), and at most 2^200 for the best line, the best plane and the angle",
     ),
