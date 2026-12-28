@@ -171,9 +171,9 @@ UNIT = Unit(
     complete=("cdt", "replay"),
     not_proved=(
         "`InsertionCache`: the promise that each block is true (`Sound`) is an invariant of the type, thus no caller must show it. Rust has only the comment for it",
-        "`Triangulation::new`, `Triangulation::new_cached`: that they give the same result when the counter of the budget is above its limit at the start."
-        " For each other budget, one gives `Ok` if and only if the other gives `Ok` (`decides`), the errors are equal (`blames`),"
-        " and for `Ok` the triangulations and the budgets are equal (`makes`, `same`)",
+        "`Triangulation::new`, `Triangulation::new_cached`: that the budget after an error is the same. For each input and each budget, one gives `Ok`"
+        " if and only if the other gives `Ok` (`decides`), the errors are equal (`blames`), and for `Ok` the triangulations and the budgets are equal"
+        " (`makes`, `same`)",
         "`Triangulation::new`, `Triangulation::new_cached`: that a segment that occurs two times has no effect. The order of the segments, and the end at which"
         " each one starts, have no effect (`any_order`)",
         "`Triangulation::insert`, `refine_kept`, `refine_kept_observing`: for a mesh with too few free names for the new triangles, no promise says when they give"
