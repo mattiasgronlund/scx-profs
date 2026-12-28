@@ -179,7 +179,9 @@ UNIT = Unit(
         " Open: this exception, the searches with no `finish` (`loose` gives a change of the sign, and not the module contract), and one clause for the coefficients of the caller"
         " (`IsCarried` gives the factor between the two polynomials when no coefficient loses a bit, and `IsStretching` gives the factor between the two roots)",
         "a limit for the number of plain steps of `newton`. After 8192 plain steps `newton` calls `polish`, thus the contract does not need this limit."
-        " For `polish`, the limit is proved: with the conditions of `IsMet`, it returns before the end of its 8192 steps",
+        " For `polish`, the limit is proved: with the conditions of `IsMet`, one of which is a finite result, it returns before the end of its 8192 steps."
+        " From a start that is not finite, `polish` gives this start back with no step (`IsGivenBack`)."
+        " Open: a finite start with a NaN on the way. From a NaN, no test in the loop ends the search before its last step",
     ),
     left_out={
         "math": (
