@@ -1,5 +1,5 @@
 # Written for solidcorex. Apache-2.0.
-"""What `compare_mass.py` compares of `mass_cuts`: the parts of the box of a cell, at the commit of SCX #1040."""
+"""What `compare_mass.py` compares of `mass_cuts`: the parts of the box of a cell, at the commit of the repair of a face over 64 turns, on the text of SCX #1040."""
 from compare_mass import Const, Crate, Diff, Pair
 
 NAMED = "a pattern in the parameters is a name in Rattle, and the first line of the body has the pattern"
@@ -14,7 +14,7 @@ END = "the end of the function of the part"
 REFUSE = "the function gives only the knots, or `None` for each error"
 
 CRATE = Crate(
-    commit="6718373d26",
+    commit="ccb5e8e6ef",
     rust={
         "breaks": "crates/scx-mass/src/breaks.rs",
         "enclose": "crates/scx-mass/src/enclose.rs",
@@ -25,6 +25,20 @@ CRATE = Crate(
     rattle={"lib": "src/lib.rt", "rates": "src/rates.rt", "coeffs": "src/coeffs.rt", "knots": "src/knots.rt"},
     consts=(Const("MAX_PATCHES", "enclose", "lib"),),
     pairs=(
+        Pair(
+            "breaks",
+            "told",
+            "lib",
+            "told",
+            (
+                Diff("(period, base): (f64, f64)", "net: (f64, f64)", NAMED),
+                Diff("(lo, hi): (f64, f64)", "range: (f64, f64)", NAMED),
+                Diff("", "let (period, base) = net; let (lo, hi) = range;", NAMED),
+                Diff("const COUNTED: f64 = 4_503_599_627_370_496.0;", "", "the constant is before the function in Rattle"),
+                Diff("crate::enclose::MAX_PATCHES", "MAX_PATCHES", "the constant is in this file in Rattle"),
+                Diff("COUNTED", "4_503_599_627_370_496.0", "the program puts the value of the Rattle constant here"),
+            ),
+        ),
         Pair(
             "breaks",
             "net_lines",
@@ -38,7 +52,6 @@ CRATE = Crate(
                 Diff("", "{", BRACES),
                 Diff("", "}", BRACES),
                 Diff("patch::copies(s, axis)", "s.copies(axis)", LINED),
-                Diff("crate::enclose::MAX_PATCHES", "MAX_PATCHES", "the constant is in this file in Rattle"),
             ),
         ),
         Pair(
@@ -53,6 +66,17 @@ CRATE = Crate(
             ),
         ),
         Pair("enclose", "crosses", "lib", "crosses", (Diff("(s: &Surface", "<S: Lined>(s: &S", LINED),)),
+        Pair("enclose", "axis_of", "lib", "axis_of"),
+        Pair(
+            "enclose",
+            "long",
+            "lib",
+            "long",
+            (
+                Diff("(s: &Surface", "<S: Lined>(s: &S", LINED),
+                Diff("patch::copies(s, axis_of(dir))", "s.copies(axis_of(dir))", LINED),
+            ),
+        ),
         Pair(
             "enclose",
             "patches",
@@ -60,8 +84,6 @@ CRATE = Crate(
             "patches",
             (
                 Diff("(s: &Surface", "<S: Lined>(s: &S", LINED),
-                Diff("|axis, x: Ivl|", "|axis: ParamAxis, x: Ivl|", TYPE),
-                Diff("patch::copies(s, axis)", "s.copies(axis)", LINED),
                 Diff("|dir, x: Ivl|", "|dir: Dir, x: Ivl|", TYPE),
                 Diff("us.len() * vs.len()", "us.len().saturating_mul(vs.len())", "the same below 2^64 parts"),
             ),
