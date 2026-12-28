@@ -110,7 +110,7 @@ UNIT = Unit(
         "refine": "use std::collections::VecDeque; use core::cmp::Ordering; use core::num::MaybeNan; use budget::Budget;"
         " use vectors::Point2; use crate::start::circumcentre; use crate::{Cdt, CdtError, Found, Lenient, NONE, Round,"
         " Triangulation, check_size}; type Real = MaybeNan<f64>; impl Triangulation {}",
-        "inside": "use core::cmp::Ordering; use exact_signs::{incircle, orient2d}; use vectors::Point2;"
+        "inside": "use core::cmp::Ordering; use budget::Budget; use exact_signs::{incircle, orient2d}; use vectors::Point2;"
         " use crate::start::encroaches; use crate::{turn, Cdt, CdtError, Found, Lenient, Tri, NONE, OUTER}; impl Cdt {}",
     },
     structs={("lib", n): "cdt" for n in ("Tri", "Cdt", "Round", "Triangulation")}
@@ -144,6 +144,7 @@ UNIT = Unit(
     },
     consts={
         ("lib", "NONE"): "cdt",
+        ("lib", "LOOKS"): "cdt",
         ("lib", "OUTER"): "cdt",
         ("order", "SIDE"): "cdt",
         ("watch", "BLOCK"): "replay",

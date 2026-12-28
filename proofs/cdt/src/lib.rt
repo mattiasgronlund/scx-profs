@@ -38,6 +38,8 @@ const MIN: Real = MaybeNan::new(f64::MIN);
 
 const NONE: u32 = u32::MAX;
 
+const LOOKS: usize = 32;
+
 const OUTER: [u32; 3] = [u32::MAX - 2, u32::MAX - 1, u32::MAX];
 
 #[total]
@@ -694,13 +696,19 @@ impl Cdt {
     }
 
     #[total]
-    fn locate_from(&self, t: u32, q: Point2) -> Result<Found, CdtError>
+    fn locate_from(&self, t: u32, q: Point2, budget: &mut Budget) -> Result<Found, CdtError>
         requires { specs.Valid self.now }
         ensures ends { specs.Finite2 q → (found : _) → result ≡ Ok found → specs.Holds self.now.p self.now.tris found q }
         ensures side { (t k : ℕ) → result ≡ Ok (types.OnSide t k) → k < 3 }
-        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × specs.Adrift self.now t q }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → ((e ≡ types.Lost) × specs.Adrift self.now t q) ⊎ (specs.RunsOut budget.new e × (specs.Finite2 q → specs.Rounds self.now q t))
+        }
+        ensures tolls { specs.Finite2 q → specs.Tolls self.now q t budget.old budget.new }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures paid { (found : _) → result ≡ Ok found → specs.Paid budget.old → specs.Paid budget.new }
     {
-        self.locate_recording(t, q, &mut ())
+        self.locate_recording(t, q, budget, &mut ())
     }
 
     #[total]
@@ -708,12 +716,20 @@ impl Cdt {
         &self,
         mut t: u32,
         q: Point2,
+        budget: &mut Budget,
         watch: &mut impl Watch,
     ) -> Result<Found, CdtError>
         requires { specs.Valid self.now }
         ensures ends { specs.Finite2 q → (found : _) → result ≡ Ok found → specs.Holds self.now.p self.now.tris found q }
         ensures side { (t k : ℕ) → result ≡ Ok (types.OnSide t k) → k < 3 }
-        ensures fails { (e : types.CdtError) → result ≡ Err e → (e ≡ types.Lost) × specs.Adrift self.now t q }
+        ensures fails {
+            (e : types.CdtError) → result ≡ Err e
+            → ((e ≡ types.Lost) × specs.Adrift self.now t q) ⊎ (specs.RunsOut budget.new e × (specs.Finite2 q → specs.Rounds self.now q t))
+        }
+        // The charge: nothing where the walk ends, also with an error, and one unit for 32 looks where it goes round.
+        ensures tolls { specs.Finite2 q → specs.Tolls self.now q t budget.old budget.new }
+        ensures charges { (budget.new.limit ≡ budget.old.limit) × (specs.left budget.new ≤ specs.left budget.old) }
+        ensures paid { (found : _) → result ≡ Ok found → specs.Paid budget.old → specs.Paid budget.new }
         ensures watched {
             specs.Finite2 q → (found : _) → result ≡ Ok found
             → specs.Arrives impl-Watch-Watch.sees impl-Watch-Watch.notes self.now q t watch.old found watch.new
@@ -730,6 +746,7 @@ impl Cdt {
                 },
             }
         }
+        budget.charge((2 * self.tris.len()).div_ceil(LOOKS) as u64)?;
         for (t, &tri) in (0..NONE).zip(&self.tris) {
             watch.read(t, tri);
             if let Ok(found) = self.look(t, tri, q)? {
@@ -785,7 +802,9 @@ impl Cdt {
         }
         ensures fails {
             (e : types.CdtError) → result ≡ Err e
-            → ((self.new ≡ self.old) × (((e ≡ types.Lost) × specs.Astray self.old q) ⊎ specs.Twin self.old q e))
+            → ((self.new ≡ self.old)
+                × (((e ≡ types.Lost) × specs.Astray self.old q) ⊎ specs.Twin self.old q e
+                  ⊎ (specs.RunsOut budget.new e × specs.Rounds self.old (specs.point self.old.p q) self.old.last)))
               ⊎ (specs.RunsOut budget.new e × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new)
                 × (specs.Tiled self.old → specs.Tiled self.new))
         }
@@ -822,7 +841,9 @@ impl Cdt {
         }
         ensures fails {
             (e : types.CdtError) → result ≡ Err e
-            → ((self.new ≡ self.old) × (((e ≡ types.Lost) × specs.Astray self.old q) ⊎ specs.Twin self.old q e))
+            → ((self.new ≡ self.old)
+                × (((e ≡ types.Lost) × specs.Astray self.old q) ⊎ specs.Twin self.old q e
+                  ⊎ (specs.RunsOut budget.new e × specs.Rounds self.old (specs.point self.old.p q) self.old.last)))
               ⊎ (specs.RunsOut budget.new e × ((h : types.Cdt) × specs.Split self.old q h × specs.Flips h self.new)
                 × (specs.Tiled self.old → specs.Tiled self.new))
         }
@@ -838,7 +859,7 @@ impl Cdt {
         ensures over { (e : types.CdtError) → result ≡ Err e → e ≢ types.Lost → specs.Overinserts self.old q budget.old }
     {
         debug_assert!(todo.is_empty());
-        match self.locate_recording(self.last, self.pt(q)?, watch)? {
+        match self.locate_recording(self.last, self.pt(q)?, budget, watch)? {
             Found::Inside(t) => {
                 let Tri {
                     v: [a, b, c],

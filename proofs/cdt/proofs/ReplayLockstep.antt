@@ -2,10 +2,11 @@ from RattleGenerated.Prelude use ThisTarget
 mod ReplayLockstep ⦃this_target : ThisTarget⦄ where
 
 -- A run of the insertions from the state g, with a trace, gives the same run from a state g' that agrees with the trace.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.budget.specs use spent
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, spent
 from Rattle.budget.types use Budget
 from Rattle.cdt.crate.proofs.Repoints use low?, same?
+from Rattle.cdt.crate.proofs.Tolled use roams_goes, scans_some, walks_goes
 from Rattle.cdt.crate.proofs.ReplayTwins use
     Ends, Touched, Twins, ends_saw, ends_write, every_in, every_turn, in_front, saw_either, noted_either,
     twins_aim, twins_noted, twins_push, twins_saw, twins_set
@@ -13,8 +14,8 @@ from Rattle.cdt.specs.Mesh use NONE, point, slot, turn, turned
 from Rattle.cdt.specs.Mesh use In as Within
 from Rattle.cdt.specs.Replay use Every, noted, saw
 from Rattle.cdt.specs.ReplayRuns use
-    Aims, Apart, Arrives, Cuts, Flows, In, Inserts, Latest, Leaves, Marks, Past, Rests, Roams, Row, Scans, Settles, Still, Walks, blind, charges, cut3, cut4,
-    jots, mute, pushed, swapped, traces
+    Aims, Apart, Arrives, Cuts, Flows, Goes, In, Inserts, Latest, Leaves, Marks, Past, Rests, Roams, Row, Scans, Settles, Still, Tolls, Walks, blind, charges, cut3, cut4,
+    jots, looks, mute, pushed, swapped, traces
 from Rattle.cdt.specs.Steps use Pair, Quad, Seen, Together, aside, flipped, repointed, split3, split4, tri3, written
 from Rattle.cdt.types use Cdt, Found, Tri, replay-Trace as Trace
 use Rattle.cdt.types as T
@@ -111,6 +112,15 @@ charged k b = refl
 more_charges : (j k : ℕ) (b : Budget) → charges k (charges j b) ≡ charges (j + k) b
 more_charges zero k b = ap (λ n. charges n b) (let e : k ≡ 0 + k = omega in e)
 more_charges (suc j) k b = more_charges j k (spent 1 b) ∙ ap (λ n. charges n b) (let e : suc (j + k) ≡ suc j + k = omega in e)
+
+-- A charge of n is n charges of 1.
+spent_charges : (n : ℕ) (b : Budget) → 0 < n → spent n b ≡ charges n b
+spent_charges zero b low = absurd (omega only low)
+spent_charges (suc zero) b low = refl
+spent_charges (suc (suc n)) b low =
+    (λ i. record { limit = b.limit;
+        used = (let e : min (b.used + suc (suc n)) WORD_MAX ≡ min (min (b.used + 1) WORD_MAX + suc n) WORD_MAX = omega in e) i })
+    ∙ spent_charges (suc n) (spent 1 b) omega
 
 mod _ (base : ℕ) (p p' : List Point2) (n' : ℕ) (l0 l0' : List Tri) (a0 a0' : List ℕ) where
   -- The point has the same coordinates in the two states, and it has a place in the two lists of anchors.
@@ -555,9 +565,9 @@ mod _ (base : ℕ) (p p' : List Point2) (n' : ℕ) (l0 l0' : List Tri) (a0 a0' :
   -- ---- The insertions
   given_inserts : (g : Cdt) (e : ℕ) (w : Trace) (b : Budget) (h : Cdt) (m : Trace) (left : Budget)
       → Inserts traces jots g e w b h m left → Given m → Given w
-  given_inserts g e w b h m left (found, x, walk, s, y, todo, cut, turns, settle, _, _, _) given =
+  given_inserts g e w b h m left (found, x, walk, s, y, todo, cut, c, _, turns, settle, _, _, _) given =
       given_arrives g (point g.p e) g.last w found x walk (given_cuts g e found x s y todo cut
-        (given_settles turns false s todo y b h m left settle given))
+        (given_settles turns false s todo y c h m left settle given))
 
   apart_two : (g g' : Cdt) (w : Trace) → Both w g g' → (e : ℕ) → Good e → (found : Found) → Touched base w.seen (spot found)
       → Apart g e found → Apart g' e found
@@ -568,19 +578,43 @@ mod _ (base : ℕ) (p p' : List Point2) (n' : ℕ) (l0 l0' : List Tri) (a0 a0' :
       let (ex, ey) = points_two w g g' both e good in
       apart v tri at0 corner (vx ∙ sx ∙ sym ex, vy ∙ sy ∙ sym ey)
 
+  -- The two walks end or go round together. The two states have the same number of triangles, thus the charge is the same.
+  tolls_run : (g g' : Cdt) (q q' : Point2) (t : ℕ) (w : Trace) (found : Found) (m : Trace) (b c b' : Budget) → Both w g g' → Together q q'
+      → Arrives traces jots g q t w found m → Given m → Tolls g q t b c → (j : ℕ) × (c ≡ charges j b) × Tolls g' q' t b' (charges j b')
+  tolls_run g g' q q' t w found m b c b' both is (inl walk) given tolls = elim tolls [
+    | inr (round, _) ↦ absurd (walks_goes g q traces jots (length g.tris) t w found m walk round)
+    | inl (_, cost) ↦
+      let (_, _, _, walk') = walks_run (length g.tris) g g' q q' t w found m both is walk given in
+      (0, cost, inl (λ round. walks_goes g' q' blind mute (length g.tris) t tt found tt walk'
+        (subst (λ n. Goes n g' q' t) (sym both.twins.size) round), refl))
+  ]
+  tolls_run g g' q q' t w found m b c b' both is (inr (u, y, roam, scan)) given tolls = elim tolls [
+    | inl (stops, _) ↦ absurd (stops (roams_goes g q traces jots (length g.tris) t w u y roam))
+    | inr (_, cost) ↦
+      let (_, _, roam') = roams_run (length g.tris) g g' q q' t w u y both is roam (given_scans (length g.tris) g q 0 y found m scan given) in
+      let some' = scans_some g q traces jots (length g.tris) 0 y found m scan in
+      let much : 0 < looks g = omega only some' in
+      ( looks g, cost ∙ spent_charges (looks g) b much
+      , inr ( subst (λ n. Goes n g' q' t) both.twins.size (roams_goes g' q' blind mute (length g.tris) t tt u tt roam')
+            , sym (spent_charges (looks g) b' much) ∙ ap (λ n. spent ((n + 15) / 16) b') both.twins.size ) )
+  ]
+
   inserts_run : (g g' : Cdt) (e : ℕ) (w : Trace) (b b' : Budget) (h : Cdt) (m : Trace) (left : Budget) → Both w g g' → Good e
       → Inserts traces jots g e w b h m left → Given m
       → (h' : Cdt) × (k : ℕ) × Both m h h' × (left ≡ charges k b) × Inserts blind mute g' e tt b' h' tt (charges k b')
-  inserts_run g g' e w b b' h m left both good (found, x, walk, s, y, todo, cut, turns, settle, small, room, apart) given =
-      let given_y : Given y = given_settles turns false s todo y b h m left settle given in
+  inserts_run g g' e w b b' h m left both good (found, x, walk, s, y, todo, cut, c, tolls, turns, settle, small, room, apart) given =
+      let given_y : Given y = given_settles turns false s todo y c h m left settle given in
       let given_x : Given x = given_cuts g e found x s y todo cut given_y in
       let (both₁, touched, _, walk') = arrives_run g g' (point g.p e) (point g'.p e) g.last w found x both
         (points_two w g g' both e good) walk given_x in
       let walk'' = subst (λ t. Arrives blind mute g' (point g'.p e) t tt found tt) both.last walk' in
       let (s', both₂, _, listed, cut') = cuts_run g g' e found x s y todo both₁ good touched cut given_y in
-      let (h', k, both₃, _, paid, settle') = settles_run turns false s s' todo y b b' h m left both₂ listed settle given in
-      (h', k, both₃, paid, (found, tt, walk'', s', tt, todo, cut', turns, settle', small,
-        subst (λ n. n + 2 ≤ NONE) both.twins.size room, apart_two g g' x both₁ e good found touched apart))
+      let (j, cost, tolls') = tolls_run g g' (point g.p e) (point g'.p e) g.last w found x b c b' both (points_two w g g' both e good) walk given_x tolls in
+      let (h', k, both₃, _, paid, settle') = settles_run turns false s s' todo y c (charges j b') h m left both₂ listed settle given in
+      (h', j + k, both₃, paid ∙ ap (charges k) cost ∙ more_charges j k b,
+        subst (λ left. Inserts blind mute g' e tt b' h' tt left) (more_charges j k b')
+          (found, tt, walk'', s', tt, todo, cut', charges j b', subst (λ t. Tolls g' (point g'.p e) t b' (charges j b')) both.last tolls', turns, settle', small,
+            subst (λ n. n + 2 ≤ NONE) both.twins.size room, apart_two g g' x both₁ e good found touched apart))
 
   given_row : (g : Cdt) (es : List ℕ) (w : Trace) (b : Budget) (h : Cdt) (m : Trace) (left : Budget)
       → Row traces jots g es w b h m left → Given m → Given w
