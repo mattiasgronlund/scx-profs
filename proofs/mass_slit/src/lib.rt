@@ -68,7 +68,8 @@ pub mod slits {
     use mass_series::{Capacity, Ser};
     use mass_strip::{Dir, NurbsSurface, ParamAxis};
     use mass_strip::past::seam::Seamed;
-    use mass_strip::past::{Evaluated, Patch, PatchFail, Point2, norm};
+    use mass_strip::grown;
+    use mass_strip::past::{Evaluated, Past, Patch, PatchFail, Point2, norm};
 
     use super::{Real, ZERO};
 
@@ -234,6 +235,84 @@ pub mod slits {
         }
     }
 
+    /// How far the surface over the box `[u] x [v]` stands from the formula of its middle's patch.
+    pub fn overrun<level l, Surface: Cut<l>>(s: &Surface, at: (Ivl, Ivl), by: (Ivl, Ivl), slits: &Slits) -> Option<Past>
+    where l >= 1, logic l,
+        ensures { (past : _) → result ≡ Some past → specs.OverrunAs (Surface-Evaluated.partials s.now) (Surface-Evaluated.Parts s.now) (Surface-Seamed.Lines s.now) (Surface-Cut.Cuts s.now) (Surface-Cut.Long s.now) (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) slits.now.slips slits.now.open slits.now.range at.0 at.1 by.0 by.1 past.own past.off past.turn past.step }
+    {
+        let (u, v) = at;
+        let (du, dv) = by;
+        let parts = patches(s, u, v)?;
+        let apart = slits.met(s, [u, v]);
+        let holds = |x: Ivl, m: Real| x.lo <= m && m <= x.hi;
+        let own = *parts
+            .iter()
+            .find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()))?;
+        let zero = Ivl::from(ZERO);
+        let (mut off, mut turn) = (zero, zero);
+        // Exactly zero where the two sides of each line meet: `Ivl` rounds a sum out.
+        let step = if apart == [ZERO; 2] {
+            zero
+        } else {
+            Ivl::from(apart[0]) + Ivl::from(apart[1])
+        };
+        if parts.len() == 1 {
+            return Some(Past {
+                own,
+                off,
+                turn,
+                step,
+            });
+        }
+        for q in &parts {
+            let x = Ser::<SMALL>::var_t(padded(q.u, slits.slips[0]), 2);
+            let y = Ser::var_s(padded(q.v, slits.slips[1]), 2);
+            let there = eval(s, &x, &y, q.near()).ok()?;
+            // Whether `q` lies past a line, and how far past it reaches.
+            let past = |x: Ivl, of: Ivl| {
+                if x == of {
+                    (false, zero)
+                } else {
+                    (true, Ivl::from(x.hi) - Ivl::from(x.lo))
+                }
+            };
+            let ((on_u, run_u), (on_v, run_v)) = (past(q.u, own.u), past(q.v, own.v));
+            if !(on_u || on_v) {
+                continue;
+            }
+            let here = eval(s, &x, &y, own.near()).ok()?;
+            let jump = |i: usize, j: usize| requires { i + j ≤ 2 } ensures { specs.Longest (specs.OfPair there.now here.now i j) result } {
+                norm([0, 1, 2].map(|k: usize| match (there.get(k), here.get(k)) {
+                    (Some(a), Some(b)) => a.at(i, j) - b.at(i, j),
+                    _ => Ivl::whole(),
+                }))
+            };
+            let (across_u, across_v) = (jump(1, 0), jump(0, 1));
+            // On a line where the two sides meet, the partials along it are one.
+            let along = |met: bool, across: Ivl, run: Ivl| {
+                if met { jump(1, 1) * run } else { across }
+            };
+            let along_u = along(!on_u && apart[1] == ZERO, across_u, run_v);
+            let along_v = along(!on_v && apart[0] == ZERO, across_v, run_u);
+            off = grown(off, [across_u, across_v], [run_u, run_v]);
+            turn = grown(turn, [along_u, along_v], [mag(du), mag(dv)]);
+        }
+        off = off + step;
+        Some(Past {
+            own,
+            off,
+            turn,
+            step,
+        })
+    }
+
+    /// The magnitude bound of `x` as an interval.
+    fn mag(x: Ivl) -> Ivl
+        ensures { specs.Covers x result }
+    {
+        Ivl::from(x.mag())
+    }
+
     fn up(x: Real) -> Real
         ensures { specs.Above x result }
     {
@@ -361,6 +440,7 @@ pub mod slits {
     fn eval<level l, Surface: Evaluated<l>>(s: &Surface, x: &Ser<SMALL>, y: &Ser<SMALL>, near: Point2) -> Result<[Ser<SMALL>; 3], PatchFail>
     where l >= 1, logic l,
         ensures { (it : _) → result ≡ Ok it → x.now.n ≡ 1 → y.now.n ≡ 1 → (a b : specs.ℝ) → specs.HoldsSer 1 x.now.c (specs.plus_t a) → specs.HoldsSer 1 y.now.c (specs.plus_s b) → specs.HoldsFirst it (Surface-Evaluated.partials s.now near a b) }
+        ensures second { (it : _) → result ≡ Ok it → x.now.n ≡ 2 → y.now.n ≡ 2 → (a b : specs.ℝ) → specs.HoldsSer 2 x.now.c (specs.plus_t a) → specs.HoldsSer 2 y.now.c (specs.plus_s b) → specs.HoldsTaylor it (Surface-Evaluated.partials s.now near a b) }
     {
         s.formula(x, y, near)
     }
