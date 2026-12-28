@@ -92,11 +92,12 @@ UNIT = Unit(
     },
     # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
     # - A piece holds the place (`home`) of each double of the range (`range_held`). For a range below a period that `wrapped` moves,
-    #   this needs `Fair`: `Margin`, or a period of 2^-1000 to 2^946 with a low end of the domain of at most 2^996 in size. The second
-    #   condition is only about the domain. Thus it includes a range over two cuts, one that is almost a period long
+    #   this needs `Fair`: `Margin`, or a period of at most 2^946 with a low end of the domain of at most 2^996 in size. The second
+    #   condition is only about the domain, and the period can be one step of 2^-1074 (`specs/TinyWitness.antt`). Thus it includes a range over two cuts, one that is almost a period long
     #   (`specs/WitnessFar.antt`), and a domain that starts more than 2^48 periods from 0 (`specs/Far.antt`, `specs/WitnessDistant.antt`).
     # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it. For
     #   a range of a period or longer, the pieces hold each number of the domain (`every_held`). `cut` is a rounding of the ends.
+    #   For a domain of at most 2^48 steps of 2^-1074, no copy strictly between the ends is lost (`every_inside` in `specs/TinyEvery.antt`).
     # - The high limit of a piece is `max(b, fl(a + p))` (`range_sits`), and `a + p` can round above `b` (`past_end`).
     # `None` has a reason in `PartsOf`. `specs/Given.antt` proves that a finite range in order gives `Some`, with these conditions:
     # sizes of at most 2^1000, and, for a range that is not read in place, a low end that is `Near` and the sizes of `Wrappable`.
@@ -106,5 +107,5 @@ UNIT = Unit(
     # - `None` only "for a range too many periods out". The difference of an end and `a` can overflow: the domain from -8e307 to
     #   8e307 and the range from 1e308 to 1.5e308 give `None`, one period out. This is a test of the Rust code, not a proof here.
     # This point of the promise is open:
-    # - Places and copies for values above 2^1000, on a domain with a low end above 2^996, or with a period above 2^946 or below 2^-1000.
+    # - Places and copies for values above 2^1000, on a domain with a low end above 2^996, or with a period above 2^946.
 )
