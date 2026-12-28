@@ -175,7 +175,8 @@ UNIT = Unit(
         "`Triangulation::new`, `Triangulation::new_cached`: that the budget after an error is the same. For each input and each budget, one gives `Ok`"
         " if and only if the other gives `Ok` (`decides`), the errors are equal (`blames`), and for `Ok` the triangulations and the budgets are equal"
         " (`makes`, `same`)",
-        "`Triangulation::new`, `Triangulation::new_cached`: that a segment that occurs two times has no effect. The order of the segments, and the end at which"
+        "`Triangulation::new`, `Triangulation::new_cached`: that a second copy of a segment changes only the counts of the sides, and not the mesh or the budget."
+        " The counts can change the triangles: a side with two uses does not divide inside from outside. The order of the segments, and the end at which"
         " each one starts, have no effect (`any_order`)",
         "`Triangulation::insert`, `refine_kept`, `refine_kept_observing`: for a mesh with too few free names for the new triangles, no promise says when they give"
         " the error `Lost`. `check_size` counts only the points. If there are names, and the triangles cover each place one time, `Lost` is impossible"
@@ -189,8 +190,10 @@ UNIT = Unit(
         " `EncroachLimit` in `specs/LastEncroach.antt` gives a limit for the rounding error",
         "`Lenient::Yes`: which of two segments that cross stays. A part is absent only if a side with marks crosses it, and each side with marks"
         " is on a segment of the input",
-        "The budget: how many units a call uses. The contracts say that the units left do not become more,"
-        " and that `Exhausted` comes only when the counter of the budget is above its limit after the call",
+        "The budget: how many flips a call makes, thus how many units it uses. For `Ok`, the run that `makes` names for `Triangulation::new` has each charge:"
+        " one unit for a point and one for a flip. No walk of this run goes round (`walks`), so no walk costs a unit. A walk that goes round costs one unit"
+        " for 16 triangles, rounded up (`tolls` of `locate_recording`). The contracts of `Triangulation::insert`, `split`, `refine_kept` and"
+        " `refine_kept_observing` do not name the charges: the units left do not become more, and `Exhausted` comes only when the counter is above its limit",
         "`Triangulation::new`, `triangulate`: that the order of the points does not change the triangles",
         "`Triangulation::insert`: that the box of the points, with three times its span on each side, is in the enclosing triangle."
         " This is false when the span is one unit in the last place: for the points (1, 1) and (1 + 2^-52, 1 + 2^-52),"
