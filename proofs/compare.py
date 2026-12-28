@@ -4832,6 +4832,14 @@ def of_kept(unit, file, rust_file, ts):  # rule 160
     return scan(ts, rule)
 
 
+def range_test(ts, i):  # rule 5
+    """`(A..=B).contains(&x)` in a generic text, where `(` does not start the arguments of a call."""
+    before = ts_at(ts, i - 1)
+    if before and (before[0] == "id" and before not in KEYWORDS or before in (P[")"], P["]"], ("p", ">"))):
+        return None
+    return contains(ts, i)
+
+
 def in_range(ts, i):  # rule 163
     """`|&x| A <= x && x <= B` as `|x| (A..=B).contains(x)`."""
     x, a, b = ts_at(ts, i + 2), ts_at(ts, i + 5), ts_at(ts, i + 11)
@@ -6356,6 +6364,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
         if not {"Some", "None", "Option", "Ordering"} & {*found_in(unit, rust_file)} and found_in(unit, file).get("Ordering") == "core::cmp::Ordering":
             b.body = scan(b.body, functools.partial(of_min_by, b))
         b.body = scan(b.body, functools.partial(of_count, unit, rust_file, a.body, b))
+        a.body, b.body = scan(a.body, range_test), scan(b.body, range_test)
         b.body = scan(scan(b.body, in_range), functools.partial(finite_arrays, unit, file, rust_file, a.body))
         if not {"Some", "None", "Option"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
             b.body = scan(b.body, functools.partial(match_option, a.body))
@@ -11866,6 +11875,9 @@ pub fn ends(xs: &[u64]) -> Vec<usize> {
     out.extend((0..n).filter(|&k| (k == 1 || k == n - 1)));
     out
 }
+pub fn push_cut(ts: &mut Vec<f64>, t: f64) {
+    if (2.0..=3.0).contains(&t) { ts.push(t); }
+}
 """
 RANGED_RATTLE = """use core::num::MaybeNan;
 type Real = MaybeNan<f64>;
@@ -11894,13 +11906,17 @@ pub fn ends(xs: &[u64]) -> Vec<usize> {
     out.extend((0..n).filter(|&k| (k == 1 || k == last)));
     out
 }
+#[total]
+pub fn push_cut(ts: &mut Vec<Real>, t: Real) {
+    if (2.0 <= t && t <= 3.0) { ts.push(t); }
+}
 """
 RANGED = Unit(
     name="ranged",
     generic=True,
     rust={"ranged": f"{FMATH}/ranged.rs"},
     rattle={"lib": "proofs/ranged/src/lib.rt"},
-    functions={("lib", n): "ranged" for n in ("Spot::to_array", "known", "within", "chosen", "ends")},
+    functions={("lib", n): "ranged" for n in ("Spot::to_array", "known", "within", "chosen", "ends", "push_cut")},
     imports={"ranged": {}},
     fixed={},
     structs={("lib", "Spot"): "ranged"},
@@ -11908,12 +11924,20 @@ RANGED = Unit(
     text={"ranged": RANGED_RUST, "lib": RANGED_RATTLE},
 )
 RANGED_FINE = (
+    (5, "ranged", ("(2.0..=3.0)", "(2.0..=3.00)")),
+    (5, "lib", ("(2.0 <= t && t <= 3.0)", "(2.0..=3.0).contains(&t)")),
     (163, "ranged", ("(0.0..=1.0)", "(0.0..=1.00)")),
     (165, "lib", (", None => None, };", ", None => None };")),
     (165, "*", ("xs.get(k).map(|x| (k, *x))", "xs.get(k + 1).map(|x| (*x as usize, *x))")),
     (166, "*", ("let part = (0, n - 1);", "let part = (n - 1, n - 1);")),
 )
 RANGED_WRONG = (
+    (5, "ranged", "(2.0..=3.0)", "(2.0..3.0)", "the bodies"),
+    (5, "ranged", "(2.0..=3.0)", "(3.0..=2.0)", "the bodies"),
+    (5, "ranged", "if (2.0..=3.0)", "if !(2.0..=3.0)", "the bodies"),
+    (5, "ranged", "if (2.0..=3.0)", "if ts(2.0..=3.0)", "the bodies"),
+    (5, "lib", "2.0 <= t && t <= 3.0", "2.0 < t && t <= 3.0", "the bodies"),
+    (5, "lib", "2.0 <= t && t <= 3.0", "2.0 <= t || t <= 3.0", "the bodies"),
     (163, "ranged", "(0.0..=1.0)", "(0.0..1.0)", "the bodies"),
     (163, "ranged", "(0.0..=1.0)", "(1.0..=0.0)", "the bodies"),
     (163, "ranged", "(0.0..=1.0).contains(t)", "!(0.0..=1.0).contains(t)", "the bodies"),
