@@ -4,20 +4,21 @@ from Rattle.affine.specs.Contracts use FrameOf, GoodFrame
 from Rattle.affine.specs.Formulas use
     apply, apply_vec, axis_tolerance, first, is_near_one, makes_frame, second, third, unit_x, vector_of, x_toward, y_of
 from Rattle.affine.types use Affine, Frame, Frame2, FrameAxis, FrameError, Sense
+use Rattle.core.specs.Numbers.F64.Plain as plain
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg
 from Rattle.interval.specs use Differs, Ordered
 from Rattle.interval.types use Ivl
 from Rattle.vectors.specs use FiniteV2, IsCos, IsSin, IsUnitized2, is_short2
 from Rattle.vectors.specs.Arcs use minus_one
 from Rattle.vectors.specs.Formulas use
-    cross, direction, dot, dot2, has_direction, has_toward, is_finite, length, length_squared, minus, moved, plus, reversed, scaled,
+    cross, direction, dot, divided, dot2, eff_zero, has_direction, has_toward, is_finite, largest, length, length_squared, minus, moved, plus, reversed, scaled,
     scaled_length, unit, unit_y, unit_z, zero, one
 from Rattle.vectors.specs.Space use length_sorted
 from Rattle.vectors.types use Point2, Point3, UnitVec2, UnitVec3, Vec2, Vec3
 from RattleFloats.Ieee use Float, eq, finite, le, lt
 from RattleFloats.Value use IsFinite
 from RattleGenerated.Prelude use None, Option, Some
-from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌
@@ -165,11 +166,19 @@ square_x f ax = scaled ax (length_sorted f.x.field-0 / length_sorted ax)
 abbrev pub square_z : Frame → Vec3 Float → Sense → Vec3 Float
 square_z f az s = scaled az (sign_of s * length_sorted f.z.field-0 / length_sorted az)
 
--- The tests of `Frame::square_image` for the axes `x` and `z`.
+-- 2^-600
+abbrev pub shrink : Float
+shrink = lit 1905022642377719808
+
+-- The image of y that the last test measures: over 2^600 where its length overflows. An infinite length would let any `z` pass this test.
+abbrev pub measured : Vec3 Float → Vec3 Float
+measured ay = cond (finite (length ay)) ay (scaled ay shrink)
+
+-- The tests of `Frame::square_image` for the axes `x` and `z`
 abbrev pub is_square_frame : Point3 Float → (x ay z : Vec3 Float) → Bool
 is_square_frame p x ay z =
     is_finite (vector_of p) && is_finite x && is_finite z && is_near_one (length_squared x) && is_near_one (length_squared z)
-    && le (abs (dot x z)) axis_tolerance && le (abs (dot ay z)) (axis_tolerance * length ay)
+    && le (abs (dot x z)) axis_tolerance && le (abs (dot (measured ay) z)) (axis_tolerance * length (measured ay))
 
 abbrev pub square_image : Frame → Point3 Float → (ax ay az : Vec3 Float) → Sense → Option Frame
 square_image f p ax ay az s =
@@ -184,6 +193,58 @@ abbrev pub or_else : Option Frame → Option Frame → Option Frame
 or_else None b = b
 or_else (Some g) _ = Some g
 
+-- The largest coordinate of three vectors
+abbrev pub size_of : (u v w : Vec3 Float) → Float
+size_of u v w = plain.greatest (plain.greatest (largest u.x u.y u.z) (largest v.x v.y v.z)) (largest w.x w.y w.z)
+
+-- The sense from a triple product that is at least `EFF_ZERO` in size
+abbrev pub far_sense : Float → Option Sense
+far_sense side = cond (le eff_zero side) (Some Sense.Forward) (cond (le side (neg eff_zero)) (Some Sense.Reversed) None)
+
+abbrev pub with_vectors : (x n : Vec3 Float) → Option Sense → Option (Vec3 Float × Vec3 Float × Sense)
+with_vectors x n None = None
+with_vectors x n (Some s) = Some (x, n, s)
+
+-- The first vector over the size, its cross product with the second one over the size, and the sense
+abbrev pub scaled_normal : (u v w : Vec3 Float) → Vec3 Float
+scaled_normal u v w = cross (divided u (size_of u v w)) (divided v (size_of u v w))
+
+abbrev pub scaled_side : (u v w : Vec3 Float) → Float
+scaled_side u v w = dot (divided w (size_of u v w)) (scaled_normal u v w)
+
+-- 1e-130
+abbrev pub least_size : Float
+least_size = lit 2662118577829098228
+
+abbrev pub scaled_images : (u v w : Vec3 Float) → Option (Vec3 Float × Vec3 Float × Sense)
+scaled_images u v w =
+    cond (lt (size_of u v w) least_size) None (with_vectors (divided u (size_of u v w)) (scaled_normal u v w) (far_sense (scaled_side u v w)))
+
+-- The three images of the axes
+abbrev pub images_scaled : Frame → Affine → Option (Vec3 Float × Vec3 Float × Sense)
+images_scaled f a = scaled_images (apply_vec a f.x.field-0) (apply_vec a (y_of f)) (apply_vec a f.z.field-0)
+
+-- The triple product of the images is between 1e-100 and 1e100 in size.
+abbrev pub low_side : Float
+low_side = lit 3110860544497550640
+
+abbrev pub high_side : Float
+high_side = lit 6103021453049119613
+
+abbrev pub is_usual : Float → Bool
+is_usual side = lt low_side (abs side) && lt (abs side) high_side
+
+-- The side with a sign that can be used: 1 or -1 from the scaled images where the side is not usual and they have a sense
+abbrev pub sided : Option (Vec3 Float × Vec3 Float × Sense) → Float → Float
+sided None side = side
+sided (Some (_, _, s)) _ = sign_of s
+
+abbrev pub used_side : Frame → Affine → Float
+used_side f a = cond (is_usual (image_side f a)) (image_side f a) (sided (images_scaled f a) (image_side f a))
+
+abbrev pub image_sense : Frame → Affine → Option Sense
+image_sense f a = sense_of (used_side f a)
+
 -- The frame of `transformed` for a map that does not flatten the frame.
 abbrev pub image_frame : Frame → Affine → Sense → Option Frame
 image_frame f a s =
@@ -192,12 +253,28 @@ image_frame f a s =
     cond (is_multiple a && is_finite (vector_of p)) (Some (frame_at p f.x.field-0 f.z.field-0))
         (or_else (square_image f p ax (apply_vec a (y_of f)) (apply_vec a f.z.field-0) s) (new_frame p (image_normal f a) ax))
 
+-- The frame from the scaled images, with their sense
+abbrev pub scaled_frame : Point3 Float → Option (Vec3 Float × Vec3 Float × Sense) → Option (Frame × Sense)
+scaled_frame p None = None
+scaled_frame p (Some (x, n, s)) = with_sense s (new_frame p n x)
+
+-- The first answer if there is one, else the second one
+abbrev pub or_scaled : Option (Frame × Sense) → Option (Frame × Sense) → Option (Frame × Sense)
+or_scaled None b = b
+or_scaled (Some r) _ = Some r
+
 abbrev pub transformed_by : Frame → Affine → Option Sense → Option (Frame × Sense)
 transformed_by f a None = None
-transformed_by f a (Some s) = with_sense s (image_frame f a s)
+transformed_by f a (Some s) = or_scaled (with_sense s (image_frame f a s)) (scaled_frame (apply a f.origin) (images_scaled f a))
+
+-- The three images of the axes are finite. `Frame::transformed` tests this where the triple product of the images is not usual. A usual triple
+-- product is finite, and then the images are finite too (`usual_images`, `specs/ImageExists.antt`).
+abbrev pub images_finite : Frame → Affine → Bool
+images_finite f a =
+    is_finite (apply_vec a f.x.field-0) && is_finite (apply_vec a (y_of f)) && is_finite (apply_vec a f.z.field-0)
 
 abbrev pub transformed : Frame → Affine → Option (Frame × Sense)
-transformed f a = transformed_by f a (sense_of (image_side f a))
+transformed f a = cond (is_usual (image_side f a) || images_finite f a) (transformed_by f a (image_sense f a)) None
 
 -- ---- `FrameError`
 

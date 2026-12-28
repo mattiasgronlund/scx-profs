@@ -29,6 +29,8 @@ UNIT = Unit(
     rust={"math": "crates/scx-num/src/math.rs", "frame": "crates/scx-num/src/frame.rs",
           "certified": "crates/scx-num/src/certified.rs"},
     rattle={"lib": "proofs/affine/src/lib.rt", "rt_certified": "proofs/affine/src/certified.rt"},
+    others={"rt_vectors": "proofs/vectors/src/lib.rt"},
+    taken={("lib", "EFF_ZERO"): "rt_vectors"},
     functions={
         **{("lib", f"Affine::{n}"): "math" for n in MAP},
         ("lib", "<Affine as Default>::default"): "math",
@@ -54,10 +56,11 @@ UNIT = Unit(
         ("lib", "<Affine as TryFrom<[[f64; 4]; 4]>>::try_from"): "math",
         ("lib", "<[[f64; 4]; 4] as From<Affine>>::from"): "math",
         ("lib", "Frame::toward_y"): "frame",
+        ("lib", "scaled_images"): "frame",
     },
     imports={
         "math": {**{n: "crate::vector3d" for n in ("Point3", "Vec3")}, **{n: "core::ops" for n in OPERATORS}},
-        "frame": {"fmt": "core", "ErrorKind": "crate::error", "Affine": "crate::math",
+        "frame": {"fmt": "core", "ErrorKind": "crate::error", "Affine": "crate::math", "EFF_ZERO": "crate::math",
                   **{n: "crate::vector3d" for n in ("Point3", "UnitVec3", "Vec3")}},
         "certified": {},
     },
@@ -78,7 +81,7 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::ops::{ Add, Div, Mul, Sub }; mod certified; use certified::{ Bounded,'
         " Verdict, gamma }; use dense::{ in_plain_range, unit_scale };"
         " use errors::{ ErrorKind, Invalid, NumError }; use extents::Extent3d; use"
-        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use square_vectors::square_and_even; use vectors::{ FloatTests, Point2,"
+        " interval::{ Ivl, norm3_upper, round_up }; use ranges::Extent1d; use square_vectors::square_and_even; use vectors::{ EFF_ZERO, FloatTests, Point2,"
         " Point3, UnitVec2, UnitVec3, Vec2, Vec3 }; type Real = MaybeNan<f64>; impl Affine {} impl Wide {} impl Sense {} impl FrameError {}"
         " impl Frame {} impl Frame2 {}",
         "rt_certified": "use core::num::MaybeNan; use core::num::casts::FloatCast; use vectors::FloatTests;"
@@ -132,7 +135,11 @@ UNIT = Unit(
         "`Affine::about` and `Affine::rotation`: that they keep the point has a rounding bound only for coordinates of at most `2^497`, and for `about` only for entries of at most `1 + 2^-40`; for larger coordinates the translation of `about` has a bound (`about_lands`, `specs/AboutFar.antt`), if the exact translation is at most `2^1023`",
         "`Frame::turned`: a bound between the old and the new z axis; that it gives a frame is proved for axes `x` and `z` within `2^-7` of unit and of square (`turn_exists`, `specs/TurnExists.antt`)",
         "`Frame::half_turn_about_x`: that the new y is the negated y is proved on exact numbers (`specs/PlacementLaws.antt`); on floats it is false for the signs of zeros (`half_turn_x_zero`, `specs/PlacementBounds.antt`)",
-        "`Frame::transformed`: a similarity with a very large or a very small scale, and a map such as a shear with a scale below about 1e-6, can give `None`; `image_exists` (`specs/ImageExists.antt`) gives a range of scales and a condition on the map that always give a frame, and it is not the largest range",
+        "`Frame::transformed`: a map whose exact determinant is below `2^-12` of the cube of its largest entry can give `None`, and its sense can follow the rounding; for each other map `image_exists` (`specs/ImageExists.antt`) gives a frame and the right sense, if the largest entry is at least `2^-427` and the images are finite; `transformed_there` (`specs/ThinImages.antt`) gives a frame, but not the sense, where the scaled triple product is at least three times `EFF_ZERO`; between one and three times `EFF_ZERO` the scaled images can give a frame or not",
+        "`Frame::transformed`: images whose largest coordinate is less than 1e-130 give no frame (`answer_least`, `specs/ImageScale.antt`); a map whose largest entry is between about 1e-130 and `2^-427` can give one or not",
+        "`Frame::square_image`: that an image of y that is almost square to z passes the test has a law (`square_image_passes`, `specs/ImageScale.antt`) where its largest coordinate is from `2^-511` to `2^509`, or where its length overflows; between these there is only `square_image_same`",
+        "`Frame::transformed`: that x points along the exact image `X` and z along `X × Y` has a bound (`image_axes`, `specs/ImageAxes.antt`) under the conditions of `image_exists`, for a frame whose axes are square within `2^-48`; there is no bound for a frame whose axes are less square: a positive multiple of the identity keeps these axes",
+        "`Frame::transformed`: there is no bound between the origin of the frame and the exact image of the origin for a general map; `apply_near` (`specs/Bounded.antt`) has one for a map that is almost rigid",
         "`Affine::mul`: each entry has a rounding bound (`mul_near`, `specs/Bounded.antt`); there is no bound for `apply` of a product against two calls of `apply`",
         "`Frame::to_local` before `Frame::to_world`: only on exact numbers; the other order has a rounding bound (`there_and_back`)",
         "the bounds of `specs/Bounded.antt` are for entries of at most `1 + 2^-40` and for a limited size of the coordinates",
