@@ -25,6 +25,8 @@ const FOUR: Real = 4.0;
 const SIX: Real = 6.0;
 const EIGHT: Real = 8.0;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
 const EFF_ZERO_SQRT: Real = 1.0e-6;
 
 /// `2^-26`.
@@ -134,8 +136,7 @@ fn sqrt(x: Real) -> Real
 /// `sm_cbrt` (`smos_CubeRoot`): cube root.
 #[total]
 fn cbrt(x: Real) -> Real
-    // the root of a number that is not below 0 is not below 0
-    ensures up { specs.StaysUp x result }
+    ensures near { specs.IsCubeRoot x result }
 {
     MaybeNan::new(f64::from_bits(fmath_root::cbrt(f64::from_bits(x.to_bits())).to_bits()))
 }
@@ -439,6 +440,10 @@ fn cubic(c: &[Real; 4]) -> Roots
     ensures order { specs.CubicOrder c.now (specs.listed result) }
     // each root is from a change of the sign or from a sample with the sign 0, and none of these is lost
     ensures sources { specs.CubicSources c.now (specs.listed result) }
+    // no root is lost on the whole line. The samples are clear when the coefficients meet `HasClearSizes`
+    ensures whole { specs.CubicWhole c.now (specs.zeros 4) true (specs.listed result) }
+    // the same for a cubic with no two critical points. With these sizes, its one sample has no condition
+    ensures single { specs.SingleWhole c.now (specs.zeros 4) true (specs.listed result) }
     // with no condition
     ensures sorted { specs.AllFinite (specs.listed result) → specs.Ascending (specs.listed result) }
 {
@@ -456,6 +461,8 @@ fn quartic_roots(c: &[Real; 5]) -> Roots
     ensures sources { specs.QuarticSources c.now (specs.listed result) }
     // no root is lost between two neighbours that satisfy `IsJoined`
     ensures kept { specs.QuarticKept c.now (specs.listed result) }
+    // no root is lost on the whole line, when each critical point is in the core of a sample: `AreCores` in `specs/Cores.antt`
+    ensures whole { specs.QuarticWhole c.now (specs.listed result) }
 {
     let [_, c1, c2, c3, c4] = *c;
     // The critical points are the derivative's roots, and the derivative's own critical
@@ -693,11 +700,17 @@ const PLAIN_STEP: Real = 9.313225746154785e-10;
 /// `2^-51`.
 const FINE_STEP: Real = 4.440892098500626e-16;
 
-/// Newton steps per root at most, from near the root. A guard, not a budget.
+/// Newton steps per critical point at most, from near it. A guard, not a budget.
 const MAX_STEPS: usize = 100;
 
-/// Plain Newton steps per root at most, from its start.
-const PLAIN_STEPS: usize = 8192;
+/// Steps per root at most, plain or compensated, from its start. A start can be far from the
+/// root, past a group of `k` others around a point `z` (the coefficients' sizes put
+/// groups up to `2^128` apart without a [`split`]): there `p ~ (x - z)^k` and each step
+/// closes only `1 / k` of the way to `z` (at least `0.41` bits for `k <= 4`), and the
+/// distance can span the doubles' range (`2^2098`); bisection of a bracket that wide
+/// takes as many halvings. So a guard, again, that does not end a search still making
+/// progress.
+const SEARCH_STEPS: usize = 8192;
 
 /// The roots of a cubic with positive leading coefficient, ascending and distinct, and the
 /// points that separated them: its critical points (where the derivative's discriminant is
@@ -719,6 +732,10 @@ fn cubic_roots(c: &Poly<4>, finish: bool) -> (Roots, Roots)
     ensures turning { specs.ArePairs c.now.hi c.now.lo → specs.IsModerate c.now.hi c.now.lo → specs.model.has_extrema c.now.hi c.now.lo ≡ true → specs.AreTurning c.now.hi c.now.lo (specs.listed result.1) }
     // no root is lost between the two critical points
     ensures kept { specs.CubicKept c.now.hi c.now.lo finish (specs.listed result.0) }
+    // no root is lost on the whole line. The samples are clear when the coefficients meet `HasClearSizes`
+    ensures whole { specs.CubicWhole c.now.hi c.now.lo finish (specs.listed result.0) }
+    // the same for a cubic with no two critical points. With these sizes, its one sample has no condition
+    ensures single { specs.SingleWhole c.now.hi c.now.lo finish (specs.listed result.0) }
     // finite roots are distinct and ascend, with no condition
     ensures sorted { specs.AllFinite (specs.listed result.0) → specs.Ascending (specs.listed result.0) }
 {
@@ -855,6 +872,7 @@ fn roots_between<const N: usize>(
     ensures few { length (specs.listed result) ≤ length points.now + 1 }
     ensures order { specs.AreOrdered c.now.hi c.now.lo extremum points.now (specs.listed result) }
     // one root for each change of the sign between the samples, and for each sample with the sign 0
+    // with `finish`, each root meets the module contract, or one of the exceptions of `IsAssured`
     ensures sources { specs.AreSourced c.now.hi c.now.lo extremum finish points.now (specs.listed result) }
 {
     let mut samples = [Sample {
@@ -1136,8 +1154,17 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
     }
     // the exact `p` has the sign of its side at each end of the last bracket, and the result is within the noise or next to an end
     ensures exact { specs.IsFound c.now.hi c.now.lo lo hi rising finish result }
-    // was to say that an exact root of `p` is near the result; its present form says nothing: see `IsReturned`
-    ensures near { specs.IsReturned c.now.hi c.now.lo finish result }
+    // the result meets the module contract, when the ends have sure signs (or are infinite)
+    ensures met { specs.AreFit (λ f y. F-Fn.post f tt y) beyond → specs.IsArrived c.now.hi c.now.lo lo hi rising finish start result }
+    // without `finish`, for four coefficients: the exact `p` changes its sign near the result, or one of the exceptions of `IsLoose`
+    ensures loose {
+        specs.search.Knows (λ f y. F-Fn.post f tt y) beyond (λ far.
+            (result ≡ specs.search.newton (specs.model.gamma N) c.now.hi c.now.lo lo hi finish 8192
+                (specs.search.whole lo hi rising) start far)
+            × (specs.IsKnown far → specs.IsLeft c.now.hi c.now.lo lo hi rising finish start result far))
+    }
+    // a start that is not finite gives a result that is not finite
+    ensures lost { specs.StaysLost start result }
 {
     let g = gamma::<N>();
     let mut bracket = Bracket {
@@ -1148,7 +1175,7 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
         rising,
     };
     let mut x = start;
-    for _ in 0..PLAIN_STEPS {
+    for _ in 0..SEARCH_STEPS {
         let (p, d, size) = horner(&c.hi, x);
         if p.abs() <= g * size {
             // The sign is noise. Without `finish`, a root this well conditioned (the
@@ -1189,26 +1216,53 @@ fn newton<const N: usize, F: Fn() -> Real + Drop + Unconditional>(
 /// Compensated Newton steps from `x` within `bracket`, until the step is within two units
 /// in the last place or the value is within its error bound. Not inlined: the products'
 /// calls (x86-64's `fma`) would otherwise spill the plain steps' registers too.
+///
+/// Near a triple or quadruple root the plain slope can be only rounding, and Newton's steps
+/// then go from side to side and do not come nearer. Thus each point must halve the least
+/// value before it. If it does not, the next point is [`Bracket::halfway`]. Each step then
+/// halves the least value or the bracket (or doubles the distance from its finite end), and
+/// the sum of these steps is below [`SEARCH_STEPS`]. That holds for finite values only: from a
+/// NaN no step comes nearer, so a start that is not finite is given back at once.
+///
+/// The root can be an end of the bracket, thus a sample. If the two searches that share this
+/// sample both give it, [`Roots::push_distinct`] keeps it once.
 #[total]
 #[inline(never)]
 fn polish<const N: usize>(c: &Poly<N>, mut bracket: Bracket, mut x: Real) -> Real
     requires { specs.HasDegree N }
-    ensures { result ≡ specs.search.polish (specs.model.gamma N) c.now.hi c.now.lo 100 bracket x }
+    ensures { result ≡ specs.search.polish (specs.model.gamma N) c.now.hi c.now.lo 8192 bracket x }
     ensures exact { specs.IsPolished c.now.hi c.now.lo bracket result }
+    // the result meets the module contract, when the ends have sure signs (or are infinite)
+    ensures met { specs.IsMet c.now.hi c.now.lo bracket x result }
+    // a start that is not finite gives a result that is not finite
+    ensures lost { specs.StaysLost x result }
+    // it is the result itself, with the same bits: no step runs
+    ensures back { specs.IsGivenBack x result }
 {
+    if !x.is_finite() {
+        return x;
+    }
     let g = gamma::<N>();
-    for _ in 0..MAX_STEPS {
+    let mut least = INFINITY;
+    for _ in 0..SEARCH_STEPS {
         let (p, d, size) = c.compensated(x);
         if p.abs() <= TWO * (U * p.abs() + g * g * size) {
             break;
         }
-        let Some((next, step, outward)) = bracket.step(x, p, d) else {
+        let Some((mut next, mut step, mut outward)) = bracket.step(x, p, d) else {
             break;
         };
-        x = next;
-        if step <= FINE_STEP * x.abs() && !outward {
-            break;
+        if p.abs() > HALF * least {
+            (next, outward) = bracket.halfway(x);
+            step = (next - x).abs();
         }
+        least = least.min(p.abs());
+        if step <= FINE_STEP * next.abs() && !outward {
+            // Newton's point, not a midpoint. It can round to an end of the bracket, when the
+            // root is that near to it.
+            return (x - p / d).max(bracket.a).min(bracket.b);
+        }
+        x = next;
     }
     x
 }
@@ -1217,7 +1271,7 @@ impl Bracket {
     /// The bracket shrunk to `x` (where `p` is `p`, its sign sure) and the next point with
     /// the step's length: Newton's from `x`, or, when that leaves the bracket, its midpoint
     /// (or, with an infinite end, twice the distance from the finite one: `true`, for such a
-    /// step says nothing of how near the root is). `None` when the step does not move `x`.
+    /// step says nothing of how near the root is). `None` when Newton's step does not move `x`.
     #[total]
     fn step(&mut self, x: Real, p: Real, d: Real) -> Option<(Real, Real, bool)>
         ensures bracket { self.new ≡ specs.shrunk self.old x p }
@@ -1234,15 +1288,36 @@ impl Bracket {
             return None;
         }
         if !(next > self.a && next < self.b) {
-            next = if self.a.is_finite() && self.b.is_finite() {
-                self.a + HALF * (self.b - self.a)
-            } else {
-                outward = true;
-                let end = if self.a.is_finite() { self.lo } else { self.hi };
-                end + TWO * (x - end)
-            };
+            (next, outward) = self.halfway(x);
         }
         Some((next, (next - x).abs(), outward))
+    }
+
+    /// The midpoint, or, with an infinite end, the point twice as far from the finite one
+    /// as `x` (and `true`). An outer search can start at its finite end, or one unit in the
+    /// last place from it, where twice the distance rounds to `x`. Thus there is a least
+    /// distance, and the next point is always further out than `x`. A NaN stays a NaN.
+    #[total]
+    fn halfway(&self, x: Real) -> (Real, bool)
+        ensures { result ≡ (specs.halfway self.now x, specs.is_open self.now) }
+        // with an infinite end, the point is strictly further out than a finite `x` that is not inside of the finite end;
+        // or it is not finite, and this is always so when `x` is not finite
+        ensures further { specs.IsFurther self.now x result.0 }
+    {
+        if self.a.is_finite() && self.b.is_finite() {
+            (self.a + HALF * (self.b - self.a), false)
+        } else {
+            let (end, way) = if self.a.is_finite() {
+                (self.lo, ONE)
+            } else {
+                (self.hi, -ONE)
+            };
+            let least = (FOUR * EPSILON * x.abs()).max(MIN_POSITIVE);
+            // Not `max`, which loses a NaN: a search that is not finite must stay so.
+            let twice = TWO * (x - end).abs();
+            let far = if twice < least { least } else { twice };
+            (end + way * far, true)
+        }
     }
 }
 

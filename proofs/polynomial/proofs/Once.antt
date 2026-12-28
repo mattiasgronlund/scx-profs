@@ -1,0 +1,251 @@
+-- A sample with a sign that is not 0, and the two searches beside it: when both give its place, `push_distinct` keeps it once.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use zero-*ℤ
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_bool
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.polynomial.crate.proofs.Counting use HaveSigns, IsSign, closing, closing_at, one_more
+from Rattle.polynomial.crate.proofs.Merging use In, ending, front, last_at, stepped
+from Rattle.polynomial.crate.proofs.Rooted use eq_goes, lt_goes
+from Rattle.polynomial.crate.proofs.Sizes use if_false, if_true
+from Rattle.polynomial.crate.proofs.Sourcing use gathered_on, not_same
+from Rattle.polynomial.specs.Contracts use pushed_distinct, same_last
+from Rattle.polynomial.specs.Once use Gives, HasOnce, IsShared
+from Rattle.polynomial.specs.Order use AllFinite, AreOrdered, Ascending
+from Rattle.polynomial.specs.Sourced use AreBetween, AreSourced, IsAfterAll, IsBetween, at_sample, gathered, in_slot, places
+from Rattle.polynomial.specs.Splitting use Ascends
+from Rattle.polynomial.types use Sample
+from RattleFloats.Ieee use Float
+from RattleFloats.Support.Numbers use leb
+from RattleIeee.Compare use eq, lt
+from RattleIntegers.Integer use ltb_ℤ, pos, ◌*ℤ◌
+from native.List use get_or, length, length-append
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Two neighbours of the list
+-- The two results come one directly after the other.
+abbrev Neighbours : List Float → Sample → Type 0
+Neighbours all s = (a b : List Float) × (q r : Float) × (all ≡ a ++ (q ∷ r ∷ b)) × (eq q s.x ≡ true) × (eq r s.x ≡ true)
+
+pub no_place : (s : Sample) → (s.sign ≡ pos 0 → ⊥) → at_sample s ≡ []
+no_place s off = ap (λ c. cond c (s.x ∷ []) []) (not_same s.sign (pos 0) off)
+
+later : (before : Option Float) (t s : Sample) (rest : List Float) → Neighbours rest s → Neighbours (in_slot before ++ (at_sample t ++ rest)) s
+later before t s rest (a, b, q, r, is, one, two) =
+    (in_slot before ++ (at_sample t ++ a), b, q, r,
+      ap (λ l. in_slot before ++ (at_sample t ++ l)) is
+        ∙ ap (λ l. in_slot before ++ l) (sym (append_assoc (at_sample t) a (q ∷ r ∷ b)))
+        ∙ sym (append_assoc (in_slot before) (at_sample t ++ a) (q ∷ r ∷ b)),
+      one, two)
+
+here : (before middle : Option Float) (t s : Sample) (rest : List Float) → t ≡ s → (s.sign ≡ pos 0 → ⊥) → Gives before s → Gives middle s
+    → Neighbours (in_slot before ++ (at_sample t ++ (in_slot middle ++ rest))) s
+here none _ t s rest _ _ never _ = absurd never
+here (some q) none t s rest _ _ _ never = absurd never
+here (some q) (some r) t s rest is off one two =
+    ([], rest, q, r, ap (λ l. q ∷ (l ++ (r ∷ rest))) (ap at_sample is ∙ no_place s off), one, two)
+
+pub neighbours : (hi lo : List Float) (finish : Bool) (before : Option Float) (ss : List Sample) (rs : List (Option Float)) (after : Option Float) (s : Sample)
+    → AreBetween hi lo finish ss rs → IsShared before ss rs after s → Neighbours (in_slot before ++ (places ss rs ++ in_slot after)) s
+unfolding AreBetween IsShared places
+neighbours hi lo finish before [] rs after s _ never = absurd never
+neighbours hi lo finish before (t ∷ ss) [] after s never _ = absurd never
+neighbours hi lo finish before (t ∷ []) (r ∷ rs) after s empty (is, off, one, two) =
+    subst (λ l. Neighbours (in_slot before ++ l) s)
+      (sym (append_assoc (at_sample t) (in_slot r ++ []) (in_slot after) ∙ ap (λ r. at_sample t ++ ((in_slot r ++ []) ++ in_slot after)) empty))
+      (subst (λ l. Neighbours (in_slot before ++ (at_sample t ++ l)) s) (append-nil (in_slot after)) (here before after t s [] is off one two))
+neighbours hi lo finish before (t ∷ next ∷ ss) (r ∷ rs) after s (_, between) shared =
+    let rest = places (next ∷ ss) rs ++ in_slot after in
+    let whole : places (t ∷ next ∷ ss) (r ∷ rs) ++ in_slot after ≡ at_sample t ++ (in_slot r ++ rest) =
+      append_assoc (at_sample t) (in_slot r ++ places (next ∷ ss) rs) (in_slot after)
+        ∙ ap (λ l. at_sample t ++ l) (append_assoc (in_slot r) (places (next ∷ ss) rs) (in_slot after)) in
+    subst (λ l. Neighbours (in_slot before ++ l) s) (sym whole) (elim shared [
+      | inl (is, off, one, two) ↦ here before r t s rest is off one two
+      | inr more ↦ later before t s _ (neighbours hi lo finish r (next ∷ ss) rs after s between more)
+    ])
+
+-- ---- The number of the results
+slot_few : (r : Option Float) → length (in_slot r) ≤ 1
+slot_few none = omega only
+slot_few (some _) = omega only
+
+-- A sample with the sign 0 has no search beside it.
+sample_and_slot : (hi lo : List Float) (finish : Bool) (s next : Sample) (r : Option Float) → IsSign s.sign → IsBetween hi lo finish s next r
+    → length (at_sample s) + length (in_slot r) ≤ 1
+sample_and_slot hi lo finish s next none sign _ = elim sign [
+    | inl is ↦ rw is (omega only)
+    | inr (inl is) ↦ rw is (omega only)
+    | inr (inr is) ↦ rw is (omega only)
+  ]
+sample_and_slot hi lo finish s next (some r) sign (off, _, _) = elim sign [
+    | inl is ↦ rw is (omega only)
+    | inr (inl is) ↦ absurd (true≢false (sym off ∙ ap (λ y. ltb_ℤ (y *ℤ next.sign) (pos 0)) is ∙ no_product next.sign))
+    | inr (inr is) ↦ rw is (omega only)
+  ]
+  where
+    no_product : (z : _) → ltb_ℤ (pos 0 *ℤ z) (pos 0) ≡ false
+    no_product z = ap (λ z. ltb_ℤ z (pos 0)) (zero-*ℤ z)
+
+results : (hi lo : List Float) (finish : Bool) (s : Sample) (ss : List Sample) (rs : List (Option Float)) → HaveSigns (s ∷ ss)
+    → AreBetween hi lo finish (s ∷ ss) rs → length (places (s ∷ ss) rs) + closing (s ∷ ss) ≤ length (s ∷ ss)
+unfolding HaveSigns AreBetween places closing
+results hi lo finish s ss [] _ never = absurd never
+results hi lo finish s [] (r ∷ rs) (sign, _) empty = rw empty (elim sign [
+    | inl is ↦ rw is (omega only)
+    | inr (inl is) ↦ rw is (omega only)
+    | inr (inr is) ↦ rw is (omega only)
+  ])
+results hi lo finish s (next ∷ ss) (r ∷ rs) (sign, signs) (one, between) =
+    omega only (sample_and_slot hi lo finish s next r sign one, results hi lo finish next ss rs signs between,
+      length-append (at_sample s) (in_slot r ++ places (next ∷ ss) rs), length-append (in_slot r) (places (next ∷ ss) rs))
+
+pub all_few : (hi lo : List Float) (finish : Bool) (before : Option Float) (ss : List Sample) (rs : List (Option Float)) (after : Option Float) (s : Sample)
+    → HaveSigns ss → AreBetween hi lo finish ss rs → IsAfterAll hi lo finish ss after → IsShared before ss rs after s
+    → length (in_slot before ++ (places ss rs ++ in_slot after)) ≤ length ss + 1
+unfolding IsShared
+all_few hi lo finish before [] rs after s _ _ _ never = absurd never
+all_few hi lo finish before (t ∷ ss) rs after s signs between is-after _ =
+    omega only (slot_few before, results hi lo finish t ss rs signs between, last after is-after,
+      length-append (in_slot before) (places (t ∷ ss) rs ++ in_slot after), length-append (places (t ∷ ss) rs) (in_slot after))
+  where
+    last : (after : Option Float) → IsAfterAll hi lo finish (t ∷ ss) after → length (in_slot after) ≤ closing (t ∷ ss)
+    last none _ = omega only
+    last (some r) (z, at, below, _, _) = omega only (closing_at (t ∷ ss) z at below)
+
+-- ---- The list of the roots
+off_last : (xs : List Float) (x y : Float) → HasAt xs (length xs - 1) y → eq y x ≡ true → pushed_distinct xs x ≡ xs
+off_last xs x y at near =
+    let some_in : 1 ≤ length xs = omega only (at_bound xs _ at) in
+    let is : get_or xs (length xs - 1) x ≡ y = grind only (last_at xs x some_in, at) in
+    if_true (same_last xs x) (if_true (leb 1 (length xs)) (grind only some_in) _ _ ∙ ap (λ z. eq z x) is ∙ near) _ _
+
+full_stays : (xs : List Float) (x : Float) → leb 4 (length xs) ≡ true → pushed_distinct xs x ≡ xs
+full_stays xs x full = by_bool (same_last xs x) (λ same. if_true _ same _ _) (λ other. if_false _ other _ _ ∙ if_true _ full _ _)
+
+-- The second one of two equal results does not change the list.
+pub one_of_two : (out : List Float) (q r : Float) (rest : List Float) → eq q r ≡ true → gathered out (q ∷ r ∷ rest) ≡ gathered out (q ∷ rest)
+unfolding gathered
+one_of_two out q r rest same' = ap (λ l. gathered l rest) again
+  where
+    kept : (l : List Float) → pushed_distinct out q ≡ l → pushed_distinct l r ≡ l → pushed_distinct (pushed_distinct out q) r ≡ pushed_distinct out q
+    kept l is stays = ap (λ l. pushed_distinct l r) is ∙ stays ∙ sym is
+    again : pushed_distinct (pushed_distinct out q) r ≡ pushed_distinct out q
+    again = by_bool (same_last out q)
+      (λ same.
+        let some_in : 1 ≤ length out = by_bool (leb 1 (length out)) (λ yes. grind only yes) (λ no. absurd (true≢false (sym same ∙ if_false _ no _ _))) in
+        let near : eq (get_or out (length out - 1) q) q ≡ true = sym (if_true (leb 1 (length out)) (grind only some_in) _ _) ∙ same in
+        kept out (if_true _ same _ _) (off_last out r _ (last_at out q some_in) (eq_goes _ q r near same')))
+      λ other. by_bool (leb 4 (length out))
+        (λ full. kept out (full_stays out q full) (full_stays out r full))
+        λ room. kept (out ++ (q ∷ [])) (if_false _ other _ _ ∙ if_false _ room _ _)
+          (off_last (out ++ (q ∷ [])) r q (subst (λ n. HasAt (out ++ (q ∷ [])) n q) (omega only (length-append out (q ∷ []))) (ending out q)) same')
+
+fewer_in : (out xs : List Float) → length (gathered out xs) ≤ length out + length xs
+unfolding gathered
+fewer_in out [] = omega only
+fewer_in out (x ∷ xs) = omega only (fewer_in (pushed_distinct out x) xs, one_more out x)
+
+keeps : (out xs : List Float) (r : Float) → In r out → In r (gathered out xs)
+unfolding gathered
+keeps out [] r has = has
+keeps out (x ∷ xs) r (i, has) = keeps (pushed_distinct out x) xs r (elim (stepped out x) [
+    | inl (is, _) ↦ (i, subst (λ l. HasAt l i r) (sym is) has)
+    | inr (is, _) ↦ (i, subst (λ l. HasAt l i r) (sym is) (front out x i r has))
+  ])
+
+-- With room, a number that equals x comes into the list.
+comes_in : (out : List Float) (q : Float) (rest : List Float) (x : Float) → length out ≤ 3 → eq q x ≡ true
+    → (r : Float) × In r (gathered out (q ∷ rest)) × (eq r x ≡ true)
+unfolding gathered
+comes_in out q rest x room same = elim (stepped out q) [
+    | inl (is, inl (r, has, near)) ↦ (r, keeps _ rest r (subst (In r) (sym is) has), eq_goes r q x near same)
+    | inl (is, inr full) ↦ absurd (omega only (full, room))
+    | inr (is, _) ↦ (q, keeps _ rest q (subst (In q) (sym is) (_, ending out q)), same)
+  ]
+
+-- With room for all numbers, each of them is in the list, or a number that equals it.
+pub held_in : (out xs : List Float) (q : Float) (j : ℕ) → HasAt xs j q → length out + length xs ≤ 4
+    → (r : Float) × In r (gathered out xs) × ((r ≡ q) ⊎ (eq r q ≡ true))
+unfolding gathered
+held_in out [] q j at _ = absurd (nothing_there j q at)
+  where
+    nothing_there : (j : ℕ) (q : Float) → HasAt [] j q → ⊥
+    nothing_there j q at = grind only at
+held_in out (x ∷ xs) q zero at few =
+    let same = some-injective x q at in
+    elim (stepped out x) [
+      | inl (is, inl (r, has, near)) ↦ (r, keeps _ xs r (subst (In r) (sym is) has), inr (subst (λ q. eq r q ≡ true) same near))
+      | inl (is, inr full) ↦ absurd (omega only (full, few))
+      | inr (is, _) ↦ (x, keeps _ xs x (subst (In x) (sym is) (_, ending out x)), inl same)
+    ]
+held_in out (x ∷ xs) q (suc j) at few = held_in (pushed_distinct out x) xs q j at (omega only (one_more out x, few))
+
+-- The number of all results together
+pub all_room : (hi lo : List Float) (finish : Bool) (before : Option Float) (s : Sample) (ss : List Sample) (rs : List (Option Float)) (after : Option Float)
+    → HaveSigns (s ∷ ss) → AreBetween hi lo finish (s ∷ ss) rs → length (in_slot before ++ (places (s ∷ ss) rs ++ in_slot after)) ≤ length ss + 3
+all_room hi lo finish before s ss rs after signs between =
+    omega only (slot_few before, results hi lo finish s ss rs signs between, slot_few after,
+      length-append (in_slot before) (places (s ∷ ss) rs ++ in_slot after), length-append (places (s ∷ ss) rs) (in_slot after))
+
+-- Two numbers that equal x are not one below the other.
+not_below : (r y x : Float) → eq r x ≡ true → eq y x ≡ true → lt r y ≡ true → ⊥
+not_below r y x one two less = apart r y (eq_goes r x y one (back y x two)) less
+  where
+    back : (x y : Float) → eq x y ≡ true → eq y x ≡ true
+    back x y is = grind_qf only is
+    apart : (x y : Float) → eq x y ≡ true → lt x y ≡ true → ⊥
+    apart x y is less = grind_qf only (is, less)
+
+one_place : (roots : List Float) (x : Float) → Ascends roots → (r : Float) × In r roots × (eq r x ≡ true) → HasOnce x roots
+one_place roots x up (r, (i, at), same) = (i, r, at, same, λ j y there near.
+    let cases : (i < j) ⊎ ((j < i) ⊎ (j ≡ i)) = omega in
+    elim cases [
+      | inl less ↦ absurd (not_below r y x same near (up i j r y less at there))
+      | inr (inl less) ↦ absurd (not_below y r x near same (up j i y r less there at))
+      | inr (inr is) ↦ is
+    ])
+
+pub kept_once : (hi lo : List Float) (finish : Bool) (before : Option Float) (ss : List Sample) (rs : List (Option Float)) (after : Option Float)
+    → (roots : List Float) → HaveSigns ss → AreBetween hi lo finish ss rs → IsAfterAll hi lo finish ss after
+    → roots ≡ gathered [] (in_slot before ++ (places ss rs ++ in_slot after))
+    → length ss ≤ 4 → Ascends roots → (s : Sample) → IsShared before ss rs after s → HasOnce s.x roots
+kept_once hi lo finish before ss rs after roots signs between is-after roots-is few up s shared =
+    let (a, b, q, r, all-is, one, two) = neighbours hi lo finish before ss rs after s between shared in
+    let size = all_few hi lo finish before ss rs after s signs between is-after shared in
+    let room : length (gathered [] a) ≤ 3 = omega only (fewer_in [] a, size, ap length all-is, length-append a (q ∷ r ∷ b), few) in
+    one_place roots s.x up
+      (subst (λ l. (y : Float) × In y l × (eq y s.x ≡ true)) (sym (roots-is ∙ ap (gathered []) all-is ∙ gathered_on [] a (q ∷ r ∷ b)))
+        (comes_in (gathered [] a) q (r ∷ b) s.x room one))
+
+-- ---- Finite roots
+ascends_of : (xs : List Float) → Ascending xs → Ascends xs
+unfolding Ascending
+ascends_of [] _ i j r y _ one _ = absurd (grind only one)
+ascends_of (x ∷ xs) up zero zero r y less _ _ = absurd (omega only less)
+ascends_of (x ∷ xs) up (suc i) zero r y less _ _ = absurd (omega only less)
+ascends_of (x ∷ xs) up zero (suc j) r y _ one two = subst (λ r. lt r y ≡ true) (some-injective x r one) (first x xs up j y two)
+  where
+    first : (x : Float) (xs : List Float) → Ascending (x ∷ xs) → (j : ℕ) (y : Float) → HasAt xs j y → lt x y ≡ true
+    first x [] _ j y two = absurd (grind only two)
+    first x (z ∷ xs) (less, _) zero y two = subst (λ y. lt x y ≡ true) (some-injective z y two) (grind only less)
+    first x (z ∷ xs) (less, more) (suc j) y two = lt_goes x z y (grind only less) (first z xs more j y two)
+ascends_of (x ∷ xs) up (suc i) (suc j) r y less one two = ascends_of xs (rest xs up) i j r y (omega only less) one two
+  where
+    rest : (xs : List Float) → Ascending (x ∷ xs) → Ascending xs
+    rest [] _ = tt
+    rest (_ ∷ _) (_, more) = more
+
+-- The promises of `roots_between` together: with finite roots, a place that the two searches beside a sample give is there once.
+pub shared_once : (hi lo : List Float) (extremum finish : Bool) (points roots : List Float) → 3 ≤ length hi → length points ≤ 3
+    → AreOrdered hi lo extremum points roots → AreSourced hi lo extremum finish points roots → AllFinite roots
+    → (samples : List Sample) × (before : Option Float) × (slots : List (Option Float)) × (after : Option Float)
+      × (roots ≡ gathered [] (in_slot before ++ (places samples slots ++ in_slot after)))
+      × ((s : Sample) → IsShared before samples slots after s → HasOnce s.x roots)
+shared_once hi lo extremum finish points roots many few (ss, _, _, rises, ascend, _, finite) (samples, sourced) all =
+    let (_, _, _, before, slots, after, _, _, _, roots-is, _, keeps, _) = sourced in
+    let up = ascends_of roots (ascend (rises (finite many few all)) all) in
+    (samples, before, slots, after, roots-is, keeps (omega only few) up)
