@@ -141,10 +141,10 @@ UNIT = Unit(
         "`effects`, the error `TooLarge`: the clause `cause` refuses a wrong `TooLarge` only for the measures, links and"
         " values of the clause `enough`: usual directions and a limit of the sizes. For larger numbers, the contract accepts"
         " `TooLarge` for each value, also where the ends of the true reading are finite",
-        "`effects`, the width of the effects for `Angle`: the contract accepts effects that are finite and too wide, if they"
-        " hold the slopes of the exact result. The same is true for `Distance` and `AxisOffset` where the exact result is"
-        " too small for the conditions `LongEnough` and `OffsetEnough` of the clause `spread`. The limit for `AxisOffset`"
-        " grows as 8^n for n links, thus it refuses few wide effects of a long chain",
+        "`effects`, the width of the effects where the exact result is too near a kink for the conditions `LongEnough`,"
+        " `OffsetEnough` and `AngleEnough` of the clause `spread`: the contract accepts effects that are finite and too wide, if"
+        " they hold the slopes of the exact result. The limit for `AxisOffset` grows as 8^n for n links, thus it refuses few"
+        " wide effects of a long chain",
         "`effects`, the width of the value and of the effects for a chain that does not meet the condition `IsFine` of the"
         " clauses `narrow`, `spread` and `slope`: the contract accepts each finite width. The condition limits the sizes and"
         " the widths of the prepared links. `is_fine` in `specs/Callers.antt` gives it for a chain of `Chain::new`, for usual axes"
