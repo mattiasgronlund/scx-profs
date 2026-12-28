@@ -71,10 +71,15 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
   refuses the result 0 there, and the result with only one of the two triangles.
 - `specs/Taking.antt`: each way out of `strip_value` leaves such a cell. The premises are at the top of this file.
 - `specs/Reading.antt`: `read` keeps the parameter of the trim, and the box starts below the upper end of the face's range.
-- `specs/Gapped.antt` and `specs/Counted.antt`: `apart` bounds the distance of the two sides of a line, and `met` the sum over all lines of the box.
+- `specs/GridLines.antt`: `apart` bounds the distance of the two sides of each line of the closed box, and these bounds sum to the number of `met` at most.
+- `specs/GridPast.antt`: `off` and `turn` of `overrun` bound the way from the formula to the surface and its speed. Each line has its own gap.
+- `specs/GridTimes.antt`: a cell takes the step of one line `hits` times at most, with the steps at its two ends.
+- `specs/GridTaking.antt`: `cell_taken`, the theorem for one cell from the premises that are left.
+- `specs/GridRefused.antt`: an example that meets all these premises. A net with a real gap has its cut crossed inside a cell. The theorem refuses the
+  value 0 and the flux without the triangle.
 - `specs/Ribbon.antt`: the flux through the slit over one piece of one line.
 
-**Open in `mass_slit`:** that `off` and `turn` of the new `overrun` bound the way to the surface (only its text is proved), the text of `Slits::of`,
+**Open in `mass_slit`:** that the lists of `net_lines` have all lines of the box (no theorem connects this crate to `mass_cuts`), the text of `Slits::of`,
 `cuts`, `told`, `long`, `gap_at`, `image_length`, `seams` and the reach of a strip, and that the flux through all slits comes into the range of the volume.
 
 `mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
