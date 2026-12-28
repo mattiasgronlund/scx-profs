@@ -77,10 +77,19 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
 - `specs/GridTaking.antt`: `cell_taken`, the theorem for one cell from the premises that are left.
 - `specs/GridRefused.antt`: an example that meets all these premises. A net with a real gap has its cut crossed inside a cell. The theorem refuses the
   value 0 and the flux without the triangle.
+- `specs/LinkPath.antt`: `strip_law`, one theorem from the cells to the strip. The sum of what `strip_value` leaves in the cells holds the flux of the
+  full strip, from the premises of each cell and of the common ends. `specs/LinkRefused.antt` has two cells that meet exactly on a cut. The theorem
+  refuses the flux without the triangle.
+- `specs/LinkNumber.antt`: the high end of the step is a number. The low end is a NaN where a gap has no limit, and `cell_taken` covers this case.
+- `specs/LinkLines.antt`: the list of `met` has each line of the closed box, from `every_line` of `mass_cuts`.
+- `specs/LinkPad.antt`: the two places of a line are within the pad of `slip`.
+- `specs/LinkCopy.antt` and `specs/LinkRead.antt`: `apart` reads the formulas of the two parts beside a line, from the contract of `own_copy`.
 - `specs/Ribbon.antt`: the flux through the slit over one piece of one line.
 
-**Open in `mass_slit`:** that the lists of `net_lines` have all lines of the box (no theorem connects this crate to `mass_cuts`), the text of `Slits::of`,
-`cuts`, `told`, `long`, `gap_at`, `image_length`, `seams` and the reach of a strip, and that the flux through all slits comes into the range of the volume.
+**Open in `mass_slit`:** no theorem makes all premises of a cell from the `Link` files. For a box of nearly 64 periods or more, the list of the lines or
+the count of the copies stays a premise. SCX does not test `KnotsApart`: two different knots can become one float on a copy of the net. The text of
+`Slits::of`, `cuts`, `told`, `long`, `gap_at`, `image_length`, `seams` and the reach of a strip is not here, and no proof shows that the flux through
+all slits comes into the range of the volume.
 
 `mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
 
