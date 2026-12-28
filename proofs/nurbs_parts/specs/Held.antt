@@ -20,7 +20,7 @@ from Rattle.nurbs_parts.specs.Parts use Between, Comes, Copy, InPeriod, Includes
 from Rattle.nurbs_parts.specs.Pieces use PiecesOf
 from Rattle.nurbs_parts.specs.Past use first_side, little_wrong, past_side
 from Rattle.nurbs_parts.specs.Placing use Placeable, Placed, Spans, Usual, both_sides, enough, home_told, one_side, place_of, wrong
-from Rattle.nurbs_parts.specs.Reaches use IsAt, IvlAt, IvlMoved, Reached, included, moved_is, reached, reached_all
+from Rattle.nurbs_parts.specs.Reaches use IsAt, IvlAt, IvlMoved, Reached, included, moved_is, no_cuts, reached
 from Rattle.nurbs_parts.specs.Shapes use WellPlaced, well_placed
 from Rattle.nurbs_parts.specs.Sits use Sits, parts_sit
 from Rattle.nurbs_parts.specs.TinyHalf use halved
@@ -409,18 +409,60 @@ mod _ (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree
               inl (on_both (lin (few & above_none) (reify atom) unfold follows in tt) short order test)
         ]
 
-  -- Where the pieces of a range that is moved are
-  pub long_sits : Long HasBoth Clips Joins (IvlAt t t.lo) kv side (IvlMoved p t) t p t.lo t.hi (place t.lo) (place t.hi) out → All (Sits kv p) out
-  long_sits (comes, _, _) =
-      parts_sit kv p side t t.lo (place t.lo) (place t.hi) Lo.0.0 (same_le t.lo Lo.0.0, sorted) sound (place_within t.lo Lo) (place_within t.hi Hi)
-        (InPeriod HasBoth Clips Joins (IvlAt t t.lo) kv side t p t.lo t.hi)
-        (λ u (is, in_is). let (low, high) = in_period p kv.domain.min t.lo t.hi Lo.0.0 Hi.0.0 in_is in
-          (subst⁻¹ (λ (u : Ivl). le kv.domain.min u.lo ≡ true) is low, inr (subst⁻¹ (λ (u : Ivl). le u.hi (kv.domain.min +ᶠ p) ≡ true) is high)))
-        out comes
+-- Where the pieces of a range that is moved are. The distance of the high end to the low end of the domain can overflow.
+pub long_sits : (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree kv.knots kv.domain) (first : Usual kv.domain.min)
+    (last : Usual kv.domain.max) (period : Spans kv.domain.min p) (made : p ≡ kv.domain.max -ᶠ kv.domain.min) (above_none : 𝟘 < val p)
+    (t : Ivl) (Lo : Placeable kv.domain.min t.lo) (Hi : Good t.hi) (sorted : le t.lo t.hi ≡ true) (out : List (ℕ × Ivl))
+    → Long HasBoth Clips Joins (IvlAt t t.lo) kv side (IvlMoved p t) t p t.lo t.hi (home_by kv.domain.min kv.domain.max p t.lo side).0
+        (home_by kv.domain.min kv.domain.max p t.hi side).0 out
+    → All (Sits kv p) out
+long_sits kv p side sound first last period made above_none t Lo Hi sorted out (comes, _, _) =
+    parts_sit kv p side t t.lo (at_ t.lo) (at_ t.hi) Lo.0.0 (same_le t.lo Lo.0.0, sorted) sound (within t.lo Lo) high_end
+      (InPeriod HasBoth Clips Joins (IvlAt t t.lo) kv side t p t.lo t.hi)
+      (λ u (is, in_is). let (low, high) = in_period p kv.domain.min t.lo t.hi Lo.0.0 Hi.0 in_is in
+        (subst⁻¹ (λ (u : Ivl). le kv.domain.min u.lo ≡ true) is low, inr (subst⁻¹ (λ (u : Ivl). le u.hi (kv.domain.min +ᶠ p) ≡ true) is high)))
+      out comes
+  where
+    at_ : Float → Float
+    at_ x = (home_by kv.domain.min kv.domain.max p x side).0
+
+    Within : Float → Type 0
+    Within x = IsFinite x × (le kv.domain.min x ≡ true) × (le x kv.domain.max ≡ true)
+
+    within : (x : Float) → Placeable kv.domain.min x → Within (at_ x)
+    within x X =
+        let (F, low, high, _) = place_of kv.domain.min kv.domain.max p first last period sound.7 made above_none x X side in
+        (F, is_true _ ((le_iff _ _ first.0.0 F).1 low), is_true _ ((le_iff _ _ F last.0.0).1 high))
+
+    high_end : Within (at_ t.hi) ⊎ T (is_nan (at_ t.hi))
+    high_end = elim (home_told kv.domain.min kv.domain.max p first.0 last.0 sound.7 period.0.0 made t.hi Hi side) [
+        | inl E ↦ inl (within t.hi (Hi, E))
+        | inr lost ↦ inr lost
+      ]
+
+first_yes : (c d : Bool) → (c && d) ≡ true → c ≡ true
+first_yes true _ _ = refl
+first_yes false _ never = absurd (grind only never)
+
+none_below : (x y : Float) → T (is_nan y) → le x y ≡ true → ⊥
+none_below (fin _ _ _) (nan _ _ _) _ never = grind only never
+none_below (inf _) (nan _ _ _) _ never = grind only never
+none_below (nan _ _ _) (nan _ _ _) _ never = grind only never
+none_below _ (fin _ _ _) never _ = never
+none_below _ (inf _) never _ = never
+
+-- A range shorter than a period whose high end has no place gives no list.
+pub high_lost : (kv : KnotVector) (p : Float) (side : Approach) (t : Ivl) → IsFinite kv.domain.min → IsFinite t.lo → le t.lo t.hi ≡ true → (from to : Float) (out : List (ℕ × Ivl))
+    → T (is_nan to) → le p (t.hi -ᶠ t.lo) ≡ false → Long HasBoth Clips Joins (IvlAt t t.lo) kv side (IvlMoved p t) t p t.lo t.hi from to out → ⊥
+high_lost kv p side t A Lo sorted from to out lost short long = elim long.1 [
+      | inl (longer, _) ↦ no short (yes longer)
+      | inr (inl (_, one, _)) ↦ none_below _ _ lost (first_yes _ _ one)
+      | inr (inr (_, _, _, (u, joins, (more, cuts, _)))) ↦
+          no_cuts t t.lo kv side Lo (same_le t.lo Lo, sorted) kv.domain.min to (inl A) (inr lost) (inr lost) u more joins cuts
+    ]
 
 -- The law for a range that is moved. A range not shorter than a period gives the whole domain. A shorter range needs a finite distance of its low end to the
--- low end of the domain. If that of its high end overflows, the place of the high end is a NaN: the pieces are then those of the whole line, and they hold each
--- double of the domain.
+-- low end of the domain. If that of its high end overflows, the place of the high end is a NaN, and there is no list (`high_lost`).
 pub any_holds : (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree kv.knots kv.domain) (first : Usual kv.domain.min)
     (last : Usual kv.domain.max) (period : Spans kv.domain.min p) (made : p ≡ kv.domain.max -ᶠ kv.domain.min) (above_none : 𝟘 < val p)
     (t : Ivl) (Lo : Good t.lo) (Hi : Good t.hi) (sorted : le t.lo t.hi ≡ true) (out : List (ℕ × Ivl))
@@ -437,27 +479,10 @@ pub any_holds : (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots
     → Reached t t.lo kv side Lo.0 (same_le t.lo Lo.0, sorted) out (home_by kv.domain.min kv.domain.max p v side).0
 any_holds kv p side sound first last period made above_none t Lo Hi sorted out apart roomy outside long v V above below = by _ refl
   where
-    first_yes : (c d : Bool) → (c && d) ≡ true → c ≡ true
-    first_yes true _ _ = refl
-    first_yes false _ never = absurd (grind only never)
-
-    none_below : (x y : Float) → T (is_nan y) → le x y ≡ true → ⊥
-    none_below (fin _ _ _) (nan _ _ _) _ never = grind only never
-    none_below (inf _) (nan _ _ _) _ never = grind only never
-    none_below (nan _ _ _) (nan _ _ _) _ never = grind only never
-    none_below _ (fin _ _ _) never _ = never
-    none_below _ (inf _) never _ = never
-
     by : (c : Bool) → le p (t.hi -ᶠ t.lo) ≡ c → Reached t t.lo kv side Lo.0 (same_le t.lo Lo.0, sorted) out (home_by kv.domain.min kv.domain.max p v side).0
     by false short = elim (home_told kv.domain.min kv.domain.max p first.0 last.0 sound.7 period.0.0 made t.hi Hi side) [
         | inl E ↦ long_holds kv p side sound first last period made above_none t (Lo, apart short) (Hi, E) sorted out roomy outside long v V above below
-        | inr lost ↦ elim long.1 [
-            | inl (longer, _) ↦ absurd (no short (yes longer))
-            | inr (inl (_, one, _)) ↦ absurd (none_below _ _ lost (first_yes _ _ one))
-            | inr (inr (_, _, _, second)) ↦
-                let (F, _, _, _) = place_of kv.domain.min kv.domain.max p first last period sound.7 made above_none v V side in
-                reached_all t t.lo kv side Lo.0 (same_le t.lo Lo.0, sorted) sound kv.domain.min _ first.0.0 lost out second _ F
-          ]
+        | inr lost ↦ absurd (high_lost kv p side t first.0.0 Lo.0 sorted _ _ out lost short long)
       ]
     by true longer = elim long.1 [
         | inl (_, whole) ↦
