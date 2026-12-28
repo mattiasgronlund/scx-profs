@@ -1,0 +1,82 @@
+-- `clip` and `join` of ranges with ends that are numbers, and of ranges that are `Safe` for a number (`Safe` of `interval`).
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use AtLeast, AtMost, Holds
+from Rattle.interval.specs.Places use HoldsAt
+from Rattle.interval.specs.Rounded use IsNumber
+from Rattle.interval.specs.Safe use Safe, safe_numbers
+from Rattle.interval.specs.Shapes use hull_first
+from Rattle.interval.types use Ivl
+from Rattle.trig.specs.Contracts use Clips
+from Rattle.trig.specs.Ranges use clips_at
+from RattleFloats.Ieee use Float, fin, inf, is_nan, lt, nan
+from RattleFloats.Support.Numbers use T
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- No end is a NaN.
+abbrev pub Numbers : Ivl → Type 0
+Numbers i = IsNumber i.lo × IsNumber i.hi
+
+-- Thus it is `Safe` for each number that it holds.
+pub numbers_safe : (i : Ivl) → Numbers i → (x : ℝ) → Holds i x → Safe i x
+numbers_safe i (l, h) x held = safe_numbers i x l h held
+
+right_nan : (a b : Float) → T (lt a b) → T (is_nan b) → ⊥
+right_nan _ (fin _ _ _) _ never = never
+right_nan _ (inf _) _ never = never
+right_nan (fin _ _ _) (nan _ _ _) never _ = never
+right_nan (inf _) (nan _ _ _) never _ = never
+right_nan (nan _ _ _) (nan _ _ _) never _ = never
+
+left_nan : (a b : Float) → T (lt a b) → T (is_nan a) → ⊥
+left_nan (nan _ _ _) _ never _ = never
+left_nan (fin _ _ _) _ _ never = never
+left_nan (inf _) _ _ never = never
+
+-- ---- `clip`: an end that is a NaN comes only from an end of the range that is a NaN, for each limit.
+
+lost_first : (a b : Float) (c : Bool) → (T c → T (is_nan a) → ⊥) → T (is_nan (cond (c || is_nan b) a b)) → T (is_nan a)
+lost_first a b true ordered h = h
+lost_first a b false _ h = go (is_nan b) refl h
+  where
+    go : (d : Bool) → is_nan b ≡ d → T (is_nan (cond d a b)) → T (is_nan a)
+    go true is k = k
+    go false is k = absurd (subst T is k)
+
+clip_lost : (a : Ivl) (lo hi : Float) (r : Ivl) → Clips a lo hi r → (T (is_nan r.lo) → T (is_nan a.lo)) × (T (is_nan r.hi) → T (is_nan a.hi))
+clip_lost a lo hi r (low_is, high_is) =
+    ( λ lost. lost_first a.lo lo (lt lo a.lo) (right_nan lo a.lo) (subst (λ f. T (is_nan f)) low_is lost)
+    , λ lost. lost_first a.hi hi (lt a.hi hi) (left_nan a.hi hi) (subst (λ f. T (is_nan f)) high_is lost) )
+
+pub clip_numbers : (a : Ivl) (lo hi : Float) (r : Ivl) → Clips a lo hi r → Numbers a → Numbers r
+clip_numbers a lo hi r made (l, h) = let (low, high) = clip_lost a lo hi r made in (λ lost. l (low lost), λ lost. h (high lost))
+
+-- The clipped range is `Safe` for each number in the limits that the range is `Safe` for.
+pub clip_safe : (a : Ivl) (lo hi : Float) (r : Ivl) → Clips a lo hi r → (x : ℝ) → Safe a x → AtLeast lo x → AtMost hi x → Safe r x
+clip_safe a lo hi r made x safe above below =
+    let (low, high) = clip_lost a lo hi r made in
+    record { held = (clips_at 𝟘 tt a lo hi r made x (record { lower = safe.held }) above below).lower; far = λ lost. safe.far (low lost); deep = λ lost. safe.deep (high lost) }
+
+-- ---- `join`: an end that is a NaN comes only from the first range.
+
+pub join_lost : (a b r : Ivl) → Joins a b r → (T (is_nan r.lo) → T (is_nan a.lo)) × (T (is_nan r.hi) → T (is_nan a.hi))
+join_lost a b r (low_is, high_is) =
+    ( λ lost. go (lt b.lo a.lo) a.lo b.lo (left_nan b.lo a.lo) (subst (λ f. T (is_nan f)) low_is lost)
+    , λ lost. go (lt a.hi b.hi) a.hi b.hi (right_nan a.hi b.hi) (subst (λ f. T (is_nan f)) high_is lost) )
+  where
+    go : (c : Bool) (x y : Float) → (T c → T (is_nan y) → ⊥) → T (is_nan (cond c y x)) → T (is_nan x)
+    go true x y ordered h = absurd (ordered tt h)
+    go false x y _ h = h
+
+pub join_numbers : (a b r : Ivl) → Joins a b r → Numbers a → Numbers r
+join_numbers a b r made (l, h) = let (low, high) = join_lost a b r made in (λ lost. l (low lost), λ lost. h (high lost))
+
+-- The join is `Safe` for each number that the first range is `Safe` for, for each second range. `join_second` of `interval` is the law for the second one.
+pub join_safe : (a b r : Ivl) → Joins a b r → (x : ℝ) → Safe a x → Safe r x
+join_safe a b r made x safe =
+    let (low, high) = join_lost a b r made in
+    record { held = hull_first a b r made x safe.held; far = λ lost. safe.far (low lost); deep = λ lost. safe.deep (high lost) }
