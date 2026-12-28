@@ -15,7 +15,7 @@ from Rattle.solution.types use Contact, End-Type, EndClass, Pairing, Prefer, Sol
 from Rattle.split_tree.specs.Contracts use Wired, is_leaf
 from Rattle.split_tree.types use Node, NodeId
 from Rattle.vectors.specs.Formulas use
-    cross, dot, gap, half, larger, length_squared, moved, moved_back, perspective_point, root, rotate_project_point, scaled
+    cross, dot, gap, half, larger, length_squared, moved, moved_back, perspective_point, root, scaled
 from Rattle.vectors.specs.Formulas use largest as largest_of, length as size
 from Rattle.vectors.types use Point3, Vec3
 from RattleFloats.Ieee use Float, finite, le, lt
@@ -500,6 +500,15 @@ least_size = lit 2587109367699086492
 abbrev pub largest_size : Float
 largest_size = lit 6850974717710472879
 
+-- The square of the length from which `foot_parameter` gives nothing, 1e200
+abbrev pub longest_squared : Float
+longest_squared = lit 7598952565167317594
+
+-- The parameter of the point of a line that is nearest to a point, for a sphere test. None for a direction that is too short
+-- or too long: then the test keeps its pair.
+abbrev pub foot_parameter : Point3 Float → Vec3 Float → Point3 Float → Option Float
+foot_parameter p v q = cond (lt (length_squared v) longest_squared) (closest p v q) None
+
 -- `LARGEST_VIEW`, 1e138
 abbrev pub largest_view : Float
 largest_view = lit 6671378373375286140
@@ -554,7 +563,8 @@ scaled_tolerance normal tol a b = tol ⊕ (line_pad ⊛ greatest (pair_size a b 
 
 abbrev pub projected_extreme : Bool → Vec3 Float → (tol best : Float) → Extent3d → Extent3d → Bool
 projected_extreme largest normal tol best a b =
-    extreme_with largest normal (scaled_tolerance normal tol a b) best (enclosing a) (enclosing b)
+    cond (lt (pair_size a b) largest_size)
+        (extreme_with largest normal (scaled_tolerance normal tol a b) best (enclosing a) (enclosing b)) true
 
 -- The two circles in the plane of the projection meet.
 abbrev pub circles_meet : Point3 Float → Point3 Float → (r1 r2 : Float) → Bool
@@ -584,15 +594,23 @@ abbrev pub images_meet : Point3 Float → Point3 Float → (tol : Float) → Opt
 images_meet p q tol (Some r1) (Some r2) = circles_meet p q (r1 ⊕ tol) r2
 images_meet _ _ _ _ _ = true
 
+-- The largest coordinate of the boxes and of a point of the axis
+abbrev pub axis_size : Point3 Float → Extent3d → Extent3d → Float
+axis_size p a b = greatest (pair_size a b) (largest_of p.x p.y p.z)
+
 -- The margin of the tests around an axis through the point
 abbrev pub axis_margin : Point3 Float → Extent3d → Extent3d → Float
-axis_margin p a b = axis_pad ⊛ greatest (pair_size a b) (largest_of p.x p.y p.z)
+axis_margin p a b = axis_pad ⊛ axis_size p a b
+
+-- The spheres are not apart along the axis. A turn about the axis does not change the height of a point along it.
+abbrev pub heights_meet : (axis : Vec3 Float) → (tol : Float) → SphereBound → SphereBound → Bool
+heights_meet axis tol a b = not (lt tol ((abs (dot (gap b.center a.center) axis) ⊖ a.radius) ⊖ b.radius))
+
+abbrev pub turned_intersect : (point : Point3 Float) (axis : Vec3 Float) → (tol : Float) → Extent3d → Extent3d → Bool
+turned_intersect p axis tol a b =
+    cond (lt (axis_size p a b) largest_size) (heights_meet axis (tol ⊕ axis_margin p a b) (enclosing a) (enclosing b)) true
 
 abbrev pub projected_intersect : Operation → (tol : Float) → Extent3d → Extent3d → Bool
-projected_intersect (Operation.RotatedProjectedIntersect p axis x_axis) tol a b =
-    circles_meet (rotate_project_point (enclosing a).center p axis.field-0 x_axis.field-0)
-        (rotate_project_point (enclosing b).center p axis.field-0 x_axis.field-0)
-        (((enclosing a).radius ⊕ tol) ⊕ axis_margin p a b) (enclosing b).radius
 projected_intersect (Operation.PerspectiveIntersect p normal eye) tol a b =
     let n = normal.field-0 in
     let view : Point3 Float × Vec3 Float × Point3 Float = (p, n, eye) in
@@ -602,10 +620,12 @@ projected_intersect (Operation.PerspectiveIntersect p normal eye) tol a b =
             (image_radius view pad (enclosing a).center (enclosing a).radius) (image_radius view pad (enclosing b).center (enclosing b).radius))
         true
 projected_intersect (Operation.ProjectedIntersect normal) tol a b =
-    elim (projected (enclosing b).center (enclosing a).center normal.field-0) [
-      | Some q ↦ circles_meet (enclosing a).center q (((enclosing a).radius ⊕ tol) ⊕ (line_pad ⊛ pair_size a b)) (enclosing b).radius
-      | None ↦ true
-    ]
+    cond (lt (pair_size a b) largest_size)
+        (elim (projected (enclosing b).center (enclosing a).center normal.field-0) [
+          | Some q ↦ circles_meet (enclosing a).center q (((enclosing a).radius ⊕ tol) ⊕ (line_pad ⊛ pair_size a b)) (enclosing b).radius
+          | None ↦ true
+        ])
+        true
 projected_intersect _ _ _ _ = true
 
 -- The test of the point `q` of the second sphere in the plane through the first center `c`
@@ -654,10 +674,9 @@ ray_box start direction tol reach =
       | None ↦ None
     ]
 
--- The ray test from `start`, with a tolerance that includes the margin
-abbrev pub ray_with : (direction : Vec3 Float) → (tol margin best : Float) → (start : Point3 Float) → SphereBound → Extent3d → Bool
-ray_with direction tol margin best start s b =
-    let t = closest_t start direction s.center in
+-- The ray test from `start`, with the parameter `t` of the center of the sphere and a tolerance that includes the margin
+abbrev pub ray_with : (direction : Vec3 Float) → (tol margin best : Float) → (start : Point3 Float) → SphereBound → Extent3d → (t : Float) → Bool
+ray_with direction tol margin best start s b t =
     let nearest = (t ⊖ s.radius) ⊖ tol in
     not (lt (s.radius ⊕ tol) (between (moved start (scaled direction t)) s.center))
     && not (lt ((t ⊕ s.radius) ⊕ margin) nought) && not (lt nought nearest && lt best (nearest ⊛ nearest))
@@ -666,7 +685,12 @@ ray_with direction tol margin best start s b =
 abbrev pub rayfire : (direction : Vec3 Float) → (tol best : Float) → Extent3d → Extent3d → Bool
 rayfire direction tol best a b =
     let margin = line_pad ⊛ pair_size a b in
-    ray_with direction (tol ⊕ margin) margin best a.min (enclosing b) b
+    cond (lt (pair_size a b) largest_size)
+        (elim (foot_parameter a.min direction (enclosing b).center) [
+          | Some t ↦ ray_with direction (tol ⊕ margin) margin best a.min (enclosing b) b t
+          | None ↦ true
+        ])
+        true
 
 -- The distance of a point from the axis through the pivot, times the square of the length of the axis.
 abbrev pub off_pivot : (axis : Vec3 Float) (pivot : Point3 Float) → Point3 Float → Float
@@ -676,15 +700,25 @@ abbrev pub pivot_may_meet : (axis : Vec3 Float) (pivot : Point3 Float) → (tol 
 pivot_may_meet axis pivot tol a b =
     not (lt (a.radius ⊕ b.radius) (abs (off_pivot axis pivot a.center ⊖ off_pivot axis pivot b.center) ⊖ tol))
 
-abbrev pub along_may_beat : (direction : Vec3 Float) → (tol best : Float) → SphereBound → SphereBound → Bool
-along_may_beat direction tol best a b =
-    let near = moved a.center (scaled direction (closest_t a.center direction b.center)) in
+-- The test with the parameter `t` of the second center on the line through the first one
+abbrev pub along_may_beat : (direction : Vec3 Float) → (tol best : Float) → SphereBound → SphereBound → (t : Float) → Bool
+along_may_beat direction tol best a b t =
+    let near = moved a.center (scaled direction t) in
     not (lt ((a.radius ⊕ b.radius) ⊕ tol) (between near b.center))
     && signed_may_beat best (((signed_size (gap near a.center) direction ⊖ a.radius) ⊖ b.radius) ⊖ tol)
 
 -- The tolerance and the margin of the signed distance along a direction
 abbrev pub line_tolerance : (tol : Float) → Extent3d → Extent3d → Float
 line_tolerance tol a b = tol ⊕ (line_pad ⊛ greatest (pair_size a b) tol)
+
+abbrev pub signed_along : (direction : Vec3 Float) → (tol best : Float) → Extent3d → Extent3d → Bool
+signed_along direction tol best a b =
+    cond (lt (pair_size a b) largest_size)
+        (elim (foot_parameter (enclosing a).center direction (enclosing b).center) [
+          | Some t ↦ along_may_beat direction (line_tolerance tol a b) best (enclosing a) (enclosing b) t
+          | None ↦ true
+        ])
+        true
 
 abbrev pub two_may_contain : Operation → (tol best : Float) → List Extent3d → Extent3d → Extent3d → Bool
 two_may_contain Operation.Intersect tol _ all _ _ = all_meet tol all
@@ -696,8 +730,8 @@ two_may_contain (Operation.ProjectedMinimize n) tol best _ a b = projected_extre
 two_may_contain (Operation.ProjectedMaximize n) tol best _ a b = projected_extreme true n tol best a b
 two_may_contain (Operation.ProjectedIntersect n) tol _ _ a b =
     projected_intersect (Operation.ProjectedIntersect n) tol a b
-two_may_contain (Operation.RotatedProjectedIntersect p x y) tol _ _ a b =
-    projected_intersect (Operation.RotatedProjectedIntersect p x y) tol a b
+two_may_contain (Operation.RotatedProjectedIntersect p x _) tol _ _ a b =
+    turned_intersect p x.field-0 tol a b
 two_may_contain (Operation.PerspectiveIntersect p n eye) tol _ _ a b =
     projected_intersect (Operation.PerspectiveIntersect p n eye) tol a b
 two_may_contain (Operation.DirectedMinimize n d) tol best _ a b =
@@ -707,10 +741,10 @@ two_may_contain (Operation.SignedDirectedMinimize n d) tol best _ a b =
 two_may_contain (Operation.DirectedMaximize n d) tol best _ a b =
     directed (Operation.DirectedMaximize n d) n d tol best a b
 two_may_contain (Operation.SignedPivotMinimize axis pivot) tol _ _ a b =
-    pivot_may_meet axis pivot (tol ⊕ axis_margin pivot a b) (enclosing a) (enclosing b)
+    cond (lt (axis_size pivot a b) largest_size)
+        (pivot_may_meet axis pivot (tol ⊕ axis_margin pivot a b) (enclosing a) (enclosing b)) true
 two_may_contain (Operation.Rayfire d) tol best _ a b = rayfire d tol best a b
-two_may_contain (Operation.Signed3dDirectedMinimize d) tol best _ a b =
-    along_may_beat d (line_tolerance tol a b) best (enclosing a) (enclosing b)
+two_may_contain (Operation.Signed3dDirectedMinimize d) tol best _ a b = signed_along d tol best a b
 two_may_contain _ _ _ _ _ _ = true
 
 -- Fewer than two boxes have no test.

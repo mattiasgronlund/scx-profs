@@ -4,14 +4,16 @@ from Prim.Native.Nat use ◌^◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌⊛◌, ◌+◌ as ◌⊕◌, ◌-◌ as ◌⊖◌
 from Rattle.extents.specs.Formulas use all_three, box3, expanded3
 from Rattle.extents.types use Extent3d
-from Rattle.global_solve.crate.proofs.Directions use add_near, finite_is, less_is, mul_near, never, not_less, sub_near, was_true
+from Rattle.global_solve.crate.proofs.Directions use
+    Above, add_known, add_near, finite_is, finite_of, less_is, mul_near, never, not_less, sub_known, sub_near, two_true, was_true
 from Rattle.global_solve.crate.proofs.SafeRounds use nought_val, u, η
 from Rattle.global_solve.specs.Formulas use meets
 from Rattle.global_solve.specs.Reaches use Held, HeldBox, Room, Sized
 from Rattle.global_solve.specs.Safety use InBox, Spot
+from Rattle.predicates.specs.Lemmas.CircleRounds use finite_difference
 from Rattle.ranges.specs.Formulas use expanded, given, interval, spanned, widened, zero as nought
 from Rattle.ranges.types use Extent1d
-from RattleFloats.Ieee use Float, finite, le, lt
+from RattleFloats.Ieee use Float, fin, finite, inf, le, lt, nan
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
 from RattleFloats.Tracking use tests
 from RattleFloats.Value use IsFinite, val
@@ -21,6 +23,13 @@ from reals.Rational.RatLaws use ℚ_algebra, ≤_dec
 from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use refl, ◌≡◌
+
+-- A number that is not below 0 and that is not above 0 is finite.
+not_top : (t : Float) → Above t → lt nought t ≡ false → IsFinite t
+not_top (fin _ _ _) _ _ = tt
+not_top (nan _ _ _) h _ = absurd h
+not_top (inf true) h _ = absurd h
+not_top (inf false) _ is = absurd (true≢false is)
 
 mod _ (M : ℚ) (room : Room M) where
   -- The interval is not after a float above the number, and not before a float below it.
@@ -56,42 +65,47 @@ mod _ (M : ℚ) (room : Room M) where
           ( l, h, lin (k & low & high & room) (reify atom) unfold follows in tt, lin (k & low & high & room) (reify atom) unfold follows in tt
           , lin (k & low & high & room) (reify atom) unfold follows in tt, lin (k & low & high & room) (reify atom) unfold follows in tt )
 
-  -- The tolerance with its margin, against the largest distance `w` of the number from the interval
+  -- The tolerance with its margin, against the largest distance `w` of the number from the interval. It can be infinite: then the
+  -- expanded interval is none.
   abbrev pub Covers : Float → ℚ → Type 0
-  Covers t w = IsFinite t × (1 // (2 ^ 47) * M ≤ val t) × (val t ≤ nat (2 ^ 1015)) × (w + 70 // 1 * u * M ≤ val t + 2 // 1 * u * val t)
+  Covers t w = Above t × (IsFinite t → (1 // (2 ^ 47) * M ≤ val t) × (w + 70 // 1 * u * M ≤ val t + 2 // 1 * u * val t))
 
   around : (s v x w : ℚ) (tol : Float) (e : Extent1d) → Covers tol w → Spans s v (Some e) → Sized s M
       → (x - s ≤ v + w) ⊎ (x - s ≤ neg v + w) → (s - x ≤ v + w) ⊎ (s - x ≤ neg v + w)
       → Reached x (expanded e tol)
-  around s v x w tol e (T, some, t≤, covers) (L, H, a, b, c, d) s' up down = grows (lt nought tol) refl
+  around s v x w tol e (above, covers') (L, H, a, b, c, d) s' up down = grows (lt nought tol) refl
     where
       grows : (g : Bool) → lt nought tol ≡ g → Reached x (cond g (widened e tol) (Some e))
-      grows false is = absurd (never M room (lin (not_less nought tol tt T is & nought_val & some & room) (reify atom) unfold follows in tt))
-      grows true _ =
-          let t₊ : 𝟘 ≤ val tol = lin (some & room) (reify atom) unfold follows in tt in
-          let low = sub_near e.min tol (13 // 1 * M + val tol) L.0 T
-            (lin (L.1 & t₊ & room) (reify atom) unfold follows in tt, lin (L.1 & t₊ & room) (reify atom) unfold follows in tt) (lin (t≤ & room) (reify atom) unfold follows in tt) in
-          let high = add_near e.max tol (13 // 1 * M + val tol) H.0 T
-            (lin (H.1 & t₊ & room) (reify atom) unfold follows in tt, lin (H.1 & t₊ & room) (reify atom) unfold follows in tt) (lin (t≤ & room) (reify atom) unfold follows in tt) in
-          kept (finite (e.min ⊖ tol) && finite (e.max ⊕ tol) && le (e.min ⊖ tol) (e.max ⊕ tol))
+      grows false is =
+          let T = not_top tol above is in
+          absurd (never M room (lin (not_less nought tol tt T is & nought_val & (covers' T).0 & room) (reify atom) unfold follows in tt))
+      grows true _ = kept (finite (e.min ⊖ tol) && finite (e.max ⊕ tol) && le (e.min ⊖ tol) (e.max ⊕ tol)) refl
+        where
+          bounds : IsFinite (e.min ⊖ tol) → IsFinite (e.max ⊕ tol) → Reached x (Some (interval (e.min ⊖ tol) (e.max ⊕ tol)))
+          bounds lowest highest =
+            let T = (finite_difference e.min tol lowest).1 in
+            let (some, covers) = covers' T in
+            let t₊ : 𝟘 ≤ val tol = lin (some & room) (reify atom) unfold follows in tt in
+            let low = sub_known e.min tol (13 // 1 * M + val tol) lowest (lin (L.1 & t₊ & room) (reify atom) unfold follows in tt, lin (L.1 & t₊ & room) (reify atom) unfold follows in tt) in
+            let high = add_known e.max tol (13 // 1 * M + val tol) highest (lin (H.1 & t₊ & room) (reify atom) unfold follows in tt, lin (H.1 & t₊ & room) (reify atom) unfold follows in tt) in
             ( (λ h H' above is.
                 let r = add_near h nought M H'.0 tt (lin (H'.1 & nought_val) (reify atom) unfold follows in tt, lin (H'.1 & nought_val) (reify atom) unfold follows in tt) (lin room (reify atom) unfold follows in tt) in
-                let k = less_is _ _ r.0 low.0 is in
+                let k = less_is _ _ r.0 lowest is in
                 elim down [
-                  | inl j ↦ never M room (lin (k & r.1 & H'.1 & nought_val & above & low.1 & a & b & covers & j & s' & room) (reify atom) unfold follows in tt)
-                  | inr j ↦ never M room (lin (k & r.1 & H'.1 & nought_val & above & low.1 & a & b & covers & j & s' & room) (reify atom) unfold follows in tt)
+                  | inl j ↦ never M room (lin (k & r.1 & H'.1 & nought_val & above & low & a & b & covers & j & s' & room) (reify atom) unfold follows in tt)
+                  | inr j ↦ never M room (lin (k & r.1 & H'.1 & nought_val & above & low & a & b & covers & j & s' & room) (reify atom) unfold follows in tt)
                 ])
             , (λ l L' below is.
                 let r = sub_near l nought M L'.0 tt (lin (L'.1 & nought_val) (reify atom) unfold follows in tt, lin (L'.1 & nought_val) (reify atom) unfold follows in tt) (lin room (reify atom) unfold follows in tt) in
-                let k = less_is _ _ high.0 r.0 is in
+                let k = less_is _ _ highest r.0 is in
                 elim up [
-                  | inl j ↦ never M room (lin (k & r.1 & L'.1 & nought_val & below & high.1 & c & d & covers & j & s' & room) (reify atom) unfold follows in tt)
-                  | inr j ↦ never M room (lin (k & r.1 & L'.1 & nought_val & below & high.1 & c & d & covers & j & s' & room) (reify atom) unfold follows in tt)
+                  | inl j ↦ never M room (lin (k & r.1 & L'.1 & nought_val & below & high & c & d & covers & j & s' & room) (reify atom) unfold follows in tt)
+                  | inr j ↦ never M room (lin (k & r.1 & L'.1 & nought_val & below & high & c & d & covers & j & s' & room) (reify atom) unfold follows in tt)
                 ]) )
-        where
-          kept : (g : Bool) → Reached x (Some (interval (e.min ⊖ tol) (e.max ⊕ tol))) → Reached x (given g (interval (e.min ⊖ tol) (e.max ⊕ tol)))
+          kept : (g : Bool) → (finite (e.min ⊖ tol) && finite (e.max ⊕ tol) && le (e.min ⊖ tol) (e.max ⊕ tol)) ≡ g
+              → Reached x (given g (interval (e.min ⊖ tol) (e.max ⊕ tol)))
           kept false _ = tt
-          kept true all = all
+          kept true is = let (one, two) = two_true _ _ (two_true _ _ is).0 in bounds (finite_of _ one) (finite_of _ two)
 
   box_meets : (x y z : Option Extent1d) (b : Extent3d) (q : Spot) → HeldBox b M → InBox b q → Reached q.x x → Reached q.y y → Reached q.z z
       → (elim (all_three box3 x y z) [ Some e ↦ meets e b | None ↦ true ]) ≡ false → ⊥

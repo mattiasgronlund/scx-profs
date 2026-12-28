@@ -46,6 +46,8 @@ UNIT = Unit(
         ("lib", "Accumulator::add_sorted"): "global_solve",
         ("lib", "Accumulator::add_sorted_by"): "global_solve",
         ("lib", "closest_t"): "global_solve",
+        ("lib", "foot_parameter"): "global_solve",
+        ("lib", "turned_intersect"): "global_solve",
         ("lib", "may_contain_two"): "global_solve",
         ("lib", "rayfire"): "global_solve",
         ("lib", "split_choice"): "global_solve",
