@@ -108,7 +108,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   `Fit::Rigid` does not keep each distance for very small sets: corners of size 1e-10 give `Rigid` for a mirror and for a scale of 5.
 - `union_find`: `join` joins nothing if a root is outside the slice. "changes no set and no root" (`root`) is false on a cycle.
 - `Extent3d::max_distance_squared` is the square of the diagonal of the union, not "the largest squared distance": 2.0 for 1.25. It is an upper bound.
-- `Extent1d::periodic_wrap`: the result can be outside the interval for a value of about 2^52 periods or more, and NaN if the length overflows.
+- `Extent1d::periodic_wrap`: SCX #997 repaired the result outside the interval for a value of about 2^52 periods or more. Still wrong: a value that the first pass brings into the
+  interval can be at another place (`near_place_lost`). For [-0.7, 0.7] and 140737582803238.6, which is 2^46.5 periods out, the result is 0.1875, but the exact place is 0.2027.
+  For [-0.9, 0.9] and 2251804481914228.5, the error is 14 % of a period. The result is NaN if the length overflows.
 - `Extent3d::sphere_bound`: the sphere can fail to hold the box. [1+e, 1+2e]^3 with e = 2^-52 gives the radius 0 at the upper corner, and
   [0, 1e-170]^3 gives the radius 0.
 - `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
@@ -117,7 +119,8 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `Extent1d::intersect_periodic` loses common values, also for small numbers: [0, 1] and [-0.5, 3.6] with the period 2 give no interval, but [0, 1] is common.
   [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
   period 2, gives no [2.5, 3]). Only tests call it.
-- `Extent1d::contains_periodic_value`: 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-boolean` and `scx-local` call it with angles, where this cannot
+- `Extent1d::contains_periodic_value`: it can hold a value that is outside, because it counts the rounded length of `[min, min + period]` (`period_not_length`). For [1023.1, 1023.6],
+  the period 1, the tolerance 1e-9 and the value -998976.3999999432, the result is `contained: true`, but the value is 5.7e-8 outside. Also, 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-boolean` and `scx-local` call it with angles, where this cannot
   occur. For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
   wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. No clause says what `contained: false` means, and the contract
   of `are_disjoint_periodic` is only the formula of the code.
@@ -272,7 +275,8 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   and `y`, where `L` is a lower limit of the distance from the origin. `atan` is at most `2^-46` wider than its argument. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
   those that `wide` makes from the two function values, finite and from -1 to 4 or from -1 to 2 (`ArcLimits`, `QuarterLimits`). So is `exact_radius_nearest` in `arcs2d`, where the tries were not connected to the code.
 - Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
-- `wrapped_anywhere` (`ranges`) permits another place in the interval than the exact one.
+- `wrap` (`ranges`): `outside_placed` fixes the place for a value that the first pass leaves outside. For each other value, the contract has only the formula of the code and the laws
+  `wrapped_lands` (at most 2^50 periods) and `wrapped_anywhere`, which permits another place in the interval, because the exact place is false there.
 - The source of the first group was `errors`. `fits` and `try_filled` name the size of `T` now; `try_reserve_total` does not.
 
 ## Functions with no proof that they end
@@ -285,9 +289,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 ## Open parts
 
 - `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Laws on exact numbers: `turned_back` holds each value moved by whole periods (`turned_back_holds`).
-  `turns` and `wrapped` keep their promise for at most 2^51 periods, with explicit margins at the ends (`turns_found`, `wrapped_holds`). The end of a negated
+  `turns` keeps its promise for at most 2^51 periods (`turns_found`). `wrapped` holds each finite range, with an explicit margin at the high end (`wrapped_holds`). The end of a negated
   period is finite for each base but `-f64::MAX` (`negated_exactly`). False promises (repeated with the real Rust code): for t = 1e18 and `TURN`, `turns` is more
-  than 13 periods out (`turns_far`), and `wrapped(1e19, 1e19)` gives `[(0, 0)]`, but the remainder is 4.588. An end of `turned_back` is not always exact where
+  than 13 periods out (`turns_far`). SCX #1011 repaired `wrapped` for a range that is too far out. An end of `turned_back` is not always exact where
   the difference is a double (`moved_example`). In `tol.rs`, the functions of `Length`, `Resolution`,
   `Accuracy` and `ParamTol` have a copy in `tolerances`.
 - `extents`: each function of `extent2d.rs` and `extent3d.rs` has a copy. Many contracts are formulas on doubles. A law on the numbers is proved for
@@ -313,8 +317,8 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 - `square_vectors`: for finite vectors, `true` gives `|p.p - q.q| <= 36 u (p.p + q.q)` and `|p.q| <= 34 u (p.p + q.q)`. Differences of at most `28 u` and `30 u` give
   `true`.
 - `affine`: open are `apply` of a product against two calls of `apply`, and `to_world` after `to_local` with rounding.
-- `ranges`: open are `wrap` between 2^50 and 2^52 periods (to 2^50 the answer is in the interval: `wrapped_inside`; just above 2^52 that is false:
-  `outside_counterexample`), and results that overflow.
+- `ranges`: open are the place of the result of `wrap` above 2^50 periods, and where the period is not the rounded length. Both are false in general for the code on `main`.
+  `residue` has its place for each number of periods (`residue_place`) and is always in the interval (`residue_held`).
 - `sv_decompose`: the text is that of #950, which is on SCX `main`. The contract has all steps from the matrix to `U`, `w` and `V`. On exact numbers they give
   `A = U diag(w) V^T` with orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence.
 - `ordered_solve`: `specs/Halves.antt` says which entries each storage reads: `Band` reads the upper half, `Dense` reads the lower half, and `BlockNormal` reads a set that depends
