@@ -1,10 +1,13 @@
 -- What the pieces that `parts` gives for an interval hold, from the places that `home` gives.
 from Prim.Native.Nat use suc, ℕ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌+ᶠ◌
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.interval.specs.Contracts use Joins
 from Rattle.interval.specs.Holding use AtLeast, AtMost
-from Rattle.interval.specs.Laws use AddsQ
+from Rattle.interval.specs.Bits use SumBits, SumNan
+from Rattle.interval.specs.Ends use WholeEnds
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
 from Rattle.interval.specs.Rounded use Multiplies, cmax, cmin
 from Rattle.interval.specs.Places use AnyPlace, HoldsAt
 from Rattle.interval.types use Ivl
@@ -16,7 +19,7 @@ from Rattle.nurbs_parts.specs.Parts use Between, Cuts, Includes, MovedAt, ValueA
 from Rattle.nurbs_parts.specs.Pieces use high_limit, low_limit
 from Rattle.nurbs_parts.specs.Together use Has, Kept, Touch
 from Rattle.trig.specs.Contracts use Clips, HasBoth
-from RattleFloats.Ieee use Float, fin, finite, inf, le, lt, nan
+from RattleFloats.Ieee use Float, fin, finite, inf, is_nan, le, lt, nan
 from RattleFloats.Proofs.Compare use le_iff
 from RattleFloats.Proofs.Real use rat_mono, rat_reflects
 from RattleFloats.Support.Numbers use T
@@ -35,13 +38,13 @@ from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
 
--- The moves of `parts` for an interval
-abbrev pub IvlAt : Ivl → Float → Float → Ivl → Type 1
-IvlAt = ValueAt AnyPlace HoldsAt Clips
-
 -- What `Ring::lift` gives for an interval
 abbrev pub IsPoint : Float → Ivl → Type 0
 IsPoint d r = (r.lo ≡ d) × (r.hi ≡ d)
+
+-- The moves of `parts` for an interval
+abbrev pub IvlAt : Ivl → Float → Float → Ivl → Type 1
+IvlAt = ValueAt AnyPlace HoldsAt IsPoint SubsQ AddsQ Clips
 
 abbrev pub IvlMoved : (p : Float) → Ivl → (k : Float) → Ivl → Type 1
 IvlMoved = MovedAt AnyPlace HoldsAt IsPoint Multiplies AddsQ
@@ -96,12 +99,34 @@ at_most _ (nan _ _ _) never _ = absurd never
 
 -- The range with the number `from`, at its place `to`
 pub moved_is : (t r : Ivl) (from to : Float) → IsFinite from → IsFinite to → HasDouble t from → IvlAt t from to r → IsAt to r
-moved_is t r from to F G (low, high) (moved, (l, h), at) =
+moved_is t r from to F G (low, high) (moved, (l, h), at, _) =
     let held = (at (rat (val from)) tt F G (record {lower = (at_least t.lo from F low, at_most t.hi from F high)})).lower in
     let (a, b) = under_low moved.lo to G held.0 in
     let (c, d) = over_high moved.hi to G held.1 in
     ( subst (λ x. le x to ≡ true) (sym l) a, subst (λ x. le to x ≡ true) (sym l) b
     , subst (λ x. le x to ≡ true) (sym h) c, subst (λ x. le to x ≡ true) (sym h) d )
+
+-- The place `to` is a NaN: the lift of `to` has two ends that are a NaN, thus the sum is the whole line. The clip keeps it.
+pub whole_at : (t r : Ivl) (from to : Float) → T (is_nan to) → IvlAt t from to r → WholeEnds r
+unfolding SumBits SumNan
+whole_at t r from to lost (moved, (l, h), _, (_, d, k, _, _, K, A)) =
+    let ends : WholeEnds moved = A.4.0 (nan_sum k.lo d.lo (subst⁻¹ (λ x. T (is_nan x)) K.0 lost)) in
+    ( l ∙ ap (λ x. greatest x to) ends.0 ∙ (kept to lost).0, h ∙ ap (λ x. least x to) ends.1 ∙ (kept to lost).1 )
+  where
+    nan_sum : (x y : Float) → T (is_nan x) → T (is_nan (x +ᶠ y))
+    nan_sum (nan _ _ _) _ _ = tt
+    nan_sum (fin _ _ _) _ never = absurd never
+    nan_sum (inf _) _ never = absurd never
+
+    kept : (x : Float) → T (is_nan x) → (greatest (inf true) x ≡ inf true) × (least (inf false) x ≡ inf false)
+    kept (nan _ _ _) _ = (refl, refl)
+    kept (fin _ _ _) never = absurd never
+    kept (inf _) never = absurd never
+
+all_line : (w : Float) → IsFinite w → (le (inf true) w ≡ true) × (le w (inf false) ≡ true)
+all_line (fin _ _ _) _ = (refl, refl)
+all_line (inf _) never = absurd never
+all_line (nan _ _ _) never = absurd never
 
 -- ---- Joins
 
@@ -197,3 +222,20 @@ mod _ (t : Ivl) (lo : Float) (kv : KnotVector) (side : Approach) (F : IsFinite l
   reached sound from to G H out (u, joins, has) w W above below =
       let bounds = between_ends from to G H u joins in
       included sound out u has w W (trans u.lo from w bounds.0 above, trans w to u.hi below bounds.3)
+
+  -- The same where the second place is a NaN: the range is the whole line, thus the pieces reach each double.
+  pub reached_all : IsKnots kv.degree kv.knots kv.domain → (from to : Float) → IsFinite from → T (is_nan to) → (out : List (ℕ × Ivl))
+      → ((u : Ivl) × Joined from to u × Includes HasBoth Clips Joins (IvlAt t lo) kv side out u)
+      → (w : Float) → IsFinite w → Reached out w
+  reached_all sound from to G lost out (u, (x, y, at_from, at_to, (l, h)), has) w W =
+      let (a, _, c, _) = moved_is t x lo from F G starts at_from in
+      let whole = whole_at t y lo to lost at_to in
+      let low : le y.lo w ≡ true = subst⁻¹ (λ z. le z w ≡ true) whole.0 (all_line w W).0 in
+      let high : le w y.hi ≡ true = subst⁻¹ (λ z. le w z ≡ true) whole.1 (all_line w W).1 in
+      let nx = left_number _ _ (yes a) in
+      let ny = left_number _ _ (yes low) in
+      let mx = left_number _ _ (yes c) in
+      let my = right_number _ _ (yes high) in
+      included sound out u has w W
+        ( subst (λ z. le z w ≡ true) (sym l) (trans _ y.lo w (less_right x.lo y.lo nx ny) low)
+        , subst (λ z. le w z ≡ true) (sym h) (trans w y.hi _ high (more_right x.hi y.hi mx my)) )
