@@ -83,10 +83,8 @@ UNIT = Unit(
         "`Chain::of`: which path is the closest one, for a reach whose square is not a finite number, for a reach below 0, and for 2^32 pieces or"
         " more. For the first the promise is false: with gaps of 1e200 the totals are infinite, and `Chain::of` gives the first path that it finds."
         " Thus `each_order` and `same_answer` in `proofs/` have the premise `IsUsual`: where one order of the pieces gives a chain, each order gives one,"
-        " and the two chains are the same path, but for the direction and for the start of a loop",
-        "that the paths of a chain from `Chain::of` meet the condition `AreJoined` of the clause `over` of `Chain::place`: the gap at each joint is"
-        " at most a limit. The clause says that `Chain::point` at the place gives the nearest point, but for the rounding and these gaps. `Chain::of`"
-        " does not see the paths. `chain_summed` in `proofs/Summing.antt` proves the other condition, on the length of the chain",
+        " and the two chains are the same path, but for the direction and for the start of a loop. `joined_paths` and `nearest_drawn` have the premise"
+        " that the square of the reach is finite: for a reach of 2e200, a chain can have a gap of 3e200",
     ),
     complete=("chain",),
 )
