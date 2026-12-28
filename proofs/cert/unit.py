@@ -7,7 +7,7 @@ _FUNCTIONS = {
         "Reads": ("new", "keys"),
         "Proofs": ("proves", "defers", "samples"),
         "Basis": ("owed", "deferred", "decided", "owes", "proof", "lead", "debts", "join"),
-        "Recorded": ("stated", "larger_covers", "beyond", "tells"),
+        "Recorded": ("measured", "stated", "larger_covers", "beyond", "tells"),
     },
     "debts": {
         "Debts": ("of", "with", "less", "decided", "sampled", "deferred", "kinds", "is_empty", "iter", "lead", "basis"),
