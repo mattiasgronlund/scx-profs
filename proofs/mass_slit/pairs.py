@@ -1,5 +1,5 @@
 # Written for solidcorex. Apache-2.0.
-"""What `compare_mass.py` compares of `mass_slit`: the strips of a face with a slit, at the commit of the SCX branch `mass-slit`."""
+"""What `compare_mass.py` compares of `mass_slit`: the strips of a face with a slit, at the commit of the SCX branch `mass-close-knots`."""
 from compare_mass import Const, Crate, Cut, Diff, Pair
 
 NAMED = "a pattern in the parameters is a name in Rattle, and the first lines of the body have the pattern"
@@ -23,14 +23,14 @@ LOOPED = "a function of the trait `Looped`: its promise is a premise"
 MODEL_CURVES = "the curves are type parameters: the text reads them only by the functions of the traits"
 
 CRATE = Crate(
-    commit="ccb5e8e6ef",
+    commit="97c503a0a4",
     rust={
         "enclose": "crates/scx-mass/src/enclose.rs",
         "breaks": "crates/scx-mass/src/breaks.rs",
         "tseries": "crates/scx-mass/src/tseries.rs",
         "vector3d": "crates/scx-num/src/vector3d.rs",
     },
-    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "corner": "src/slits/corner.rt", "reach": "src/slits/reach.rt", "making": "src/slits/making.rt"},
+    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "lost": "src/slits/lost.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "corner": "src/slits/corner.rt", "reach": "src/slits/reach.rt", "making": "src/slits/making.rt"},
     consts=(
         Const("MAX_PATCHES", "enclose", "cut"),
         Const("Slits::NONE", "enclose", "making"),
@@ -269,6 +269,18 @@ CRATE = Crate(
                 Diff("", "let ((period, base), (lo, hi)) = (net, range);", NAMED),
                 Diff("const COUNTED: f64 = 4_503_599_627_370_496.0;", "", "the constant is in the file in Rattle"),
                 Diff("crate::enclose::MAX_PATCHES", "MAX_PATCHES", "the same constant"),
+            ),
+        ),
+        Pair(
+            "breaks",
+            "lost_spans",
+            "lost",
+            "lost_spans",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("(lo, hi): (f64, f64)", "range: (f64, f64)", NAMED),
+                Diff("", "let (lo, hi) = range;", NAMED),
+                Diff("", ".collect::<Vec<[f64; 2]>>()", "Rattle makes the list of the spans before the loop. The closure has no effect but its result, so the items and their order are the same"),
             ),
         ),
         Pair(
