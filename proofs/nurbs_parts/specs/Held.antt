@@ -1,14 +1,18 @@
 -- What `parts` promises for an interval: a piece holds the place of each double of the range.
 from Prim.Native.Nat use ℕ, ◌^◌
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs as absᶠ, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.interval.specs.Contracts use Joins
 from Rattle.interval.types use Ivl
 from Rattle.knots.specs.Floats use same_le, trans
 from Rattle.knots.specs.Knots use IsFinite, IsKnots, IsSpanOf
 from Rattle.knots.types use Approach, KnotVector
-from Rattle.nurbs_parts.specs.Homes use along, home, home_by, home_with, in_place, period_of
+from Rattle.nurbs_parts.specs.Crossed use crossed, few_wrong
+from Rattle.nurbs_parts.specs.Homes use along, furthest_copy, home, home_by, home_with, in_place, period_of
 from Rattle.nurbs_parts.specs.Loses use Has as HasDouble, keeps_double
-from Rattle.nurbs_parts.specs.Parts use Between, Comes, InPeriod, Includes, IsPeriod, Long, PartsOf, Reads, half, on_one
+from Rattle.nurbs_parts.specs.Middle use Tame
+from Rattle.nurbs_parts.specs.Nears use few_enough, finite_of, near_sizes
+from Rattle.nurbs_parts.specs.Parts use Between, Comes, Copy, InPeriod, Includes, IsPeriod, Long, PartsOf, Reads, half, on_one
 from Rattle.nurbs_parts.specs.Pieces use PiecesOf
 from Rattle.nurbs_parts.specs.Past use first_side, little_wrong, past_side
 from Rattle.nurbs_parts.specs.Placing use Placed, Usual, big, both_sides, one_side, place_of, wrong
@@ -18,9 +22,14 @@ from Rattle.nurbs_parts.specs.Sits use Sits, parts_sit
 from Rattle.nurbs_parts.specs.Together use All, Has
 from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
 from Rattle.ranges.specs.Contracts use Positive
-from Rattle.ranges.specs.Domains use is_out
+from Rattle.ranges.specs.Counts use turns_found
+from Rattle.ranges.specs.Domains use CountsTurns, Parts, Wrapped, is_out
+from Rattle.ranges.specs.Formulas use one
 from Rattle.ranges.specs.Moves use abs_under, abs_up
+from Rattle.ranges.specs.Paired use MovedBy, one_count, paired
 from Rattle.ranges.specs.Rounded use near, near_up, tiny, unit
+from Rattle.ranges.specs.Wraps use Usual as UsualPeriod, Wrappable
+from Rattle.ranges.types use ParamDomain
 from Rattle.trig.specs.Contracts use Clips, HasBoth
 from RattleFloats.Ieee use Float, binary64, eq, fin, inf, le, lt, nan
 from RattleFloats.Proofs.Compare use eq_iff, le_iff, lt_iff
@@ -97,6 +106,13 @@ mod _ (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree
   abbrev pub Roomy : Type 0
   Roomy = Room kv.domain.min kv.domain.max p first last period sound.7 made above_none t.lo t.hi (on_one p t.lo t.hi (place t.lo) (place t.hi))
 
+  -- The other condition is about the domain and the count of periods, and not about the range: the domain starts at most 2^48 periods
+  -- from 0, and the count of the low end is at most 2^50.
+  abbrev pub Tamed : Type 0
+  Tamed =
+      Tame (val kv.domain.min) (val p) × UsualPeriod p kv.domain.min
+      × ((k : Float) × CountsTurns p kv.domain.min t.lo k × (le (absᶠ k) furthest_copy ≡ true))
+
   low_high : val t.lo ≤ val t.hi
   low_high = (le_iff t.lo t.hi Lo.0.0 Hi.0.0).0 (yes sorted)
 
@@ -139,7 +155,7 @@ mod _ (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree
 
   -- The main law, for a range that is moved: each double of it has its place in a piece.
   -- A range that is in the period, and that is not read in place, ends past the last knot: it needs no margin.
-  pub long_holds : (is_out p kv.domain.min t.lo t.hi ≡ true → Roomy ⊎ (le p (t.hi -ᶠ t.lo) ≡ true))
+  pub long_holds : (is_out p kv.domain.min t.lo t.hi ≡ true → Roomy ⊎ (le p (t.hi -ᶠ t.lo) ≡ true) ⊎ Tamed)
       → (le kv.domain.min t.lo && le t.hi kv.domain.max) ≡ false
       → Long HasBoth Clips Joins (IvlAt t t.lo) kv side (IvlMoved p t) t p t.lo t.hi (place t.lo) (place t.hi) out
       → (v : Float) → Usual v → le t.lo v ≡ true → le v t.hi ≡ true → Reached t t.lo kv side Lo.0.0 (same_le t.lo Lo.0.0, sorted) out (place v)
@@ -157,7 +173,24 @@ mod _ (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree
             ] in
             elim (either_way (is_out p kv.domain.min t.lo t.hi)) [
               | inl out_is ↦
-                  sides (one_side kv.domain.min kv.domain.max p first last period sound.7 made above_none side t.lo t.hi v Lo Hi V low high ((room out_is short).1 two))
+                  elim (room out_is short) [
+                    | inl room ↦ sides (one_side kv.domain.min kv.domain.max p first last period sound.7 made above_none side t.lo t.hi v Lo Hi V low high (room.1 two))
+                    | inr (tame, d, (k, counted, near_by)) ↦
+                        elim (copies short) [
+                          | inr (in_is, _) ↦ absurd (no in_is (yes out_is))
+                          | inl (k', parts, (_, counted'), wrapped, each) ↦
+                              let same : k' ≡ k = one_count p kv.domain.min t.lo k' k counted' counted in
+                              let (z, moved) = counts d k parts wrapped counted short near_by in
+                              elim (crossed kv p side sound first last period made above_none tame t sorted out z (exact_short short) k counted (few_enough k (turns_found p kv.domain.min t.lo z.from k counted).count.0 near_by) d.period_size parts moved
+                                    (subst (λ k. (i : ℕ) (n : Float) (part : Float × Float) → HasAt (k ∷ (k +ᶠ one) ∷ []) i n → HasAt parts i part
+                                      → Copy HasBoth Clips Joins (IvlAt t t.lo) kv side (IvlMoved p t) out n part) same each)
+                                    v (place t.lo) (place v) (place t.hi) low high (place_at t.lo Lo) (place_at v V) (place_at t.hi Hi)) [
+                                | inl h ↦ sides (inl h)
+                                | inr (inl h) ↦ sides (inr h)
+                                | inr (inr has) ↦ has
+                              ]
+                        ]
+                  ]
               | inr in_is ↦
                   let (start, past, most) = ends_past in_is in
                   elim (≤_dec (val kv.domain.max) (val v)) [
@@ -196,8 +229,22 @@ mod _ (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree
           → le from (place v) ≡ true → le (place v) to ≡ true → Reached t t.lo kv side Lo.0.0 (same_le t.lo Lo.0.0, sorted) out (place v)
       get from to F G has = reached t t.lo kv side Lo.0.0 (same_le t.lo Lo.0.0, sorted) sound from to F G out has (place v) at_v.0
 
-      room : is_out p kv.domain.min t.lo t.hi ≡ true → le p (t.hi -ᶠ t.lo) ≡ false → Roomy
-      room out_is short = elim (roomy out_is) [ | inl h ↦ h | inr long ↦ absurd (no short (yes long)) ]
+      room : is_out p kv.domain.min t.lo t.hi ≡ true → le p (t.hi -ᶠ t.lo) ≡ false → Roomy ⊎ Tamed
+      room out_is short = elim (roomy out_is) [ | inl h ↦ inl h | inr (inl long) ↦ absurd (no short (yes long)) | inr (inr h) ↦ inr h ]
+
+      -- The sizes of the range, and the parts for the count `k`
+      counts : (d : UsualPeriod p kv.domain.min) (k : Float) (parts : Parts) → Wrapped (ParamDomain.Periodic p kv.domain.min) t.lo t.hi (Some parts)
+          → CountsTurns p kv.domain.min t.lo k → le p (t.hi -ᶠ t.lo) ≡ false → le (absᶠ k) furthest_copy ≡ true
+          → Wrappable p kv.domain.min t.lo t.hi × MovedBy p kv.domain.min t.lo t.hi parts k
+      counts d k parts wrapped counted short near_by =
+          let (whole, moved) = paired p kv.domain.min d t.lo t.hi k parts Lo.0 wrapped (finite_of Lo.0.0, counted) short near_by in
+          (near_sizes p kv.domain.min t.lo t.hi d Lo.0 Hi.0 low_high whole, moved)
+
+      shorter : le p (t.hi -ᶠ t.lo) ≡ false → val (t.hi -ᶠ t.lo) < val p
+      shorter short back = no short ((le_iff p (t.hi -ᶠ t.lo) period.0.0 length_is.0.0).1 back)
+
+      exact_short : le p (t.hi -ᶠ t.lo) ≡ false → fl binary64 (val t.hi - val t.lo) < val p
+      exact_short short = subst (λ x. x < val p) length_is.1 (shorter short)
 
       either_way : (c : Bool) → (c ≡ true) ⊎ (c ≡ false)
       either_way true = inl refl
@@ -224,7 +271,16 @@ mod _ (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree
 
       fine : on_one p t.lo t.hi (place t.lo) (place t.hi) ≡ true → le p (t.hi -ᶠ t.lo) ≡ false → wrong kv.domain.min kv.domain.max p first last period sound.7 made above_none t.lo t.hi ≤ (3 // 8) * val p
       fine one short = elim (either_way (is_out p kv.domain.min t.lo t.hi)) [
-          | inl out_is ↦ (room out_is short).0 one
+          | inl out_is ↦ elim (room out_is short) [
+              | inl room ↦ room.0 one
+              | inr (tame, d, (k, counted, near_by)) ↦ elim (copies short) [
+                  | inr (in_is, _) ↦ absurd (no in_is (yes out_is))
+                  | inl (_, parts, _, wrapped, _) ↦
+                      let (z, _) = counts d k parts wrapped counted short near_by in
+                      few_wrong kv.domain.min kv.domain.max p first last period sound.7 made above_none tame t.lo t.hi z (exact_short short) k counted
+                        (few_enough k (turns_found p kv.domain.min t.lo z.from k counted).count.0 near_by)
+                ]
+            ]
           | inr in_is ↦
               let (start, past, most) = ends_past in_is in
               let few = little_wrong kv.domain.min kv.domain.max p first last period sound.7 made above_none t.hi past most t.lo start low_high in
@@ -246,9 +302,6 @@ mod _ (kv : KnotVector) (p : Float) (side : Approach) (sound : IsKnots kv.degree
           | inl (_, _, _, (out_is, _, _), _) ↦ absurd (no in_is (yes out_is))
           | inr (_, has) ↦ has
         ]
-
-      shorter : le p (t.hi -ᶠ t.lo) ≡ false → val (t.hi -ᶠ t.lo) < val p
-      shorter short back = no short ((le_iff p (t.hi -ᶠ t.lo) period.0.0 length_is.0.0).1 back)
 
       exact : le (place t.lo) (place t.hi) ≡ true → val (place t.lo) ≤ val (place t.hi)
       exact h = (le_iff _ _ at_lo.0 at_hi.0).0 (yes h)
