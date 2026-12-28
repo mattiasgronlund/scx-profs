@@ -1,0 +1,223 @@
+-- The block of `ObjsInVoxels::add_within`: its ranges, the number of its voxels, and the place of a voxel in it.
+from RattleGenerated.Prelude use ThisTarget
+mod Shapes ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use Err, List, None, Ok, Option, Some, [], false, inl, inr, length, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.contracts use ops-range-RangeInclusive-Value as RangeInclusive
+from Rattle.extents.types use Extent3d
+from Rattle.hash_table.crate.proofs.Cells use cell_at, cell_in, cells_long, in_cells
+from Rattle.hash_table.crate.proofs.Filling use ends_of
+from Rattle.hash_table.crate.proofs.Grids use cell_inside
+from Rattle.hash_table.crate.proofs.Rounds use Held, along_low, order_of_ends, own_voxel
+from Rattle.hash_table.specs.Blocks use Block, Ends, Reached, cells, span
+from Rattle.hash_table.specs.Contracts use In
+from Rattle.hash_table.specs.Grid use Hits, Maps, Splits, along, box_at, cell, hit_of, step, voxel_of
+from Rattle.hash_table.types use ObjsInVoxels, VoxelHit
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, binary64, sub
+from native.List use get_elem?
+from native.Nat use mul-le-mul, mul_comm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Range : Type 0
+Range = RangeInclusive ℕ
+
+-- The three ranges start, they are not empty, and they are in the grid.
+abbrev pub Shape : (nx ny nz : ℕ) → (xs ys zs : Range) → Type 0
+Shape nx ny nz xs ys zs =
+    (xs.is_exhausted ≡ false) × (ys.is_exhausted ≡ false) × (zs.is_exhausted ≡ false)
+    × xs.start ≤ xs.end × xs.end < nx × ys.start ≤ ys.end × ys.end < ny × zs.start ≤ zs.end × zs.end < nz × nz * (nx * ny) < 2 ^ 64
+
+ranges_are : (r o : List Range) (xs ys zs k l m : Range) (a b c : List Range) → r ≡ k ∷ l ∷ m ∷ [] → o ≡ r → o ≡ xs ∷ a → a ≡ ys ∷ b → b ≡ zs ∷ c
+    → (xs ≡ k) × (ys ≡ l) × (zs ≡ m)
+ranges_are r o xs ys zs k l m a b c is copy one two three = grind only (is, copy, one, two, three)
+
+pub shape_of : {T : Type 0} (m : ObjsInVoxels T) (e : Extent3d) (p : Point3 Float) (tol : Float) (hit : VoxelHit) (r o : List Range) (xs ys zs : Range) (a b c : List Range)
+    → m.x_cnt * m.y_cnt * m.z_cnt < 2 ^ 64 → Hits m (Some hit) → Reached m e p tol r → o ≡ r → o ≡ xs ∷ a → a ≡ ys ∷ b → b ≡ zs ∷ c
+    → Shape m.x_cnt m.y_cnt m.z_cnt xs ys zs × Block e m.x_cnt m.y_cnt m.z_cnt p tol (ends_of xs ys zs)
+shape_of m e p tol hit r o xs ys zs a b c small (hx, hy, hz, _, _, _, _) ((x0, x1, y0, y1, z0, z1), (bx, by, bz), is) copy one two three =
+    let (X, Y, Z) = ranges_are r o xs ys zs (span x0 x1) (span y0 y1) (span z0 z1) a b c is copy one two three in
+    let Good : (xs ys zs : Range) → Type 0 = λ xs ys zs.
+      Shape m.x_cnt m.y_cnt m.z_cnt xs ys zs × Block e m.x_cnt m.y_cnt m.z_cnt p tol (ends_of xs ys zs) in
+    let low : (i hi n : ℕ) (offset w : Float) → i < n → hi ≡ along offset w n → hi < n =
+      λ i hi n offset w some is. subst (λ h. h < n) (sym is) (along_low offset w n (omega only some)) in
+    let here : Good (span x0 x1) (span y0 y1) (span z0 z1) =
+      ((refl, refl, refl,
+        order_of_ends e.min.x (step e.min.x e.max.x m.x_cnt) m.x_cnt p.x tol x0 x1 bx, low hit.ix x1 m.x_cnt (sub binary64 bx.1 e.min.x) (step e.min.x e.max.x m.x_cnt) hx bx.5,
+        order_of_ends e.min.y (step e.min.y e.max.y m.y_cnt) m.y_cnt p.y tol y0 y1 by, low hit.iy y1 m.y_cnt (sub binary64 by.1 e.min.y) (step e.min.y e.max.y m.y_cnt) hy by.5,
+        order_of_ends e.min.z (step e.min.z e.max.z m.z_cnt) m.z_cnt p.z tol z0 z1 bz, low hit.iz z1 m.z_cnt (sub binary64 bz.1 e.min.z) (step e.min.z e.max.z m.z_cnt) hz bz.5,
+        subst (λ n. n < 2 ^ 64) (mul_comm (m.x_cnt * m.y_cnt) m.z_cnt) small), (bx, by, bz)) in
+    subst (λ r. Good r ys zs) (sym X) (subst (λ r. Good (span x0 x1) r zs) (sym Y) (subst (λ r. Good (span x0 x1) (span y0 y1) r) (sym Z) here))
+
+-- ---- The number of the voxels
+
+abbrev pub wide : Range → ℕ
+wide r = r.end - r.start + 1
+
+pub count_small : (nx ny nz : ℕ) (xs ys zs : Range) → Shape nx ny nz xs ys zs
+    → wide xs * wide ys < 2 ^ 64 × wide xs * wide ys * wide zs < 2 ^ 64
+count_small nx ny nz xs ys zs (_, _, _, a, b, c, d, e, f, small) =
+    let one = mul-le-mul (width xs nx b) (width ys ny d) in
+    let two = mul-le-mul one (width zs nz f) in
+    let more = mul-le-mul (le_self (wide xs * wide ys)) (some_wide zs) in
+    let turn = mul_comm (nx * ny) nz in
+    (omega only (two, more, turn, small), omega only (two, turn, small))
+  where
+    width : (r : Range) (n : ℕ) → r.end < n → wide r ≤ n
+    width r n low = omega only low
+    some_wide : (r : Range) → 1 ≤ wide r
+    some_wide r = omega
+    le_self : (n : ℕ) → n ≤ n
+    le_self n = omega
+
+pub count_is : (nx ny nz : ℕ) (xs ys zs : Range) → Shape nx ny nz xs ys zs → wide xs * wide ys * wide zs ≡ length (cells nx ny (ends_of xs ys zs))
+count_is nx ny nz xs ys zs (_, _, _, a, _, c, _, e, _, _) =
+    turn (wide xs) (wide ys) (wide zs)
+    ∙ (λ i. plus zs.start zs.end e i * (plus ys.start ys.end c i * plus xs.start xs.end a i))
+    ∙ sym (cells_long nx ny xs.start xs.end ys.start ys.end zs.start zs.end)
+  where
+    turn : (x y z : ℕ) → x * y * z ≡ z * (y * x)
+    turn x y z = omega
+    plus : (a b : ℕ) → a ≤ b → b - a + 1 ≡ suc b - a
+    plus a b low = omega only low
+
+-- ---- The place of a voxel
+
+pub place_fits : (nx ny nz : ℕ) (xs ys zs : Range) (x y z : ℕ) → Shape nx ny nz xs ys zs → x < nx → y < ny → z < nz
+    → (z - zs.start) * wide ys < 2 ^ 64 × (z - zs.start) * wide ys + y < 2 ^ 64
+      × ((z - zs.start) * wide ys + y - ys.start) * wide xs < 2 ^ 64
+      × ((z - zs.start) * wide ys + y - ys.start) * wide xs + x < 2 ^ 64
+place_fits nx ny nz xs ys zs x y z (_, _, _, a, b, c, d, e, f, small) lx ly lz =
+    let one : (z - zs.start) * wide ys ≤ z * ny = mul-le-mul (less z zs.start) (width ys ny d) in
+    let two : ((z - zs.start) * wide ys + y - ys.start) * wide xs ≤ (z * ny + y) * nx = mul-le-mul (under _ (z * ny) y ys.start one) (width xs nx b) in
+    let row : (z * ny + y) * 1 ≤ (z * ny + y) * nx = mul-le-mul (same (z * ny + y)) (some_wide lx) in
+    let inside = cell_inside nx ny nz x y z lx ly lz in
+    let is : (z * ny + y) * nx + x ≡ cell nx ny x y z = turn nx ny x y z in
+    (omega only (one, row, is, inside, small), omega only (one, row, is, inside, small), omega only (two, is, inside, small), omega only (two, is, inside, small))
+  where
+    width : (r : Range) (n : ℕ) → r.end < n → wide r ≤ n
+    width r n low = omega only low
+    less : (a b : ℕ) → a - b ≤ a
+    less a b = omega
+    same : (a : ℕ) → a ≤ a
+    same a = omega
+    under : (a b y c : ℕ) → a ≤ b → a + y - c ≤ b + y
+    under a b y c low = omega only low
+    some_wide : {x n : ℕ} → x < n → 1 ≤ n
+    some_wide low = omega only low
+    turn : (nx ny x y z : ℕ) → (z * ny + y) * nx + x ≡ z * (nx * ny) + y * nx + x
+    turn nx ny x y z = omega
+
+pub place_order : (zs ys xs : Range) (x y z : ℕ) → ys.start ≤ y → xs.start ≤ x
+    → ys.start ≤ (z - zs.start) * wide ys + y × xs.start ≤ ((z - zs.start) * wide ys + y - ys.start) * wide xs + x
+place_order zs ys xs x y z a b = (over ((z - zs.start) * wide ys) y ys.start a, over (((z - zs.start) * wide ys + y - ys.start) * wide xs) x xs.start b)
+  where
+    over : (p y a : ℕ) → a ≤ y → a ≤ p + y
+    over p y a low = omega only low
+
+abbrev pub Within : Range → ℕ → Type 0
+Within r x = r.start ≤ x × x ≤ r.end
+
+pub place_is : (nx ny nz : ℕ) (xs ys zs : Range) (x y z k : ℕ) → Shape nx ny nz xs ys zs → Within xs x → Within ys y → Within zs z
+    → k ≡ ((z - zs.start) * wide ys + y - ys.start) * wide xs + x - xs.start
+    → get_elem? (cells nx ny (ends_of xs ys zs)) k ≡ Some (cell nx ny x y z)
+place_is nx ny nz xs ys zs x y z k (_, _, _, a, _, c, _, e, _, _) (x0, x1) (y0, y1) (z0, z1) is =
+    subst (λ k. get_elem? (cells nx ny (ends_of xs ys zs)) k ≡ Some (cell nx ny x y z))
+      (sym (is ∙ later ((z - zs.start) * wide ys) y ys.start (wide xs) x xs.start y0 x0
+        ∙ (λ i. ((z - zs.start) * plus ys.start ys.end c i + (y - ys.start)) * plus xs.start xs.end a i + (x - xs.start))))
+      (cell_at nx ny xs.start xs.end ys.start ys.end zs.start zs.end x y z x0 x1 y0 y1 z0 z1)
+  where
+    plus : (a b : ℕ) → a ≤ b → b - a + 1 ≡ suc b - a
+    plus a b low = omega only low
+    minus : (p y b : ℕ) → b ≤ y → p + y - b ≡ p + (y - b)
+    minus p y b low = omega only low
+    later : (p y b w x a : ℕ) → b ≤ y → a ≤ x → (p + y - b) * w + x - a ≡ (p + (y - b)) * w + (x - a)
+    later p y b w x a low low' = minus ((p + y - b) * w) x a low' ∙ ap (λ q. q * w + (x - a)) (minus p y b low)
+
+-- ---- One voxel for each index
+
+-- Two voxels of the grid with one index are the same.
+pub one_cell : (nx ny x y z x' y' z' : ℕ) → x < nx → y < ny → x' < nx → y' < ny → cell nx ny x y z ≡ cell nx ny x' y' z' → (x ≡ x') × (y ≡ y') × (z ≡ z')
+one_cell nx ny x y z x' y' z' a b c d same =
+    let layer : z ≡ z' = elim (three z z') [
+      | inl low ↦ absurd (later z z' x y x' y' a b low same)
+      | inr (inl low) ↦ absurd (later z' z x' y' x y c d low (sym same))
+      | inr (inr is) ↦ is ] in
+    let flat : y * nx + x ≡ y' * nx + x' = cut (z * (nx * ny)) (z' * (nx * ny)) _ _ _ _ (ap (λ z. z * (nx * ny)) layer) same in
+    let row : y ≡ y' = elim (three y y') [
+      | inl low ↦ absurd (under y y' x x' a low flat)
+      | inr (inl low) ↦ absurd (under y' y x' x c low (sym flat))
+      | inr (inr is) ↦ is ] in
+    (omega only (flat, ap (λ y. y * nx) row), row, layer)
+  where
+    three : (a b : ℕ) → (a < b) ⊎ (b < a) ⊎ (a ≡ b)
+    three a b = grind
+    later : (z z' x y x' y' : ℕ) → x < nx → y < ny → z < z' → cell nx ny x y z ≡ cell nx ny x' y' z' → ⊥
+    later z z' x y x' y' a b low same =
+        let inside = cell_inside nx ny (suc z) x y z a b (next z) in
+        let more : suc z * (nx * ny) ≤ z' * (nx * ny) = mul-le-mul low (self (nx * ny)) in
+        omega only (inside, more, same)
+      where
+        next : (z : ℕ) → z < suc z
+        next z = omega
+        self : (z : ℕ) → z ≤ z
+        self z = omega
+    under : (y y' x x' : ℕ) → x < nx → y < y' → y * nx + x ≡ y' * nx + x' → ⊥
+    under y y' x x' a low same =
+        let more : suc y * nx ≤ y' * nx = mul-le-mul low (self nx) in
+        omega only (more, same, a)
+      where
+        self : (z : ℕ) → z ≤ z
+        self z = omega
+    cut : (p q a b c d : ℕ) → p ≡ q → p + a + b ≡ q + c + d → a + b ≡ c + d
+    cut p q a b c d is same = omega only (is, same)
+
+pub few_layers : (nx ny nz : ℕ) → 0 < nz → nz * (nx * ny) < 2 ^ 64 → nx * ny < 2 ^ 64
+few_layers nx ny nz some low = let it : 1 * (nx * ny) ≤ nz * (nx * ny) = mul-le-mul (omega only some) (self (nx * ny)) in omega only (it, low)
+  where
+    self : (z : ℕ) → z ≤ z
+    self z = omega
+
+-- An index with an answer is in the block only if its three numbers are in the ranges.
+pub outside : (nx ny nz : ℕ) (xs ys zs : Range) (i x y z : ℕ) → Shape nx ny nz xs ys zs → Splits nx ny i (Ok (x, y, z)) → In i (cells nx ny (ends_of xs ys zs))
+    → Within xs x × Within ys y × Within zs z
+outside nx ny nz xs ys zs i x y z (_, _, _, a, b, c, d, e, f, small) (_, low, _, more) there =
+    let (y_low, is, _) = more (few_layers nx ny nz (omega only f) small) in
+    let (x', y', z', at, x0, x1, y0, y1, z0, z1) = in_cells nx ny xs.start xs.end ys.start ys.end zs.start zs.end i there in
+    let (X, Y, Z) = one_cell nx ny x y z x' y' z' low y_low (omega only (x1, b)) (omega only (y1, d)) (sym is ∙ at) in
+    ((omega only (X, x0), omega only (X, x1)), (omega only (Y, y0), omega only (Y, y1)), (omega only (Z, z0), omega only (Z, z1)))
+
+-- A grid with voxels gives an answer for each index.
+pub never_err : (nx ny nz : ℕ) (xs ys zs : Range) → Shape nx ny nz xs ys zs → nx * ny % 2 ^ 64 ≡ 0 → ⊥
+never_err nx ny nz xs ys zs (_, _, _, a, b, c, d, e, f, small) none =
+    let low = few_layers nx ny nz (omega only f) small in
+    let one : 1 ≤ nx = omega only b in
+    let two : 1 ≤ ny = omega only d in
+    let some : 1 * 1 ≤ nx * ny = mul-le-mul one two in
+    absurd (big (nx * ny) low (omega only some) none)
+  where
+    big : (n : ℕ) → n < 2 ^ 64 → 0 < n → n % 2 ^ 64 ≡ 0 → ⊥
+    big n low some none = omega only (low, some, none)
+
+-- ---- The voxel of the point
+
+at_hit : (nx ny ix iy iz : ℕ) (b : Option Extent3d) (hit : VoxelHit) → Some hit ≡ hit_of nx ny ix iy iz b → (hit.ix ≡ ix) × (hit.iy ≡ iy) × (hit.iz ≡ iz)
+at_hit _ _ _ _ _ None hit never = absurd (grind only never)
+at_hit nx ny ix iy iz (Some b) hit is = grind only is
+
+-- The voxel of the point is in its block.
+pub own_in : {T : Type 0} (m : ObjsInVoxels T) (e : Extent3d) (p : Point3 Float) (tol : Float) (hit : VoxelHit) (xs ys zs : Range)
+    → Held p.x → Held p.y → Held p.z → m.bbox ≡ Some e → Maps m p (Some hit) → Block e m.x_cnt m.y_cnt m.z_cnt p tol (ends_of xs ys zs)
+    → Within xs hit.ix × Within ys hit.iy × Within zs hit.iz
+own_in m e p tol hit xs ys zs _ _ _ _ (inl (_, never)) _ = absurd (grind only never)
+own_in m e p tol hit xs ys zs hx hy hz box (inr (_, (e', box', is))) (bx, by, bz) =
+    let same : e' ≡ e = grind only (box, box') in
+    let nx = m.x_cnt in let ny = m.y_cnt in let nz = m.z_cnt in
+    let own_x = along (sub binary64 p.x e.min.x) (step e.min.x e.max.x nx) nx in
+    let own_y = along (sub binary64 p.y e.min.y) (step e.min.y e.max.y ny) ny in
+    let own_z = along (sub binary64 p.z e.min.z) (step e.min.z e.max.z nz) nz in
+    let (X, Y, Z) = at_hit nx ny own_x own_y own_z (box_at e nx ny nz own_x own_y own_z) hit
+          (subst (λ e. Some hit ≡ voxel_of e nx ny nz p) same is) in
+    let put : (r : Range) (i a : ℕ) → i ≡ a → r.start ≤ a × a ≤ r.end → Within r i = λ r i a is it. subst (Within r) (sym is) it in
+    (put xs hit.ix own_x X (own_voxel e.min.x (step e.min.x e.max.x nx) nx p.x tol xs.start xs.end hx bx), put ys hit.iy own_y Y (own_voxel e.min.y (step e.min.y e.max.y ny) ny p.y tol ys.start ys.end hy by),
+      put zs hit.iz own_z Z (own_voxel e.min.z (step e.min.z e.max.z nz) nz p.z tol zs.start zs.end hz bz))
