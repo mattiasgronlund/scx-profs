@@ -21,7 +21,7 @@ UNIT = Unit(
         ("lib", "TmN::points"): "taylor",
         ("lib", "TmN::middles"): "taylor",
         ("lib", "TmN::recip"): "taylor",
-        **{("lib", f"TmN::{n}"): "taylor" for n in ("from_poly", "from_points", "mid_poly", "with_rem", "add_ivl", "at", "sqrt_tm")},
+        **{("lib", f"TmN::{n}"): "taylor" for n in ("from_cubic_bernstein", "from_poly", "from_points", "mid_poly", "with_rem", "add_ivl", "at", "sqrt_tm")},
         **{("lib", f"<TmN<N> as TayScalar>::{n}"): "taylor" for n in ("sqrt_s", "acos_s", "sin_cos_s")},
         **{("lib", f"<TmN<N> as GnScalar>::{n}"): "taylor" for n in ("of", "is_positive", "sqrt")},
         ("lib", "<TmN<N> as Add>::add"): "taylor",
