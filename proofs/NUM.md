@@ -314,7 +314,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   The rows of `matrix` (2, 3, 4, 35) are complete: the lane `eigen` of that session, merge `6d63e6d`.
 - `sv_decompose`: on `num-svd950`, the contract has all steps from the matrix to `U`, `w` and `V`. On exact numbers they give `A = U diag(w) V^T` with
   orthonormal columns if each value converged (`factors_law`). Open: the rounding errors and the convergence. The present text here is the one before #950.
-- `ordered_solve`: the two storages refuse the same entries (`Marks.antt`). Open: that they have a solution for the same matrices, as the doc comment of `Dense`
+- `ordered_solve`: `specs/Halves.antt` says which entries each storage reads: `Band` reads the upper half, `Dense` reads the lower half, and `BlockNormal` reads a set that depends
+  on the owners. `BlockNormal` does not read an entry with a shared row and an inner column. `OneOfTwo` proves that no storage loses an entry of a caller who adds both halves.
+- `ordered_solve`: `Band` and `Dense` refuse the same entries (`Marks.antt`). `BlockNormal` also refuses a 0 outside the matrix; https://github.com/tangency-labs/scx/pull/1070 repairs this. Open: that they have a solution for the same matrices, as the doc comment of `Dense`
   says; 2,000,000 random cases show no difference. `places_law` gives the places of the coordinates in a patch, and `whole_law` says on exact numbers that the answer of `BlockNormal::solve`
   solves the full system. Open: a limit for the rounding, and an example that fulfils all conditions of `whole_law`. The law asks that the caller adds both
   halves of the matrix, as the doc comment of `Normal::add` does; `scx-make` (`patch/iso.rs`) does this. `Normal::solve` has no law for the whole call.
