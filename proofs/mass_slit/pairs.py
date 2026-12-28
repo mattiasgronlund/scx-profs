@@ -1,0 +1,208 @@
+# Written for solidcorex. Apache-2.0.
+"""What `compare_mass.py` compares of `mass_slit`: the strips of a face with a slit, at the commit of the SCX branch `mass-slit`."""
+from compare_mass import Const, Crate, Cut, Diff, Pair
+
+NAMED = "a pattern in the parameters is a name in Rattle, and the first lines of the body have the pattern"
+SURFACE = "the surface is any type with the functions of the trait"
+MODEL = "a face, its surface and the model of the two are one value in Rattle"
+FAIL = "no case of `MassError` but this one comes from the text here"
+BORROW = "Rust copies a handle of the face and the references of the curves. The model has the values themselves, and takes references"
+MEMO = "a function of the trait `Memo`: its promise is a premise"
+CRUDE = "the function `crude_value` of `mass_strip` has these lines"
+FORMULA = "the function `formula_value` has these lines (see its pair)"
+PAST = "the function `past_value` has these lines (see its pair)"
+HEAD = "a part of `strip_value` is a function in Rattle"
+END = "the end of the function of the part"
+WITHIN = "`strip_value` has this closure at the top"
+EVAL = "the function of `Evaluated` by its Rust name"
+TYPED = "Rattle needs the types for the contract of a closure"
+
+CRATE = Crate(
+    commit="ccb5e8e6ef",
+    rust={
+        "enclose": "crates/scx-mass/src/enclose.rs",
+        "tseries": "crates/scx-mass/src/tseries.rs",
+    },
+    rattle={"lib": "src/lib.rt"},
+    consts=(
+        Const("strip::STRIP_ORDER", "enclose", "lib"),
+        Const(
+            "slits::SMALL",
+            "tseries",
+            "lib",
+            "const SMALL: usize = len(SMALL_TOP + 1);",
+            "const SMALL: usize = 21;",
+            "`SMALL_TOP` is 4, and `len(5)` is 6 * 7 / 2",
+        ),
+    ),
+    pairs=(
+        *(Pair("enclose", n, "lib", f"slits::{n}") for n in ("of", "ends_too", "up", "mag", "padded", "axis_of")),
+        Pair("enclose", "Slits::read", "lib", "slits::Slits::read"),
+        Pair(
+            "enclose",
+            "Slits::met",
+            "lib",
+            "slits::Slits::met",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("[u, v]: [Ivl; 2]", "at: [Ivl; 2]", NAMED),
+                Diff("", "let [u, v] = at;", NAMED),
+                Diff("|(dir, x, y)| {", "|(dir, x, y): (Dir, Ivl, Ivl)| -> f64 {", "the types of a closure"),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "Slits::apart",
+            "lib",
+            "slits::Slits::apart",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("match dir { Dir::U => (x, y), Dir::V => (y, x), };", "{ match dir { Dir::U => (x, y), Dir::V => (y, x), } };", "a closure with a contract has a block"),
+                Diff("patch::eval(", "eval(", EVAL),
+            ),
+        ),
+        Pair("enclose", "Slits::at", "lib", "slits::Slits::at", (Diff("", "<Surface: Cut>", SURFACE),)),
+        Pair(
+            "enclose",
+            "Passed::over",
+            "lib",
+            "slits::Passed::over",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("(lo, hi): (f64, f64)", "range: (f64, f64)", NAMED),
+                Diff("", "let (lo, hi) = range;", NAMED),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "overrun",
+            "lib",
+            "slits::overrun",
+            (
+                Diff("", "<Surface: Cut>", SURFACE),
+                Diff("(u, v): (Ivl, Ivl)", "at: (Ivl, Ivl)", NAMED),
+                Diff("(du, dv): (Ivl, Ivl)", "by: (Ivl, Ivl)", NAMED),
+                Diff("", "let (u, v) = at; let (du, dv) = by;", NAMED),
+                Diff("patch::eval(", "eval(", EVAL),
+                Diff("patch::eval(", "eval(", EVAL),
+                Diff("|i, j|", "|i: usize, j: usize|", "Rattle needs the types for the contract of a closure"),
+            ),
+        ),
+        Pair(
+            "enclose",
+            "Engine::strip_value",
+            "lib",
+            "strip::strip_value",
+            (
+                Diff("", "<Surface: Cut + Lined, N: Spline, E, M: Memo<Surface, N, E>>", SURFACE),
+                Diff("&Set<'a>", "&Set<Surface, N, E>", "the same type parameters"),
+                Diff("&mut Memo<'a>", "&mut M", "the memory is any type with the functions of the trait `Memo`"),
+                Diff("(face, strip): (usize, usize)", "at: (usize, usize)", NAMED),
+                Diff("MassError", "PatchFail", FAIL),
+                Diff("", "let (face, strip) = at;", NAMED),
+                Diff("(f.face, f.weight)", "(&f.face, f.weight)", BORROW),
+                Diff("(st.pcurve, st.edge, ", "(&st.pcurve, &st.edge, ", BORROW),
+                Diff("knot_inside(target, t0, t1)", "memo.knot_inside(target, t0, t1)", MEMO),
+                Diff(".flatten().all(|x| x.is_finite())", ".all(|c| c.iter().all(|x| x.is_finite()))", "the same items in the same order"),
+                Diff(
+                    "let path = Piece { path: Path::Curve(pc), lo: t0, hi: t1, sign: 1.0 };",
+                    "",
+                    "`Memo::coeffs` of the model takes the curve: the other fields of the piece have no part in the coefficients",
+                ),
+                Diff("&path", "pc", "the same"),
+                Diff("(f.slits).read", "f.slits.read", "the parentheses have no effect"),
+                Diff("fc.surface()", "fc", MODEL),
+                Diff(Cut("let diff = |memo: &mut Memo<'a>", "norm(d.map(|x| x.at(k, 0)));", "b61592a6e34ee97c"), "", "only the closures `taylor` and `largest` use these two closures"),
+                Diff("moments(dl, dh, n)", "memo.moments(dl, dh, n)", "a function of the trait `Memo`: `mass_sum` has its proof"),
+                Diff(
+                    Cut("let h = Ivl::from(mag(dl).hi.max(mag(dh).hi));", "Ok((d0, d1)) };", "1c8ff0e181515b3a"),
+                    "",
+                    "the closures `taylor` and `largest` are functions of the trait `Memo`: their promises are premises",
+                ),
+                Diff("let within = |x: Ivl| either_way(x, w);", "", CRUDE),
+                Diff("|dir, x: Ivl, d: Ivl|", "|dir: Dir, x: Ivl, d: Ivl|", "a type"),
+                Diff("let far = if step.hi > 0.0 { Ivl::from(reach) + step } else { Ivl::from(reach) };", "", CRUDE),
+                Diff("largest(memo, boxed", "memo.largest(s, &f.slits, pc, target, boxed", MEMO),
+                Diff("largest(memo, Ivl::from(tm)", "memo.largest(s, &f.slits, pc, target, Ivl::from(tm)", MEMO),
+                Diff(
+                    "within(far * (gap * (cp + d1) + d0 * step * Ivl::from(hits / 2.0)))",
+                    "crude_value(step, reach, gap, cp, d0, d1, hits, w)",
+                    CRUDE,
+                ),
+                Diff("taylor(memo, &past.own)", "memo.taylor(s, pc, target, (t0, t1), n, &past.own)", MEMO),
+                Diff("let bound = within(far * gap * (cp + slope));", "", FORMULA),
+                Diff(
+                    """let at = (past.own.near(), set.flux);
+                    let part = if n < SMALL_TOP {
+                        Self::ruled_part::<SMALL>(memo, fc, (&path, target), (t0, t1), n, at)?
+                    } else {
+                        Self::ruled_part::<LEN>(memo, fc, (&path, target), (t0, t1), n, at)?
+                    };""",
+                    "let part = memo.ruled_part(s, pc, target, (t0, t1), n, past.own.near(), set.flux)?;",
+                    MEMO + ". The two branches are only for the room of the series",
+                ),
+                Diff("let mut value = if ruled.is_finite() { intersect(bound, ruled) } else { bound };", "let value = formula_value(step, reach, gap, cp, slope, ruled, w);", FORMULA),
+                Diff(
+                    """if past.off.hi != 0.0 || past.step.hi != 0.0 {
+                        let high = Ivl::from(reach) + past.off.hull(past.step);
+                        let (r, run) = (high, cp + slope + past.turn);
+                        let len = Ivl::from(t1) - Ivl::from(t0);
+                        let off = strays(past.off, past.turn, (past.step, hits), most, run, r, len);
+                        value = value + either_way(off, w);
+                    }""",
+                    "let value = past_value(value, &past, reach, cp, slope, most, (t0, t1), hits, w);",
+                    PAST,
+                ),
+            ),
+        ),
+        # The parts of `strip_value`
+        Pair(
+            "enclose",
+            "Engine::strip_value",
+            "lib",
+            "formula_value",
+            (
+                Diff(
+                    "",
+                    "fn formula_value(step: Ivl, reach: f64, gap: Ivl, cp: Ivl, slope: Ivl, ruled: Ivl, w: f64) -> Ivl { let within = |x: Ivl| either_way(x, w);"
+                    " let far = if step.hi > 0.0 { Ivl::from(reach) + step } else { Ivl::from(reach) };",
+                    HEAD + ". " + WITHIN + ", and `far` before the first bound",
+                ),
+                Diff(Cut("let ruled = if cell.depth == 0", "part * Ivl::from(-sense * w) };", "9ebc950cca52a3cf"), "", "`ruled` is an argument"),
+                Diff("let mut value =", "", "the function gives the value"),
+                Diff(";", "}", END),
+            ),
+            ("let bound = within(", "else { bound };"),
+        ),
+        Pair(
+            "enclose",
+            "Engine::strip_value",
+            "lib",
+            "past_value",
+            (
+                Diff(
+                    "",
+                    "fn past_value(value: Ivl, past: &Past, reach: f64, cp: Ivl, slope: Ivl, most: Ivl, ends: (f64, f64), hits: f64, w: f64) -> Ivl {"
+                    " let (t0, t1) = ends; let mut value = value;",
+                    HEAD,
+                ),
+                Diff("", "value }", END),
+            ),
+            ("if past.off.hi != 0.0 || past.step.hi != 0.0", "either_way(off, w); }"),
+        ),
+    ),
+    own={
+        "slits::FloatSteps": "the trait of `next_up` and `next_down`",
+        "slits::FloatSteps for Real": "`next_up` and `next_down` of `f64`, by its bits",
+        "slits::Cut": "a premise: what `cuts`, `long` and `net_of` tell",
+        "slits::cuts": "the function of `Cut` by its Rust name",
+        "slits::long": "the function of `Cut` by its Rust name",
+        "slits::patches": "the function of `Evaluated` by its Rust name",
+        "slits::eval": "the function of `Evaluated` by its Rust name",
+        "slits::rough": "the function of `Seamed` by its Rust name",
+        "slits::patch": "the functions of `Seamed` and of `Cut` by their Rust names",
+        "strip::crosses": "the function of `Lined` by its Rust name",
+        "strip::torn": "the function of `Lined` by its Rust name",
+        "strip::Memo": "a premise: the coefficients of the curves, and `largest`, `taylor` and `ruled_part`",
+    },
+)

@@ -20,6 +20,7 @@ means that a range is narrow: the whole line is always a correct answer.
 | `closed.rs` | `mass_closed` | the closed form for spheres, cylinders, cones and tori holds the double integral of the flux over a rectangle of angles (or heights), for any three stored axes. Not proved: that this is the integral over the rational parameters of `rect` and `rect_angles` | yes, `pairs.py` |
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | yes, `pairs.py` |
 | `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `speeds` and `cap_area`. The area that `seams` returns holds the sum of the bounds of all slits and corners; that this sum holds the flux over a face is not proved yet. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | yes, `pairs.py` |
+| `enclose.rs`: the strips of a face with a slit (`Slits`, `Passed`, `overrun`, `strip_value`) | `mass_slit` | the sum of the cells of a path holds the flux of the full strip, with the triangles at the common ends of the cells. This has open premises (see below) | yes, `pairs.py` |
 | `enclose.rs`: a span cell whose box passes a line | `mass_rim` | the value of `span` holds the weighted integral of the cell also where `rim` reads it by the formula of one patch. The premises are in one record at the top of `specs/Witness.antt`, with two examples that meet all of them. Also proved: to make the running sums new changes no cell | yes, `pairs.py` |
 | `breaks.rs`: `net_lines`; `enclose.rs`: `rough`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line that `net_lines` goes through is inside a part. That it goes through each copy of a knot is proved for a range at most 2^20 periods away, and a knot more than 2^-28 periods past the first one. For a surface that is not a net, nothing is said about its lines | yes, `pairs.py` |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | yes, `pairs.py` |
@@ -62,7 +63,20 @@ flux and that of the caps. `specs/Plaid.antt` has an example with two lines in e
 holes and the caps close together.
 
 **A known hole of the strips:** `path_law` adds the cells' own fluxes. If the path crosses a line whose two sides are apart exactly at the common end of
-two cells, and both boxes stop on the line, no cell has the triangle there. SCX #1030 does not repair this yet.
+two cells, and both boxes stop on the line, no cell has the triangle there. SCX #1030 does not repair this yet. The SCX branch `mass-slit` repairs it.
+
+`mass_slit` has the text of SCX commit `ccb5e8e6ef` of that branch. A closed net can have a gap between its end rows: a slit in the face. The theorems:
+
+- `specs/Path.antt`: the sum of the cells holds the flux of the full strip. At a common end, the left cell takes the step over the line of `u`, and the
+  right cell the step over the line of `v`. `specs/Witness.antt` has two cells whose common end is on the crossing of two open lines. The theorem
+  refuses the result 0 there, and the result with only one of the two triangles.
+- `specs/Taking.antt`: each way out of `strip_value` leaves such a cell. The premises are at the top of this file.
+- `specs/Reading.antt`: `read` keeps the parameter of the trim, and the box starts below the upper end of the face's range.
+- `specs/Gapped.antt` and `specs/Counted.antt`: `apart` bounds the distance of the two sides of a line, and `met` the sum over all lines of the box.
+- `specs/Ribbon.antt`: the flux through the slit over one piece of one line.
+
+**Open in `mass_slit`:** that `off` and `turn` of the new `overrun` bound the way to the surface (only its text is proved), the text of `Slits::of`,
+`cuts`, `told`, `long`, `gap_at`, `image_length`, `seams` and the reach of a strip, and that the flux through all slits comes into the range of the volume.
 
 `mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
 
