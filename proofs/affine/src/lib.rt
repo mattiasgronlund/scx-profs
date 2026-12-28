@@ -7,6 +7,7 @@
 #![targets("x86_64-linux")]
 
 use core::num::MaybeNan;
+use core::ops::{Add, Div, Mul, Sub};
 
 pub mod certified;
 
@@ -430,26 +431,62 @@ impl Affine {
 
     #[total]
     pub fn inverse(&self) -> Option<Self>
-        // The formula, or the verdict of `is_regular` for the ratio 0 that is not `Yes`. The test is relative to the
-        // size of the entries; `specs/Contracts.antt` says what it is.
+        // The formula, or the reason why there is none: the verdict of `is_regular` for the ratio 0 is not `Yes`, or an entry of
+        // the calculated map is not finite. `specs/Contracts.antt` says what it is.
         ensures formula { elim result [ | Some m ↦ specs.Inverted self.now m | None ↦ specs.NoInverse self.now ] }
     {
         if !self.is_regular(0.0).is_yes() {
             return None;
         }
-        let [a, b, c] = self.axes;
-        let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
-        let s = ONE / a.dot(bc);
+        let linear = if is_plain(&self.axes) {
+            let [a, b, c] = self.axes;
+            let (rows, s) = rows_of_inverse(a, b, c, ONE);
+            rows.map(
+                |v| -> Vec3
+                    ensures { result ≡ specs.times_each s.now v }
+                {
+                    v * s
+                },
+            )
+        } else {
+            self.inverse_wide()
+        };
+        let [p, q, r] = linear;
         let linear = Self::from_axes(
-            Vec3::new(bc.x, ca.x, ab.x) * s,
-            Vec3::new(bc.y, ca.y, ab.y) * s,
-            Vec3::new(bc.z, ca.z, ab.z) * s,
+            Vec3::new(p.x, q.x, r.x),
+            Vec3::new(p.y, q.y, r.y),
+            Vec3::new(p.z, q.z, r.z),
             Point3::ORIGIN,
         );
-        Some(Self {
+        let inverse = Self {
             shift: -linear.apply_vec(self.shift),
             ..linear
-        })
+        };
+        // every entry is a factor in the shift, so one not finite shows there
+        inverse.shift.is_finite().then_some(inverse)
+    }
+
+    /// The rows of the linear part of [`Affine::inverse`], from entries of any size.
+    #[total]
+    #[cold]
+    #[inline(never)]
+    fn inverse_wide(&self) -> [Vec3; 3]
+        ensures { result ≡ specs.list_of (specs.wide_rows self.now) }
+    {
+        let wide = |v: Vec3| -> Vec3<Wide>
+            ensures { result ≡ specs.each specs.to_wide v }
+        {
+            Vec3::from_array(v.to_array().map(|x| Wide::new(x, 0)))
+        };
+        let [a, b, c] = self.axes.map(wide);
+        let (rows, s) = rows_of_inverse(a, b, c, Wide::new(1.0, 0));
+        rows.map(
+            |v| -> Vec3
+                ensures { result ≡ specs.each (λ x. specs.double_of x s.now) v }
+            {
+                Vec3::from_array(v.to_array().map(|x| x.double_of_product(s)))
+            },
+        )
     }
 
     #[total]
@@ -727,7 +764,7 @@ impl Affine {
     }
 }
 
-impl core::ops::Mul for Affine {
+impl Mul for Affine {
     type Output = Self;
 
     ghost gives = { λ outer inner r. r ≡ specs.composed outer inner };
@@ -738,6 +775,133 @@ impl core::ops::Mul for Affine {
             axes: inner.axes.map(|a| self.apply_vec(a)),
             shift: self.apply_vec(inner.shift) + self.shift,
         }
+    }
+}
+
+/// Whether each entry other than 0 has a size in `[2^-128, 2^128]`.
+#[total]
+#[inline]
+fn is_plain(axes: &[Vec3; 3]) -> bool
+    ensures { result ≡ specs.plain_vectors axes.now }
+{
+    const LOW: Real = MaybeNan::new(f64::from_bits((1023 - 128) << 52));
+    const HIGH: Real = MaybeNan::new(f64::from_bits((1023 + 128) << 52));
+    let (mut least, mut most) = (ONE, ONE);
+    for x in axes.iter().flat_map(|v| v.to_array()) {
+        let size = x.abs();
+        most = if size > most { size } else { most };
+        let size = if size == 0.0 { ONE } else { size };
+        least = if size < least { size } else { least };
+    }
+    least >= LOW && most <= HIGH
+}
+
+/// The rows of cofactors of the map with the columns `a`, `b` and `c`, and `one` over its determinant.
+#[total]
+#[inline]
+fn rows_of_inverse<T>(a: Vec3<T>, b: Vec3<T>, c: Vec3<T>, one: T) -> ([Vec3<T>; 3], T)
+where
+    T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Div<Output = T>,
+    ensures { specs.GivesRows T-Add.gives T-Sub.gives T-Mul.gives T-Div.gives a b c one result }
+{
+    let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
+    ([bc, ca, ab], one / a.dot(bc))
+}
+
+/// The number `m 2^e`. `m` is 0 or not finite with `e` 0, or `|m|` is in `[1, 2)`.
+///
+/// Rust adds the exponents with `+`. The operators here have to be total for all exponents, so they wrap: `specs/WideRange.antt`
+/// has the proof that no sum of a map leaves the range.
+#[derive(Clone, Copy)]
+struct Wide {
+    m: Real,
+    e: i32,
+}
+
+impl Wide {
+    #[total]
+    fn new(x: Real, e: i32) -> Self
+        ensures { result ≡ specs.wide_new x e }
+    {
+        use fmath_dd::{exponent, scale};
+        if x == 0.0 || !x.is_finite() {
+            return Self { m: x, e: 0 };
+        }
+        let k = exponent(x);
+        Self {
+            m: scale(x, -k),
+            e: e.wrapping_add(k),
+        }
+    }
+
+    /// The product as a double, rounded once.
+    #[total]
+    fn double_of_product(self, o: Self) -> Real
+        ensures { result ≡ specs.double_of self o }
+    {
+        use fmath_dd::scale;
+        // both factors are exact, and one of them holds what the other's exponent cannot
+        let e = self.e.wrapping_add(o.e);
+        let near = e.clamp(-1022, 1023);
+        let far = (e - near).clamp(-1022, 1023);
+        scale(self.m, near) * scale(o.m, far)
+    }
+}
+
+impl Add for Wide {
+    type Output = Self;
+
+    ghost gives = { λ a b r. r ≡ specs.wide_sum a b };
+
+    #[total]
+    fn add(self, o: Self) -> Self {
+        if self.m == 0.0 && o.m != 0.0 {
+            return o;
+        }
+        if o.m == 0.0 && self.m != 0.0 {
+            return self;
+        }
+        // a term 2^200 times smaller moves no rounding, whatever its size
+        let e = self.e.max(o.e);
+        let at = |x: Self| -> Real
+            ensures { result ≡ specs.lined_up x e.now }
+        {
+            fmath_dd::scale(x.m, x.e.wrapping_sub(e).max(-200))
+        };
+        Self::new(at(self) + at(o), e)
+    }
+}
+
+impl Sub for Wide {
+    type Output = Self;
+
+    ghost gives = { λ a b r. r ≡ specs.wide_sum a (specs.wide_negated b) };
+
+    #[total]
+    fn sub(self, o: Self) -> Self {
+        self + Self { m: -o.m, e: o.e }
+    }
+}
+
+impl Mul for Wide {
+    type Output = Self;
+
+    ghost gives = { λ a b r. r ≡ specs.wide_product a b };
+
+    #[total]
+    fn mul(self, o: Self) -> Self {
+        Self::new(self.m * o.m, self.e.wrapping_add(o.e))
+    }
+}
+
+impl Div for Wide {
+    type Output = Self;
+
+    ghost gives = { λ a b r. r ≡ specs.wide_quotient a b };
+
+    #[total]
+    fn div(self, o: Self) -> Self {
+        Self::new(self.m / o.m, self.e.wrapping_sub(o.e))
     }
 }
 
