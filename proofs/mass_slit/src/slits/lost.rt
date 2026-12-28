@@ -2,13 +2,21 @@
 
 use core::num::MaybeNan;
 
+use interval::Ivl;
+use mass_series::Ser;
+use mass_strip::past::{Evaluated, Point2, norm};
+use mass_strip::past::seam::Seamed;
 use mass_strip::{Dir, ParamAxis};
 use ranges::ParamDomain;
 
 use super::cut::told;
-use super::{Cut, Real, patch};
+use super::{Cut, Real, SMALL, Slits, TWO, ZERO, eval, of, padded, patch, patches};
 
+ghost { from native.List use get_elem? };
 ghost { from std.List use List };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+ghost { from RattleFloats.Ieee use Float };
 
 /// The spans of a closed net that have no float on one of its moved copies, each as that copy's float
 /// of both its knots, in `[lo, hi]`, and the two knots on the net's own copy. Only spans up to `short` long are looked at.
@@ -63,4 +71,97 @@ where l >= 1, logic l,
         }
     }
     out
+}
+
+/// Bounds of the spans that have no float but one line's ([`Slits::lost`]).
+#[derive(Clone, Copy)]
+pub struct Lost {
+    /// How far the surface moves over them. No cell reads them, so the two sides of the line are
+    /// this far apart: a rounding where the net only has two knots near each other, and the height
+    /// of a wall that stands over them.
+    pub way: Ivl,
+    pub area: Ivl,
+    /// The surface's speed along the line: its rows there are these spans' ends.
+    pub along: Ivl,
+}
+
+impl Slits {
+    /// What the spans across `dir` that have no float but `c` ([`lost_spans`]) are at most over the
+    /// other parameter's range `y`. `None` where there are none.
+    #[partial]
+    pub fn lost<level l, Surface: Cut<l>>(&self, s: &Surface, dir: Dir, c: Real, y: Ivl) -> Option<Lost>
+    where l >= 1, logic l,
+        ensures { specs.LostBy (Surface-Evaluated.partials s.now) (Surface-Evaluated.Parts s.now) (specs.LostAs (Surface-Cut.net s.now) (Surface-Seamed.domain s.now)) (specs.pads_of self.now.slips) dir c y result }
+    {
+        let lost = |dir: Dir, x: Ivl| ensures { (slip : Float) × (get_elem? self.now.slips (specs.place_of dir) ≡ some slip) × specs.LostAs (Surface-Cut.net s.now) (Surface-Seamed.domain s.now) dir (x.lo, x.hi) (specs.twice_ slip) result } { lost_spans(s, dir, (x.lo, x.hi), TWO * of(self.slips, dir)) };
+        let across = lost(dir, Ivl::from(c));
+        if across.is_empty() {
+            return None;
+        }
+        let turned = |x: Ivl, y: Ivl| ensures { result ≡ specs.turned dir.now x y } {
+            match dir {
+                Dir::U => (x, y),
+                Dir::V => (y, x),
+            }
+        };
+        let (other, slip) = match dir {
+            Dir::U => (Dir::V, self.slips[1]),
+            Dir::V => (Dir::U, self.slips[0]),
+        };
+        let unread = Some(Lost {
+            way: Ivl::whole(),
+            area: Ivl::whole(),
+            along: Ivl::whole(),
+        });
+        let (u, v) = turned(Ivl::from(c), y);
+        let Some(parts) = patches(s, u, v) else {
+            return unread;
+        };
+        // The parts of `y`, each with the place that its formula is read at.
+        let mut along: Vec<(Ivl, Real)> = Vec::new();
+        for q in &parts {
+            let near = q.near();
+            along.push(match dir {
+                Dir::U => (padded(q.v, slip), near.y),
+                Dir::V => (padded(q.u, slip), near.x),
+            });
+        }
+        // A lost span is read on the net's own copy, by its own formula.
+        let own = |span: [Real; 2]| ensures { (span ≡ (result.0.lo ∷ (result.0.hi ∷ []))) × (result.1 ≡ result.0.lo) } {
+            let [a, b] = span;
+            (Ivl::new(a, b), a)
+        };
+        along.extend(lost(other, y).into_iter().map(|(_, span): (Real, [Real; 2])| own(span)));
+        let length = |x: Ivl| ensures { specs.LongAs x result } { Ivl::from(x.hi) - Ivl::from(x.lo) };
+        let (mut way, mut area, mut slowest) = (Ivl::from(ZERO), Ivl::from(ZERO), Ivl::from(ZERO));
+        for (_, span) in across {
+            let (x, at) = own(span);
+            let mut fastest = Ivl::from(ZERO);
+            for &(y, beside) in &along {
+                let (u, v) = turned(x, y);
+                let near = match dir {
+                    Dir::U => Point2::new(at, beside),
+                    Dir::V => Point2::new(beside, at),
+                };
+                let (us, vs) = (Ser::<SMALL>::var_t(u, 1), Ser::var_s(v, 1));
+                let Ok(p) = eval(s, &us, &vs, near) else {
+                    return unread;
+                };
+                let speeds = (norm(p.map(|c| c.at(1, 0))), norm(p.map(|c| c.at(0, 1))));
+                let (fast, slow) = match dir {
+                    Dir::U => speeds,
+                    Dir::V => (speeds.1, speeds.0),
+                };
+                fastest = fastest.hull(fast);
+                slowest = slowest.hull(slow);
+                area = area + length(x) * fast * slow * length(y);
+            }
+            way = way + length(x) * fastest;
+        }
+        Some(Lost {
+            way,
+            area,
+            along: slowest,
+        })
+    }
 }
