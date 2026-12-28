@@ -1,0 +1,184 @@
+-- `PartsOf` for a part of a value: if a map `f` takes each operation of `T` to the operation of `S`, it takes the pieces of a
+-- range of `T` to the pieces of its part.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.knots.types use Approach, KnotVector
+from Rattle.nurbs_parts.specs.Homes use along
+from Rattle.nurbs_parts.specs.Parts use Between, Comes, Copies, Copy, Cuts, InPeriod, Includes, Long, Meets, Nothing, Part, PartsOf, Reads, Taken
+from Rattle.nurbs_parts.specs.Pieces use IsPiece, PiecesOf
+from Rattle.nurbs_parts.specs.Together use All, Closed, Has, Kept, Touch
+from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
+from Rattle.ranges.types use Extent1d
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use None, Option, Some
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {T S : Type 0} (f : T → S) where
+  -- The pieces, each with the part of its range
+  abbrev pub image : List (ℕ × T) → List (ℕ × S)
+  image [] = []
+  image (p ∷ out) = (p.0, f p.1) ∷ image out
+
+  abbrev pub image_of : Option (List (ℕ × T)) → Option (List (ℕ × S))
+  image_of None = None
+  image_of (Some out) = Some (image out)
+
+  pub to_image : (out : List (ℕ × T)) (k : ℕ) (p : ℕ × T) → HasAt out k p → HasAt (image out) k (p.0, f p.1)
+  to_image [] k p has = absurd (grind (has))
+  to_image (q ∷ out) zero p has = let is : q ≡ p = grind (has) in subst (λ (p : ℕ × T). HasAt (image (q ∷ out)) zero (p.0, f p.1)) is refl
+  to_image (q ∷ out) (suc k) p has = to_image out k p has
+
+  pub from_image : (out : List (ℕ × T)) (k : ℕ) (q : ℕ × S) → HasAt (image out) k q → (p : ℕ × T) × HasAt out k p × ((p.0, f p.1) ≡ q)
+  from_image [] k q has = absurd (grind (has))
+  from_image (p ∷ out) zero q has = (p, refl, grind (has))
+  from_image (p ∷ out) (suc k) q has = from_image out k q has
+
+  mod _ (has_ends : T → Float × Float → Type 0) (clips : T → Float → Float → T → Type 0) (joined : T → T → T → Type 0)
+      (has_ends' : S → Float × Float → Type 0) (clips' : S → Float → Float → S → Type 0) (joined' : S → S → S → Type 0)
+      (ends_at : (t : T) (e : Float × Float) → has_ends t e → has_ends' (f t) e)
+      (clips_at : (t : T) (lo hi : Float) (r : T) → clips t lo hi r → clips' (f t) lo hi (f r))
+      (joins_at : (x y r : T) → joined x y r → joined' (f x) (f y) (f r)) where
+    pub pieces_part : (degree : ℕ) (knots : List Float) (domain : Extent1d) (u : T) (side : Approach) (r : Option (List (ℕ × T)))
+        → PiecesOf has_ends clips degree knots domain u side r → PiecesOf has_ends' clips' degree knots domain (f u) side (image_of r)
+    pieces_part degree knots domain u side None (e, ends, tells) = (e, ends_at u e ends, tells)
+    pieces_part degree knots domain u side (Some out) (e, ends, (order, inl (one, (i, span, is)))) =
+        (e, ends_at u e ends, (order, inl (one, (i, span, ap image is))))
+    pieces_part degree knots domain u side (Some out) (e, ends, (order, inr (less, (first, last, ordered, low, high, (each, all))))) =
+        (e, ends_at u e ends, (order, inr (less, (first, last, ordered, low, high,
+          ( (λ k q has. let (p, at, is) = from_image out k q has in
+              let (a, b, wide, clipped) = each k p at in
+              subst (IsPiece clips' knots domain (f u) first last) is (a, b, wide, clips_at u _ _ p.1 clipped))
+          , λ i from to wide. let (k, part, at) = all i from to wide in (k, f part, to_image out k (i, part) at) )))))
+
+    touch_part : (x u : T) → Touch has_ends joined x u → Touch has_ends' joined' (f x) (f u)
+    touch_part x u (e, g, one, two, a, b) = (e, g, ends_at x e one, ends_at u g two, a, b)
+
+    all_part : (P : ℕ → S → Type 0) (out : List (ℕ × T)) → All (λ i x. P i (f x)) out → All P (image out)
+    all_part P out all k q has = let (p, at, is) = from_image out k q has in subst (λ (q : ℕ × S). P q.0 q.1) is (all k p at)
+
+    all_whole : (P : ℕ → S → Type 0) (out : List (ℕ × T)) → All P (image out) → All (λ i x. P i (f x)) out
+    all_whole P out all k p has = all k (p.0, f p.1) (to_image out k p has)
+
+    closed_part : (P : ℕ → S → Type 0) → Closed has_ends' joined' P → Closed has_ends joined (λ i x. P i (f x))
+    closed_part P closed i x u r one two touch made = closed i (f x) (f u) (f r) one two (touch_part x u touch) (joins_at x u r made)
+
+    kept_part : (Q : S → Type 0) → Kept has_ends' joined' Q → Kept has_ends joined (λ x. Q (f x))
+    kept_part Q kept x u r which touch made = kept (f x) (f u) (f r) which (touch_part x u touch) (joins_at x u r made)
+
+    has_part : (Q : S → Type 0) (i : ℕ) (out : List (ℕ × T)) → Has (λ x. Q (f x)) i out → Has Q i (image out)
+    has_part Q i out (k, x, at, q) = (k, f x, to_image out k (i, x) at, q)
+
+    has_whole : (Q : S → Type 0) (i : ℕ) (out : List (ℕ × T)) → Has Q i (image out) → Has (λ x. Q (f x)) i out
+    has_whole Q i out (k, y, at, q) =
+        let (p, at, is) = from_image out k (i, y) at in
+        (k, p.1, subst (λ n. HasAt out k (n, p.1)) (ap (λ (q : ℕ × S). q.0) is) at, subst Q (sym (ap (λ (q : ℕ × S). q.1) is)) q)
+
+    mod _ (At : Float → T → Type 1) (At' : Float → S → Type 1) (at_at : (to : Float) (r : T) → At to r → At' to (f r))
+        (kv : KnotVector) (side : Approach) where
+      cuts_part : (u : T) (more : List (ℕ × T)) → Cuts has_ends clips joined At kv side u more → Cuts has_ends' clips' joined' At' kv side (f u) (image more)
+      cuts_part u more = pieces_part kv.degree kv.knots kv.domain u side (Some more)
+
+      between_part : (from to : Float) (u : T) → Between has_ends clips joined At kv side from to u → Between has_ends' clips' joined' At' kv side from to (f u)
+      between_part from to u (x, y, one, two, made) = (f x, f y, at_at from x one, at_at to y two, joins_at x y u made)
+
+      comes_part : (Source : T → Type 1) (Source' : S → Type 1) → ((u : T) → Source u → Source' (f u)) → (out : List (ℕ × T))
+          → Comes has_ends clips joined At kv side Source out → Comes has_ends' clips' joined' At' kv side Source' (image out)
+      comes_part Source Source' source_at out comes P closed each =
+          all_part P out (comes (λ i x. P i (f x)) (closed_part P closed)
+            (λ u more source cuts. all_whole P more (each (f u) (image more) (source_at u source) (cuts_part u more cuts))))
+
+      includes_part : (out : List (ℕ × T)) (u : T) → Includes has_ends clips joined At kv side out u → Includes has_ends' clips' joined' At' kv side (image out) (f u)
+      includes_part out u (more, cuts, held) =
+          (image more, cuts_part u more cuts, λ Q kept i has. has_part Q i out (held (λ x. Q (f x)) (kept_part Q kept) i (has_whole Q i more has)))
+
+      part_part : (p : Float) (u : T) → Part has_ends clips joined At kv side p u → Part has_ends' clips' joined' At' kv side p (f u)
+      part_part p u (w, l, h, clipped, limits) = (f w, l, h, clips_at w l h u clipped, limits)
+
+      reads_part : (p from to : Float) (Now : T → Type 0) (Now' : S → Type 0) → ((u : T) → Now u → Now' (f u)) → (u : T)
+          → Reads has_ends clips joined At kv side p from to Now u → Reads has_ends' clips' joined' At' kv side p from to Now' (f u)
+      reads_part p from to Now Now' now_at u (inl which) = inl (record { lower = elim which.lower [ | inl part ↦ inl (part_part p u part) | inr now ↦ inr (now_at u now) ] })
+      reads_part p from to Now Now' now_at u (inr (x, y, X, Y, between)) = inr (x, y, X, Y, between_part x y u between)
+
+      meets_part : (l h : Float) (w u : T) → Meets has_ends clips joined At kv side l h w u → Meets has_ends' clips' joined' At' kv side l h (f w) (f u)
+      meets_part l h w u (e, ends, a, b, clipped) = (e, ends_at w e ends, a, b, clips_at w l h u clipped)
+
+      mod _ (moved : Float → T → Type 1) (moved' : Float → S → Type 1) (moved_at : (k : Float) (m : T) → moved k m → moved' k (f m)) where
+        copy_part : (out : List (ℕ × T)) (k : Float) (part : Float × Float) → Copy has_ends clips joined At kv side moved out k part
+            → Copy has_ends' clips' joined' At' kv side moved' (image out) k part
+        copy_part out k part (m, e, is, ends, holds) =
+            (f m, e, moved_at k m is, ends_at m e ends, λ low high.
+              let (u, clipped, has) = holds low high in (f u, clips_at m part.0 part.1 u clipped, includes_part out u has))
+
+        copies_part : (p lo hi : Float) (out : List (ℕ × T)) → Copies has_ends clips joined At kv side moved p lo hi out
+            → Copies has_ends' clips' joined' At' kv side moved' p lo hi (image out)
+        copies_part p lo hi out (k, parts, turns, wrapped, each) = (k, parts, turns, wrapped, λ i n part a b. copy_part out n part (each i n part a b))
+
+        between_all : (from to : Float) (out : List (ℕ × T))
+            → ((u : T) × Between has_ends clips joined At kv side from to u × Includes has_ends clips joined At kv side out u)
+            → ((u : S) × Between has_ends' clips' joined' At' kv side from to u × Includes has_ends' clips' joined' At' kv side (image out) u)
+        between_all from to out (u, between, has) = (f u, between_part from to u between, includes_part out u has)
+
+        long_part : (t : T) (p lo hi from to : Float) (out : List (ℕ × T)) → Long has_ends clips joined At kv side moved t p lo hi from to out
+            → Long has_ends' clips' joined' At' kv side moved' (f t) p lo hi from to (image out)
+        long_part t p lo hi from to out (comes, which, copies) =
+            ( comes_part _ _ (reads_part p from to (InPeriod has_ends clips joined At kv side t p lo hi) (InPeriod has_ends' clips' joined' At' kv side (f t) p lo hi)
+                (λ u (is, inside). (ap f is, inside))) out comes
+            , elim which [
+                | inl (long, all) ↦ inl (long, between_all kv.domain.min kv.domain.max out all)
+                | inr (inl (short, on, all)) ↦ inr (inl (short, on, between_all from to out all))
+                | inr (inr (short, on, one, two)) ↦ inr (inr (short, on, between_all from kv.domain.max out one, between_all kv.domain.min to out two))
+              ]
+            , λ short. elim (copies short) [
+                | inl copies ↦ inl (copies_part p lo hi out copies)
+                | inr (inside, has) ↦ inr (inside, includes_part out t has)
+              ] )
+
+        taken_part : (t : T) (p lo from to : Float) (u : T) → Taken has_ends clips joined At kv side moved t p lo from to u
+            → Taken has_ends' clips' joined' At' kv side moved' (f t) p lo from to (f u)
+        taken_part t p lo from to u (inl is) = inl (record { lower = ap f is.lower })
+        taken_part t p lo from to u (inr (inl meets)) = inr (inl (record { lower = meets_part _ _ t u meets.lower }))
+        taken_part t p lo from to u (inr (inr (inl (k, n, m, part, turns, count, is, inside, meets)))) =
+            inr (inr (inl (k, n, f m, part, turns, count, moved_at n m is, inside, meets_part part.0 part.1 m u meets)))
+        taken_part t p lo from to u (inr (inr (inr (x, y, X, Y, between)))) = inr (inr (inr (x, y, X, Y, between_part x y u between)))
+
+    mod _ (moves : T → Float → Float → T → Type 1) (copied : Float → T → Float → T → Type 1)
+        (moves' : S → Float → Float → S → Type 1) (copied' : Float → S → Float → S → Type 1)
+        (moves_at : (t : T) (from to : Float) (r : T) → moves t from to r → moves' (f t) from to (f r))
+        (copied_at : (p : Float) (t : T) (k : Float) (m : T) → copied p t k m → copied' p (f t) k (f m))
+        (s : NurbsSurface) (axis : ParamAxis) (t : T) (side : Approach) where
+      -- The part of what `parts` gives for `t` is what `parts` gives for the part of `t`.
+      pub parts_part : (r : Option (List (ℕ × T))) → PartsOf has_ends clips joined moves copied s axis t side r
+          → PartsOf has_ends' clips' joined' moves' copied' s axis (f t) side (image_of r)
+      parts_part None gives = elim gives [
+            | inl none ↦ inl (record { lower = nothing t none.lower })
+            | inr (p, e, is, ends, which) ↦ inr (p, e, is, ends_at t e ends, elim which [
+                | inl (same, (u, moved, none)) ↦ inl (same, (f u, moves_at t _ _ u moved, nothing u none))
+                | inr (differ, outside, which) ↦ inr (differ, outside, elim which [
+                    | inl far ↦ inl far
+                    | inr (u, taken, none) ↦ inr (f u,
+                        taken_part (moves t e.0) (moves' (f t) e.0) (moves_at t e.0) (along s axis) side (copied p t) (copied' p (f t)) (copied_at p t)
+                          t p e.0 _ _ u taken, nothing u none)
+                  ])
+              ])
+          ]
+        where
+          nothing : (u : T) → PiecesOf has_ends clips (along s axis).degree (along s axis).knots (along s axis).domain u side None
+              → PiecesOf has_ends' clips' (along s axis).degree (along s axis).knots (along s axis).domain (f u) side None
+          nothing u = pieces_part (along s axis).degree (along s axis).knots (along s axis).domain u side None
+      parts_part (Some out) gives = elim gives [
+            | inl (none, whole) ↦ inl (none, whole_part t whole)
+            | inr (p, e, is, ends, which) ↦ inr (p, e, is, ends_at t e ends, elim which [
+                | inl (same, home_is, whole) ↦ inl (same, home_is, whole_part t whole)
+                | inr (inl (same, home_is, (u, moved, whole))) ↦ inr (inl (same, home_is, (f u, moves_at t _ _ u moved, whole_part u whole)))
+                | inr (inr (inl (differ, inside, whole))) ↦ inr (inr (inl (differ, inside, whole_part t whole)))
+                | inr (inr (inr (differ, outside, near, long))) ↦ inr (inr (inr (differ, outside, near,
+                    long_part (moves t e.0) (moves' (f t) e.0) (moves_at t e.0) (along s axis) side (copied p t) (copied' p (f t)) (copied_at p t)
+                      t p e.0 e.1 _ _ out long)))
+              ])
+          ]
+        where
+          whole_part : (u : T) → PiecesOf has_ends clips (along s axis).degree (along s axis).knots (along s axis).domain u side (Some out)
+              → PiecesOf has_ends' clips' (along s axis).degree (along s axis).knots (along s axis).domain (f u) side (Some (image out))
+          whole_part u = pieces_part (along s axis).degree (along s axis).knots (along s axis).domain u side (Some out)
