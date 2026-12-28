@@ -6,7 +6,7 @@ the parts below, and each crate builds with no open goal.
 
 The Rust text is that of SCX commit `3c5dafa1b9`, but for the crates that are about repairs. The repairs are pull requests that are not in SCX
 `main` yet: `mass_closed` is about SCX #962, `mass_slivers` about SCX #1020, `mass_joins` about SCX #1020 and #1029, and `mass_strip` and `mass_patch`
-about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. `mass_cuts` is about SCX commit
+about SCX #1030. `mass_slit` and `mass_slit_whole` are about SCX commit `ccb5e8e6ef`, the repair for a net with a slit. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. `mass_cuts` is about SCX commit
 `ccb5e8e6ef`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a closed net. The file `pairs.py` of a crate has the commit.
 
 An agent that did not write the proofs has looked for contracts that say less than their text. It repaired three clauses. "Proved" here never
@@ -21,6 +21,7 @@ means that a range is narrow: the whole line is always a correct answer.
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | yes, `pairs.py` |
 | `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `speeds` and `cap_area`. The area that `seams` returns holds the sum of the bounds of all slits and corners; that this sum holds the flux over a face is not proved yet. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | yes, `pairs.py` |
 | `enclose.rs`: the strips of a face with a slit (`Slits`, `Passed`, `overrun`, `strip_value`) | `mass_slit` | the sum of the cells of a path holds the flux of the full strip, with the triangles at the common ends of the cells. This has open premises (see below) | yes, `pairs.py` |
+| `enclose.rs`: the sum over the faces (`prepare`, `caps_bound`, `total`, and the caps in `walk` and `walk_loop`) | `mass_slit_whole` | the range of the volume holds the flux through all caps, slits and holes of all faces, the values of the faces taken whole, and one number for each cell. It also has one theorem each for a cell, a strip and the slits of a face, with the premises that no proof gives (see below) | yes, `pairs.py` |
 | `enclose.rs`: a span cell whose box passes a line | `mass_rim` | the value of `span` holds the weighted integral of the cell also where `rim` reads it by the formula of one patch. The premises are in one record at the top of `specs/Witness.antt`, with two examples that meet all of them. Also proved: to make the running sums new changes no cell | yes, `pairs.py` |
 | `breaks.rs`: `told` and `net_lines`; `enclose.rs`: `rough`, `long`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line of any copy of the net is inside a part (see below). For a surface that is not a net, nothing is said about its lines | yes, `pairs.py` |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | yes, `pairs.py` |
@@ -91,18 +92,38 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
   holds the box of the loops, and the end of each join of each loop.
 - `specs/FaceWay.antt` and `specs/FaceOutline.antt`: `gap_at` and `image_length` count the step at each cut. `specs/FaceReach.antt` has the reach of a strip.
 
-The contracts have the text of `cuts` and `long` of the code, not a premise in their place. The functions that call `cuts` have no proof that they end.
+The contracts have the text of `cuts` and `long` of the code, not a premise in their place. The functions that call `cuts` are partial in Rattle.
+`specs/WholeEnds.antt` of `mass_slit_whole` has the list of all loops, and the proof that the two walks over the copies end where `told` accepts the range.
 
-**Open in `mass_slit`:**
+`mass_slit_whole` joins these parts. Each theorem has one record of premises, with the reasons at the top of its file:
 
-- No theorem makes all premises of a cell, or of `seams_hold`, from the theorems of the `Link` and `Face` files. The path, its flux, `patch::eval`,
-  `taylor`, `largest` and the end rows of the net (`cut_gap`) stay premises.
-- `patches` tests a box without the two floats beside it, and `met` with them. For a box of nearly 64 periods the list of the lines is a premise. For a
-  longer range, the numbers of the copies in the range are a premise.
+- `specs/WholeCell.antt`: `cell_whole`, for one cell. `specs/WholeStrip.antt`: `strip_whole`, for one strip. The sum of the cells holds the flux of the full
+  strip, with a triangle at each line that the trim crosses.
+- `specs/WholeFace.antt`: `seams_whole`, for the slits and the holes of one face, also of 64 periods or more.
+- `specs/Volume.antt`: the contract of `prepare`. `caps` holds the flux through the caps, the slits and the holes of all faces, plus the values of the faces that
+  are taken whole. `specs/Refused.antt` has the results that it refuses.
+- `specs/WholeVolume.antt`: `volume_whole`. The result of `total` holds the sum of these fluxes and of the share of each cell.
+- `specs/ExampleStrip.antt`, `specs/ExampleFace.antt` and `specs/ExampleVolume.antt`: one face on a closed net with a gap of 2 meets all premises of the
+  three theorems. Its cut is inside the face, has a pad, and is crossed by the trim. The theorems refuse 0 and the value without the slit.
+
+The assembly found two premises of `mass_slit` that no input meets, and they are repaired: `only` in `specs/LinkRead.antt` was also about a NaN, and `seen` in
+`specs/FaceSewn.antt` asked for the same patches in each box about a line.
+
+**Open in `mass_slit` and `mass_slit_whole`:**
+
+- These stay premises: the path of the trim and of the edge, its crossings and its flux; `patch::eval`, `taylor`, `ruled_part` and `largest`; the end rows of the
+  net (`cut_gap`), and that a net has no gap at an inner knot. The last one is not true at a knot of the multiplicity `degree + 1`.
+- `patches` tests a box without the two floats beside it, and `met` with them. For a box of nearly 64 periods nothing is proved. A cell of a face of 64 periods or
+  more is not covered. For the slits of such a face, the places of the rows and of the line on each copy are a premise.
 - SCX does not test `KnotsApart`: two different knots can become one float on a copy of the net. `specs/FaceCount.antt` has an input with a wrong volume.
-- A line exactly on an end of the range of the face is not covered by `specs/LinkPad.antt`, and neither is a face of 64 periods or more.
-- `loop_joins` is a premise, and so is the start of each join in the box of the loops.
-- No proof shows that the flux through all slits of all faces comes into the range of the volume.
+  `Stays` in `specs/LinkCopy.antt` is a part of it.
+- A line exactly on an end of the range of the face is not covered.
+- For a face strictly inside the own copy of its net, `slip` gives the pad 0. That no line of another copy is in its range is a premise.
+- `loop_joins` is a premise, and so is the start of each join in the box of the loops. That a cap has at most the area of the square of half its outline is one too.
+- `change_set` has the same lines as `prepare` for the faces that an operation changes. `pairs.py` does not compare them.
+- The examples do not show that the contracts permit some finite answer for them, and none has a hole or a face of 64 periods or more. `specs/FaceCrossing.antt`
+  and `specs/FaceWitness.antt` of `mass_slit` have these two for `seams_hold`.
+- That the faces, the strips, the slits, the holes and the caps close together is not proved. So no theorem names the volume of a body.
 
 `mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
 
