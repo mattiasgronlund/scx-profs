@@ -1,14 +1,15 @@
 # Proofs of `scx-algo`: state
 
-The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-landed3`
-of SCX, which is not public. It contains the public `main` up to `9a0694406f`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
+The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` that it calls. The Rust text is that of the branch `algo-landed4`
+of SCX, which is not public. It contains the public `main` up to `8e6aa1924a`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
 
 - `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
 - `scx-num`: `predicates.rs` (SCX PR #877, a draft, has this text), and `Expansion::pow2` in `expansion.rs`, which has an assert and a wrapping addition.
 
-All other files of the two crates have the text of `9a0694406f`.
+All other files of the two crates have the text of `8e6aa1924a`.
 
-The comparison agrees with this text for each of the 77 units. The last part of this file says what this means, and which functions the program does not accept.
+Two units do not follow this text yet: `hash_table` (SCX #917) and `cdt` (SCX #1032). They are proofs of the text before these changes.
+The comparison agrees with this text for each of the other units. The last part of this file says what this means, and which functions the program does not accept.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py` or in `proofs/units.py`.
 `python3 proofs/compare.py` alone needs no other repository.
@@ -31,7 +32,8 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `trig`, `taylor` | `trig`, `taylor` | proved |
 | `matrix` | `matrix` | proved for the solvers that `scx-algo` calls; no error bounds. `NUM.md` has the state of the other functions |
 | `certified` | in `bernstein` | proved |
-| `predicates`, `expansion`, `eft`, `fmath` | several | proved: a result of `add`, `sub`, `mul` and `difference` has a last term that is not too large against its total, so `approx`, `quotient` and `enclosure` have a bound. A product is exact while its exponents stay in the range of `i32`: this is proved for operands with exponents up to 2^25 |
+| `predicates`, `expansion`, `eft`, `fmath` | several | proved: a result of `add`, `sub`, `mul` and `difference` has a last term that is not too large against its total, so `approx`, `quotient` and `enclosure` have a bound. A product is exact while its exponents stay in the range of `i32`: this is proved for operands with exponents up to 2^25. `dot3`, `cross3`, `add3`, `sub3`, `scale3` and `difference3` give the exact coordinates. `two_sum_error` gives the exact error of a rounded sum for operands up to 2^1014, and a NaN when the sum is not finite |
+| `binomial` | `binomial` | proved: an entry is exact up to row 56. Up to row 1024 it is finite, it is the rounded sum of its two parents, and it is at most `n` roundings away from the exact number. It is 0 past the end of a row and past row 1024. `binomials` has the same entries |
 | `fmath::unit2`, `round_or`, `round_ball_or`, `round_scaled_or` | `fmath_unit` | proved: each component of `unit2` is the nearest float. The three others give the rounded value where the fast test settles it, or else the value of the slow path |
 
 ## Modules of `scx-algo`
@@ -43,7 +45,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `error` | `errors` | proved: see the first table |
 | `executor` | `executor` | proved: `Scoped` calls each item, and `map` gives the values in index order; open: `Scoped::scope` ends (`std::thread::scope` is partial in the library), `map` with a `&dyn Executor` is not `None` for at least one item (for no item it is proved), and when `map` panics (the contract permits a panic for each input) |
 | `polynomial` | `polynomial` | proved, but the order of the roots of `solve_cubic` and `solve_quartic` has conditions. For a quadratic, no root of the scaled polynomial is lost, for moderate coefficients. Where the computed value at the critical point counts as 0, the result is this one place, also for two roots that are very near to each other or for none. For a cubic, and for the derivative of a quartic, the exact slope is near 0 at each computed critical point, for moderate coefficients. This gives no distance to the exact critical point. For a cubic with moderate coefficients, no root between two clear critical points is lost. For a quartic this needs one more condition on the two samples (`IsJoined`), and it is open when this condition is true. Each finished search ends in a bracket with the exact signs of p at its ends. The clause `near` of `newton` was to say that an exact root is near the result, but its present form says nothing: it lets the proof select an infinite place. The same fault is in `IsCarried`, the clause on the polynomial before the scaling. A repair is in work. Open: the other parts of the line for a cubic, a quartic (for the present text, "no lost root" is false: see below), and searches that are not finished |
-| `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. `bernstein_roots` leaves a piece undecided only at a limit of `RootLimits`. For the polynomial zero, it gives the two ends of the interval and `isolated: true`. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor |
+| `bernstein` | `bernstein` | proved: the operations have a meaning for the exact polynomial. `bernstein_roots` leaves a piece undecided only at a limit of `RootLimits`. For the polynomial zero, it gives the two ends of the interval and `isolated: true`. The bound of `Bounded::add_scaled` has a condition, because it is false for a very large factor. The binomials come from the crate `binomial` |
 | `ode` | `ode` | proved, for the target `x86_64-linux`: the contract gives each step, each error and the sum of the steps. Open: a bound for the distance from the result to the exact integral |
 | `local_solve1d` | `local_solve1d` | proved; `Best` is the last sample of the iteration, or the end of a bisection between two values of different signs, and the contract says why the iteration stopped. The last call of a search is near an end of its bracket or one step from the result. A queue of `IterQueue1d::try_new` has at most 2^27 slots. A `Root` is a sample that converged or has a small value, or the end of a bisection. Only a search and the bisection of an oscillation can give a `Root` with a large value. The two last samples of a bisection are near its result. Newton's method makes no call at a NaN: for finite values in a bounded or periodic domain. On a half line and in the unbounded domain, the values must be at most 2^900 at each parameter of at most 2^1000, or each step of the run must stay below 2^1000 (`step_by_step`). The last condition is about the run only, thus it is true for `t - 0.5`. The clause `no_nan_search` says the same for `Minimize` and `Maximize`, if `max_iter * desired_accuracy` is below 1. `step_by_step` permits a larger product, for example each accuracy up to 2^808 with 100 iterations in [0, 1]. The last call of `solve_by_brent` is at most one stride from the result, when `b` is between `a` and `c`. Open: `Minimize` or `Maximize` with a product of 1 or more and a very large number of iterations (above 501 in [0, 1]). For a step without a limit, the promise is false (see below) |
 | `point_grid` | `point_grid` | proved |

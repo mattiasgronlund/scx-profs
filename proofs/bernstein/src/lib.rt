@@ -9,6 +9,8 @@ use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use std::borrow::Cow;
 
+pub use binomial::binomial;
+use binomial::{COMMON_MAX_ROW, MAX_ROW, binomials};
 use errors::{Invalid, NumError, Result};
 use vectors::Vec3;
 
@@ -20,7 +22,6 @@ const TWO: Real = 2.0;
 const HALF: Real = 0.5;
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
 const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
-const NAN: Real = MaybeNan::new(f64::NAN);
 const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
 
 pub const OP: &str = "offset::construction::bernstein";
@@ -28,6 +29,11 @@ pub const OP: &str = "offset::construction::bernstein";
 pub const MAX_DEGREE: usize = 128;
 
 pub const MAX_WIDE_DEGREE: usize = 512;
+
+// The tables of binomials hold the products of two polynomials of the largest degrees.
+const _: () = assert!(
+    2 * MAX_DEGREE <= COMMON_MAX_ROW && 2 * MAX_WIDE_DEGREE <= MAX_ROW
+);
 
 pub const UNIT: Real = MaybeNan::new(f64::EPSILON * 0.5);
 
@@ -44,97 +50,6 @@ const fn invalid(reason: Invalid) -> NumError
     ensures { specs.Refuses reason result }
 {
     NumError::invalid_input(OP, reason)
-}
-
-/// Pascal's triangle from row `from` up to row `to`, each row from the one before.
-#[total]
-fn pascal_rows(from: &[Real], count: usize) -> Vec<Vec<Real>>
-    ensures { result ≡ specs.rows_from from.now count }
-{
-    let mut rows: Vec<Vec<Real>> = Vec::with_capacity(count);
-    let mut row = from.to_vec();
-    for _ in 0..count {
-        let next: Vec<Real> = core::iter::once(ONE)
-            .chain(row.windows(2).map(|w| match *w {
-                [a, b] => a + b,
-                _ => ZERO,
-            }))
-            .chain(core::iter::once(ONE))
-            .collect();
-        rows.push(row);
-        row = next;
-    }
-    rows
-}
-
-/// Pascal's triangle up to row `2 * MAX_DEGREE`, built once.
-#[total]
-fn pascal() -> &'static [Vec<Real>]
-    ensures { result.now ≡ specs.common }
-{
-    pascal_rows(&[ONE], 2 * MAX_DEGREE + 1).leak()
-}
-
-/// Its rows past `2 * MAX_DEGREE` up to `2 * MAX_WIDE_DEGREE`, built once on the first wide
-/// binomial (only the wide products read them; the common table stays as small as before).
-#[total]
-fn pascal_wide() -> &'static [Vec<Real>]
-    ensures { result.now ≡ specs.wide }
-{
-    let last = pascal().last().map_or(&[ONE][..], Vec::as_slice);
-    let mut rows = pascal_rows(last, 2 * (MAX_WIDE_DEGREE - MAX_DEGREE) + 1);
-    // the first is the common table's last
-    rows.remove(0);
-    rows.leak()
-}
-
-/// `C(n, k)` as `f64`, for `n <= 2 * MAX_WIDE_DEGREE`.
-#[total]
-pub fn binomial(n: usize, k: usize) -> Real
-    ensures { result ≡ specs.binomial n k }
-{
-    match LOW.get(n) {
-        Some(row) => row.get(k).copied().unwrap_or(ZERO),
-        None => tabled(n, k),
-    }
-}
-
-/// The first rows of Pascal's triangle, zero past `k = n`.
-const LOW: [[Real; 7]; 7] = [
-    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 3.0, 3.0, 1.0, 0.0, 0.0, 0.0],
-    [1.0, 4.0, 6.0, 4.0, 1.0, 0.0, 0.0],
-    [1.0, 5.0, 10.0, 10.0, 5.0, 1.0, 0.0],
-    [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0],
-];
-
-/// [`binomial`] from the tables.
-#[total]
-fn tabled(n: usize, k: usize) -> Real
-    ensures { result ≡ specs.binomial n k }
-{
-    let common = pascal();
-    let row = match common.get(n) {
-        Some(row) => Some(row),
-        None => pascal_wide().get(n - common.len()),
-    };
-    row.and_then(|r| r.get(k)).copied().unwrap_or(ZERO)
-}
-
-/// Row `n` of Pascal's triangle, `C(n, k)` for `k = 0..=n`, as [`binomial`] gives each.
-#[total]
-fn binomials(n: usize) -> &'static [Real]
-    ensures { result.now ≡ specs.binomials n }
-{
-    let common = pascal();
-    match common.get(n) {
-        Some(row) => row,
-        None => pascal_wide()
-            .get(n - common.len())
-            .map_or(&[][..], Vec::as_slice),
-    }
 }
 
 /// [`Bernstein2::mul_within`] of two bicubics scaled by their binomials
@@ -160,7 +75,7 @@ fn bicubic_product(a: &[[Real; 4]; 4], b: &[[Real; 4]; 4]) -> Vec<Real>
             }
         }
     }
-    let [.., b6] = &LOW;
+    let b6 = binomials(6);
     let mut flat = Vec::with_capacity(49);
     for (row, &bi) in out.iter().zip(b6) {
         flat.extend(row.iter().zip(b6).map(|(&x, &bj)| x / (bi * bj)));
@@ -451,7 +366,7 @@ impl Bernstein2 {
         if (self.du, self.dv) != (3, 3) {
             return None;
         }
-        let [_, _, _, b, ..] = &LOW;
+        let b = binomials(3);
         let mut out = [[ZERO; 4]; 4];
         for ((row, r), &bi) in out.iter_mut().zip(self.rows()).zip(b) {
             for ((slot, &x), &bj) in row.iter_mut().zip(r).zip(b) {
@@ -1952,12 +1867,14 @@ fn newton_root(c: &[Real], first: Real) -> Option<Real>
     if c.len() > 2 * MAX_DEGREE + 1 || !c.iter().all(|x| x.is_finite()) {
         return None;
     }
+    let n = c.len().checked_sub(1)?;
+    let rows = [binomials(n), binomials(n.checked_sub(1)?)];
     let side = |v: Real| (v > ZERO) == (first > ZERO);
     let (mut a, mut b) = (ZERO, ONE);
     let mut x = polygon_crossing(c, first).unwrap_or(HALF);
     let mut step_before = ONE;
     for _ in 0..NEWTON_STEPS {
-        let (v, d) = value_and_slope(c, x);
+        let (v, d) = value_and_slope(c, rows, x);
         if v == ZERO {
             return Some(x);
         }
@@ -2005,21 +1922,19 @@ fn polygon_crossing(c: &[Real], first: Real) -> Option<Real>
     (t > ZERO && t < ONE).then_some(t)
 }
 
-/// The value and the derivative at `t` in `[0, 1]` of the Bernstein coefficients `c`.
+/// The value and the derivative at `t` in `[0, 1]` of the Bernstein coefficients `c`, with the rows
+/// of binomials of its degree and of the degree below.
 #[total]
-fn value_and_slope(c: &[Real], t: Real) -> (Real, Real)
+fn value_and_slope(c: &[Real], rows: [&[Real]; 2], t: Real) -> (Real, Real)
     requires { 0 < length c.now }
     ensures {
-        (1 < length c.now → length c.now < 258 → result ≡ specs.value_and_slope t c.now)
-        × ((length c.now ≡ 1) ⊎ (257 < length c.now) → (specs.ieee.is_nan result.0 ≡ true) × (specs.ieee.is_nan result.1 ≡ true))
+        1 < length c.now → specs.HasRows rows (length c.now)
+          → result ≡ specs.value_and_slope t c.now
     }
 {
+    let [row, row_d] = rows;
     let n = c.len() - 1;
     let s = ONE - t;
-    let rows = pascal();
-    let (Some(row), Some(row_d)) = (rows.get(n), n.checked_sub(1).and_then(|m| rows.get(m))) else {
-        return (NAN, NAN);
-    };
     let mut v = c.first().copied().unwrap_or(ZERO);
     let mut d = ZERO;
     let mut tk = ONE;
