@@ -83,6 +83,9 @@ class Unit:
     twins: dict = dataclasses.field(default_factory=dict)  # (Rattle file, `S::g`): the compared function `S::f` with the same text and another contract (rule 196).
     macros: dict = dataclasses.field(default_factory=dict)  # A Rust file and the name of each `macro_rules!` that it has (rule 116).
     capacities: dict = dataclasses.field(default_factory=dict)  # (Rattle file, trait): the Rust file and the `struct` whose `const` parameter the trait limits (rule 136).
+    # (Rattle file, function): a file of the crate with a law, the name of the law, the sums and differences of the Rust text, and why none of them overflows (rule 211).
+    no_overflow: dict = dataclasses.field(default_factory=dict)
+    laws: dict = dataclasses.field(default_factory=dict)  # The text of each file of `no_overflow` that is there.
     text: dict = dataclasses.field(default_factory=dict)
 
     def load(self, scx=ROOT):
@@ -96,7 +99,13 @@ class Unit:
             text[k] = EXPANDS["expanded"](text[k], tuple(names), reader((scx / self.rust[k]).parent))
         LOADED.update({p: text[k] for k, p in self.rust.items()})
         TREE["root"] = scx
-        return dataclasses.replace(self, text=text)
+        laws = {f"{self.crate(f)}/{x[0]}" for (f, _), x in self.no_overflow.items()}
+        laws = {x: (ROOT / x).read_bytes().decode() for x in laws if (ROOT / x).is_file()}
+        return dataclasses.replace(self, text=text, laws=laws)
+
+    def crate(self, file):
+        """The folder of the crate of a Rattle file."""
+        return self.rattle[file].split("/src/")[0]
 
     def changed(self, file, text):
         return dataclasses.replace(self, text={**self.text, file: text})
