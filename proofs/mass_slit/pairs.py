@@ -30,7 +30,7 @@ CRATE = Crate(
         "tseries": "crates/scx-mass/src/tseries.rs",
         "vector3d": "crates/scx-num/src/vector3d.rs",
     },
-    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "of": "src/slits/of.rt"},
+    rattle={"lib": "src/lib.rt", "face": "src/slits/face.rt", "cut": "src/slits/cut.rt", "outline": "src/slits/outline.rt", "corner": "src/slits/corner.rt", "of": "src/slits/of.rt"},
     consts=(
         Const("MAX_PATCHES", "enclose", "cut"),
         Const("Slits::NONE", "enclose", "of"),
@@ -313,6 +313,27 @@ CRATE = Crate(
                 Diff("face.surface()", "face", MODEL),
             ),
         ),
+        # The way to the vertex at an end of a trim
+        Pair("vector3d", "struct Point3", "corner", "struct Point3", (Diff("<T = f64>", "", POINT), *(Diff("T", "f64", POINT) for _ in range(3)))),
+        Pair(
+            "enclose",
+            "gap_at",
+            "corner",
+            "gap_at",
+            (
+                Diff(
+                    "(face: Face<'_>, slits: &Slits, p: &Piece<'_>, target: Target<'_>, t: f64, vertex: Point3,)",
+                    "<Surface: Placing, P: Trim, E: Closes>(face: &Surface, slits: &Slits, p: &P, target: &E, t: f64, vertex: Point3,)",
+                    "the face, the trim and the edge are any types with the functions of the traits",
+                ),
+                Diff("MassError", "PatchFail", FAIL),
+                Diff("(face.surface(), slits", "(face, slits", MODEL),
+                Diff("|x: &Vec<[Ivl; 3]>| x.first().copied().unwrap_or([Ivl::whole(); 3]);", "|x: &Vec<[Ivl; 3]>| { x.first().copied().unwrap_or([Ivl::whole(); 3]) };", "a closure with a contract has a block"),
+                Diff("Ser::constant(q.v, 0)", "Ser::<SMALL>::constant(q.v, 0)", "the type of a series"),
+                Diff("|k|", "|k: usize|", "the type of a closure"),
+                Diff("|k|", "|k: usize|", "the type of a closure"),
+            ),
+        ),
         # The length of a join
         Pair(
             "enclose",
@@ -399,6 +420,11 @@ CRATE = Crate(
         "slits::eval": "the function of `Evaluated` by its Rust name",
         "slits::rough": "the function of `Seamed` by its Rust name",
         "slits::patch": "the functions of `Seamed` and of `Cut` by their Rust names",
+        "Placing": "a premise: the points of a formula over a box, `patch::eval` for the degree 0",
+        "Trim": "a premise: `Piece::coeffs`",
+        "Closes": "a premise: `target_at`",
+        "target_at": "the function of `Closes` by its Rust name",
+        "eval": "the function of `Placing` by its Rust name",
         "Looped": "a premise: the loops of a face with their joins, and `cut_gap`",
         "slip": "the function of `Seamed` by its Rust name",
         "loop_uses": "a model: the uses of a loop stand for the loop",
