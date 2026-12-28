@@ -119,7 +119,10 @@ The assembly found two premises of `mass_slit` that no input meets, and they are
 **Open in `mass_slit` and `mass_slit_whole`:**
 
 - These stay premises: the path of the trim and of the edge, its crossings and its flux; `patch::eval`, `taylor`, `ruled_part` and `largest`; the end rows of the
-  net (`cut_gap`), and that a net has no gap at an inner knot. The last one is not true at a knot of the multiplicity `degree + 1`.
+  net (`cut_gap`), and that a net has no gap at an inner knot. The constructors of
+  `NurbsSurface` give the last one: `check_continuous` refuses an inner knot of a multiplicity above the degree, and only such a knot can have a gap.
+  The step from the multiplicity to the formulas is not proved here, because the formulas are a premise. For a curve it is proved: `continuous_of` in
+  `curve_eval/specs/Agree.antt`.
 - `patches` tests a box without the two floats beside it, and `met` with them. For a box of nearly 64 periods nothing is proved. A cell of a face of 64 periods or
   more is not covered. For the slits of such a face, the places of the rows and of the line on each copy are a premise.
 - SCX does not test `KnotsApart`: two different knots can become one float on a copy of the net. `specs/FaceCount.antt` has an input with a wrong volume.
