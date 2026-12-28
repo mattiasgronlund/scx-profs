@@ -15,9 +15,11 @@ from Rattle.vectors.types use Vec3
 use RattleFloats.Ieee as F
 from RattleFloats.Ieee use Float, binary64, lt
 from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use Good, Held-val
 from RattleFloats.Proofs.FloatOps use lt_iff
-from RattleFloats.Proofs.Rounding use fl_error_of_result
+from RattleFloats.Proofs.Rounding use fl_error_of_result, fl_of_abs
 from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
 from RattleFloats.Value use IsFinite, fl, val
 from reals.Rational.Rat use abs, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
 from reals.Rational.RatLaws use //_nonneg, mul-inv, ℚ_algebra, ≤_dec
@@ -25,7 +27,7 @@ use reals.Solver.Order as Order
 from reals.Solver.Ring use cond_ind
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr
-from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 abbrev pub times3 : ℚ → Q3 → Q3
 times3 k p = q3 (k * p.x) (k * p.y) (k * p.z)
@@ -43,7 +45,7 @@ quotient n y is =
     let same = ap abs is in
     size _ _ (lin (is & same & a) (reify atom) unfold follows in tt, lin (is & same & b) (reify atom) unfold follows in tt)
 
-unitized_reading : (v : Vec3 Float) → IsFinite (length_squared v) → IsLong v
+pub unitized_reading : (v : Vec3 Float) → IsFinite (length_squared v) → IsLong v
     → (k : ℚ) × (𝟘 ≤ k) × RoundedFrom part half (unitized v (length_squared v)) (times3 k (of_vector v))
 unitized_reading v finite long =
     let s = length_squared v in
@@ -72,10 +74,20 @@ unitized_reading v finite long =
         let a0 = Order.abs_nonneg ℚ_algebra a in
         size _ _ (lin (a0 & //_nonneg 1 1) (reify atom) unfold follows in tt, lin (a0 & //_nonneg 1 1) (reify atom) unfold follows in tt)
 
--- Two roundings with their parts, and at most 5 quarters of the least number above 0
-pub direction_reading : (v : Vec3 Float) → HasDirection v → has_direction v ≡ true
+-- A side `a` that has the size `m` of the largest one: its division by that size is exact, and only one rounding is in the side `n`.
+abbrev pub ReadOnce : (m k : ℚ) (a n : Float) → Type 0
+ReadOnce m k a n = abs (val a) ≡ m → abs (val n - k * val a) ≤ (1 // (2 ^ 53) + 1 // (2 ^ 100)) * abs (val n) + 5 // (2 ^ 1076)
+
+one_is : fl binary64 𝟙 ≡ 𝟙
+one_is =
+    let held : Good one × (val one ≡ 𝟙) = unfold tests in ((tt, tt), refl) in
+    subst (λ z. fl binary64 z ≡ z) held.1 (Held-val one held.0)
+
+-- Two roundings with their parts, and at most 5 quarters of the least number above 0. The largest side has one of the two.
+pub direction_reads : (v : Vec3 Float) → HasDirection v → has_direction v ≡ true
     → (k : ℚ) × (𝟘 ≤ k) × RoundedFrom (2 // (2 ^ 53) + 1 // (2 ^ 100)) (5 // (2 ^ 1076)) (direction v) (times3 k (of_vector v))
-direction_reading v good some =
+      × (let m = val (largest v.x v.y v.z) in ReadOnce m k v.x (direction v).x × ReadOnce m k v.y (direction v).y × ReadOnce m k v.z (direction v).z)
+direction_reads v good some =
     let ((X, Y, Z), above) = good in
     let m = largest v.x v.y v.z in
     let (M, (ax, ay, az, whole)) = largest_is v (X, Y, Z) in
@@ -107,8 +119,25 @@ direction_reading v good some =
         (square_low _ _ (few _ ax) sx) (square_low _ _ (few _ ay) sy) (square_low _ _ (few _ az) sz) in
     let bound = factor k (𝟙 - 1 // (2 ^ 41)) q n (k0, wide _ _ n1 nx, wide _ _ n2 ny, wide _ _ n3 nz) n_near (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) long_q in
     let k1 : k ≤ 𝟙 + 1 // (2 ^ 38) = lin (bound) (reify atom) unfold follows in tt in
-    (k * r, lin (k0 ✕ r0) (reify atom) unfold follows in tt, (through _ k _ _ r k0 k1 nx sx, through _ k _ _ r k0 k1 ny sy, through _ k _ _ r k0 k1 nz sz))
+    (k * r, lin (k0 ✕ r0) (reify atom) unfold follows in tt, (through _ k _ _ r k0 k1 nx sx, through _ k _ _ r k0 k1 ny sy, through _ k _ _ r k0 k1 nz sz),
+      (λ is. once _ k _ _ r nx (exact v.x X M nonzero low r r0 mr refl is), λ is. once _ k _ _ r ny (exact v.y Y M nonzero low r r0 mr refl is),
+       λ is. once _ k _ _ r nz (exact v.z Z M nonzero low r r0 mr refl is)))
   where
+    once : (n k q a r : ℚ) → abs (n - k * q) ≤ part * abs n + half → q ≡ a * r → abs (n - k * r * a) ≤ (1 // (2 ^ 53) + 1 // (2 ^ 100)) * abs n + 5 // (2 ^ 1076)
+    once n k q a r h is =
+        let (h1, h2) = small _ _ h in
+        let n0 = Order.abs_nonneg ℚ_algebra n in
+        let same : k * q ≡ k * r * a = lin (multiple k is) (reify atom) unfold follows in tt in
+        size _ _ (lin (h1 & same & n0) (reify atom) unfold follows in tt, lin (h2 & same & n0) (reify atom) unfold follows in tt)
+
+    -- A side over its own size is 1 or -1, without a rounding.
+    exact : (a : Float) {m : Float} → IsFinite a → IsFinite m → ¬ (val m ≡ 𝟘) → 𝟘 ≤ val m → (r : ℚ) → 𝟘 ≤ r → val m * r ≡ 𝟙 → r ≡ inv (val m) → abs (val a) ≡ val m
+        → val (F.div binary64 a m) ≡ val a * r
+    exact a {m} A M nonzero low r r0 mr r_is is =
+        let same : abs (val a * r) ≡ 𝟙 = Order.abs-mul ℚ_algebra (val a) r ∙ ap (λ n. abs (val a) * n) (Order.abs_of_nonneg ℚ_algebra r r0) ∙ ap (λ n. n * r) is ∙ mr in
+        share_is a m A M nonzero low (lin is (reify atom) unfold follows in tt) ∙ ap (λ n. fl binary64 (val a * n)) (sym r_is)
+          ∙ fl_of_abs binary64 (val a * r) (ap (fl binary64) same ∙ one_is ∙ sym same)
+
     wide : (n y : ℚ) → abs n ≤ 𝟙 + 1 // (2 ^ 40) → abs (n - y) ≤ part * abs n + half → Small (n - y) fourfold
     wide n y most h = small _ _ (lin (h & most) (reify atom) unfold follows in tt)
 
@@ -149,6 +178,10 @@ direction_reading v good some =
         let reach : k * abs q ≤ (𝟙 + part) * abs n + half =
           lin (same & size (k * q) ((𝟙 + part) * abs n + half) (lin (h2 & up) (reify atom) unfold follows in tt, lin (h1 & down) (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
         size _ _ (lin (h1 & g1 ✕ k0 & reach & k1 & n0) (reify atom) unfold follows in tt, lin (h2 & g2 ✕ k0 & reach & k1 & n0) (reify atom) unfold follows in tt)
+
+pub direction_reading : (v : Vec3 Float) → HasDirection v → has_direction v ≡ true
+    → (k : ℚ) × (𝟘 ≤ k) × RoundedFrom (2 // (2 ^ 53) + 1 // (2 ^ 100)) (5 // (2 ^ 1076)) (direction v) (times3 k (of_vector v))
+direction_reading v good some = let (k, k0, read, _) = direction_reads v good some in (k, k0, read)
 
 -- ---- The unit vector that a frame holds: the direction, made unit again with one division
 
