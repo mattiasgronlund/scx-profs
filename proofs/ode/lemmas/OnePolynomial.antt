@@ -1,0 +1,302 @@
+-- The result of a quadrature against the exact integral P(b) - P(a), for an integrand that is near one polynomial of degree
+-- at most 4 on the whole range.
+from Prim.Native.Nat use ℕ, suc, zero as none_yet, ◌≤◌ as ◌≤ℕ◌, ◌^◌
+from Rattle.errors.types use solve-SolveError
+from Rattle.fmath_shared.specs.Steps use tiny, ◌≤±◌
+from Rattle.ode.specs.Contracts use int
+from Rattle.ode.specs.Lemmas.Arrives use Arrived, own_size, size_below
+from Rattle.ode.specs.Lemmas.Direction use Part, Steady, Way, parts, way_trans
+from Rattle.ode.specs.Lemmas.Integral use Narrow
+from Rattle.ode.specs.Lemmas.Order use nought_from
+from Rattle.ode.specs.Lemmas.Parts use 𝔲
+from Rattle.ode.specs.Lemmas.Pieces use Bounded, ValuesNear, area_size, cut, rounding
+from Rattle.ode.specs.Lemmas.Piecewise use InPieces, Pieces, exact, limit, missed, piecewise, rounded, weight
+from Rattle.ode.specs.Lemmas.Places use Between
+from Rattle.ode.specs.Lemmas.Polynomial use Quartic, area, poly
+from Rattle.ode.specs.Run use Integrand, Quadrated, quadrature_system
+from Rattle.ode.types use Quadrature-Type
+from RattleFloats.Ieee use Float, binary64, fits
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use Ok, Result
+from native.List use length
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatFacts use nat-suc
+from reals.Rational.RatLaws use nat_mono, total, ≤_antisymm, ≤_dec, ℚ_algebra
+from reals.Solver.Order use abs_nonneg
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Where the places are
+
+-- How far the last place of a run can be from b: 2^-1034
+abbrev pub gap : ℚ
+gap = (2 ^ 41) // 1 * tiny
+
+-- The places of a run from a to b. Each one is between a and b, but for a range shorter than 1. There a place can also be
+-- within 2^-1034 of b, on the other side of it.
+abbrev pub Around : (a b t : ℚ) → Type 0
+Around a b t = Between a b t ⊎ ((𝟙 ≤ Q.abs (b - a) → ⊥) × (Q.abs (t - b) ≤ gap))
+
+between_way : (up : Bool) (u v t : ℚ) → Way up u v → Between u v t → Way up u t × Way up t v
+between_way true u v t way (inl in_) = in_
+between_way true u v t way (inr (h, k)) = (lin (way & h) (reify atom) unfold follows in tt, lin (way & k) (reify atom) unfold follows in tt)
+between_way false u v t way (inl (h, k)) = (lin (way & k) (reify atom) unfold follows in tt, lin (way & h) (reify atom) unfold follows in tt)
+between_way false u v t way (inr (h, k)) = (k, h)
+
+way_between : (up : Bool) (u v t : ℚ) → Way up u t → Way up t v → Between u v t
+way_between true u v t h k = inl (h, k)
+way_between false u v t h k = inr (k, h)
+
+-- Each place from a on, up to `to`, is one of these.
+abbrev Reach : (up : Bool) (a b to : ℚ) → Type 0
+Reach up a b to = (t : ℚ) → Way up a t → Way up t to → Around a b t
+
+reach_last : (up : Bool) (x a b : Float) → Arrived x a b → Reach up (val a) (val b) (val x)
+reach_last up x a b (_, _, _, _, near, _, same) t from until = elim (long_enough) [
+  | inl long ↦ inl (way_between up (val a) (val b) t from (subst (λ z. Way up t z) (same long) until))
+  | inr short ↦ short_range short
+]
+  where
+    long_enough : (𝟙 ≤ Q.abs (val b - val a)) ⊎ (𝟙 ≤ Q.abs (val b - val a) → ⊥)
+    long_enough = ≤_dec 𝟙 (Q.abs (val b - val a))
+    short_range : (𝟙 ≤ Q.abs (val b - val a) → ⊥) → Around (val a) (val b) t
+    short_range short = by_way up from until
+      where
+        n : val x - val b ≤± Q.abs (val x - val b)
+        n = own_size (val x - val b)
+        by_way : (up : Bool) → Way up (val a) t → Way up t (val x) → Around (val a) (val b) t
+        by_way true from until = elim (≤_dec t (val b)) [
+          | inl h ↦ inl (inl (from, h))
+          | inr past ↦
+              let over = total _ _ past in
+              inr (short, size_below (t - val b) gap (lin (over) (reify atom) unfold follows in tt, lin (until & n.1 & near) (reify atom) unfold follows in tt))
+        ]
+        by_way false from until = elim (≤_dec (val b) t) [
+          | inl h ↦ inl (inr (h, from))
+          | inr past ↦
+              let over = total _ _ past in
+              inr (short, size_below (t - val b) gap (lin (until & n.0 & near) (reify atom) unfold follows in tt, lin (over) (reify atom) unfold follows in tt))
+        ]
+
+-- ---- The sums of the parts, for one polynomial
+
+-- The length of a range that goes from a over u to v
+split_size : (up : Bool) (a u v : ℚ) → Way up a u → Way up u v → Q.abs (v - a) ≡ Q.abs (v - u) + Q.abs (u - a)
+split_size true a u v h k =
+    let first : Q.abs (u - a) ≤ u - a = size_below _ _ (lin h (reify atom) unfold follows in tt, lin nought_from (reify atom) unfold follows in tt) in
+    let second : Q.abs (v - u) ≤ v - u = size_below _ _ (lin k (reify atom) unfold follows in tt, lin nought_from (reify atom) unfold follows in tt) in
+    let (l₀, l₁) = own_size (v - a) in
+    let (f₀, f₁) = own_size (u - a) in
+    let (s₀, s₁) = own_size (v - u) in
+    ≤_antisymm _ _ (size_below _ _ (lin (f₀ & s₀) (reify atom) unfold follows in tt, lin (f₁ & s₁) (reify atom) unfold follows in tt))
+      (lin (first & second & l₁) (reify atom) unfold follows in tt)
+split_size false a u v h k =
+    let first : Q.abs (u - a) ≤ a - u = size_below _ _ (lin nought_from (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt) in
+    let second : Q.abs (v - u) ≤ u - v = size_below _ _ (lin nought_from (reify atom) unfold follows in tt, lin k (reify atom) unfold follows in tt) in
+    let (l₀, l₁) = own_size (v - a) in
+    let (f₀, f₁) = own_size (u - a) in
+    let (s₀, s₁) = own_size (v - u) in
+    ≤_antisymm _ _ (size_below _ _ (lin (f₀ & s₀) (reify atom) unfold follows in tt, lin (f₁ & s₁) (reify atom) unfold follows in tt))
+      (lin (first & second & l₀) (reify atom) unfold follows in tt)
+
+no_size : (a : ℚ) → Q.abs (a - a) ≡ 𝟘
+no_size a = ≤_antisymm _ _ (size_below _ _ (lin nought_from (reify atom) unfold follows in tt, lin nought_from (reify atom) unfold follows in tt))
+    (abs_nonneg ℚ_algebra (a - a))
+
+-- The size of a place, for ends of a size of at most X
+around_size : (a b t X : ℚ) → Q.abs a ≤ X → Q.abs b ≤ X → Around a b t → Q.abs t ≤ X + gap
+around_size a b t X a_X b_X there =
+    let (a₀, a₁) = own_size a in
+    let (b₀, b₁) = own_size b in
+    elim there [
+      | inl (inl (h, k)) ↦ size_below t _ (lin (h & a₀ & a_X) (reify atom) unfold follows in tt, lin (k & b₁ & b_X) (reify atom) unfold follows in tt)
+      | inl (inr (h, k)) ↦ size_below t _ (lin (h & b₀ & b_X) (reify atom) unfold follows in tt, lin (k & a₁ & a_X) (reify atom) unfold follows in tt)
+      | inr (_, close) ↦
+          let (c₀, c₁) = own_size (t - b) in
+          size_below t _ (lin (c₀ & close & b₀ & b_X) (reify atom) unfold follows in tt, lin (c₁ & close & b₁ & b_X) (reify atom) unfold follows in tt)
+    ]
+
+-- What the rounding of the places of a step can miss, for places of a size of at most X
+abbrev pub cut_at : ℚ → ℚ
+cut_at X = 9 // 2 * 𝔲 * X + 2 // 1 * tiny
+
+-- What the rounding adds for each step, for each length of the step, and for its two ends
+abbrev pub each_step : (δ M X : ℚ) → ℚ
+each_step δ M X = (M + δ) * cut_at X + (𝟙 + 2 // 1 * X) * (1 // (2 ^ 1067))
+abbrev pub each_length : (δ M L X : ℚ) → ℚ
+each_length δ M L X = 8 // 1 * 𝔲 * (M + δ) + 4 // 1 * L * cut_at X
+
+rounding_most : (δ M L X u v : ℚ) → 𝟘 ≤ M + δ → 𝟘 ≤ L → Q.abs u ≤ X → Q.abs v ≤ X
+    → rounding δ M L u v ≤ Q.abs (v - u) * each_length δ M L X + each_step δ M X
+rounding_most δ M L X u v G₀ L₀ u_X v_X =
+    let W₀ = abs_nonneg ℚ_algebra (v - u) in
+    let WL₀ : 𝟘 ≤ Q.abs (v - u) * L = lin (W₀ ✕ L₀) (reify atom) unfold follows in tt in
+    let small : cut u v ≤ cut_at X = lin (u_X & v_X) (reify atom) unfold follows in tt in
+    lin (WL₀ ✕ small & G₀ ✕ small & u_X & v_X) (reify atom) unfold follows in tt
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (p : Quartic) (δ M L X : ℚ) (up : Bool) (a b : Float)
+    (near : ValuesNear post p δ (Around (val a) (val b))) (bounded : Bounded p M L (Around (val a) (val b)))
+    (a_X : Q.abs (val a) ≤ X) (b_X : Q.abs (val b) ≤ X) where
+  -- One polynomial for all parts
+  same_pieces : (to : Float) (done : List Part) → Steady up a b to done → Reach up (val a) (val b) (val to)
+      → Pieces post (λ _. p) (λ _. δ) (λ _. M) (λ _. L) done
+  same_pieces to [] _ _ = tt
+  same_pieces to ((u, v) ∷ others) (v_is, _, _, from, before, way, more) reach =
+      let on : (t : ℚ) → Between (val u) (val v) t → Around (val a) (val b) t =
+        λ t in_. let (h, k) = between_way up (val u) (val v) t way in_ in
+          reach t (way_trans up _ _ _ from h) (subst (λ z. Way up t (val z)) v_is k) in
+      ( λ f t w f' gives t_is w_is in_. near f t w f' gives t_is w_is (on (val t) in_)
+      , (bounded.0, λ t in_. bounded.1 t (on t in_), λ s t s_in t_in. bounded.2 s t (on s s_in) (on t t_in))
+      , same_pieces u others more (λ t h k. inl (way_between up (val a) (val b) t h (way_trans up _ _ _ k before))) )
+
+  abbrev Sums : (to : Float) → List Part → Type 0
+  Sums to done =
+      (exact (λ _. p) done ≡ area p (val a) (val to))
+      × (missed (λ _. δ) done ≡ Q.abs (val to - val a) * δ)
+      × (weight (λ _. δ) (λ _. M) done ≡ Q.abs (val to - val a) * (M + δ))
+      × (rounded (λ _. δ) (λ _. M) (λ _. L) done
+          ≤ Q.abs (val to - val a) * each_length δ M L (X + gap) + nat (length done) * each_step δ M (X + gap))
+
+  sums : 𝟘 ≤ M + δ → 𝟘 ≤ L → (to : Float) (done : List Part) → Steady up a b to done → Reach up (val a) (val b) (val to) → Sums to done
+  sums G₀ L₀ to [] is reach =
+      let none : Q.abs (val to - val a) ≡ 𝟘 = subst (λ z. Q.abs (val z - val a) ≡ 𝟘) (sym is) (no_size (val a)) in
+      ( subst (λ z. 𝟘 ≡ area p (val a) (val z)) (sym is) (lin nought_from (reify atom) unfold follows in tt)
+      , subst (λ z. 𝟘 ≡ z * δ) (sym none) (ring (reify atom) unfold alike in tt)
+      , subst (λ z. 𝟘 ≡ z * (M + δ)) (sym none) (ring (reify atom) unfold alike in tt)
+      , subst (λ z. 𝟘 ≤ z * each_length δ M L (X + gap) + nat 0 * each_step δ M (X + gap)) (sym none) (lin nought_from (reify atom) unfold follows in tt) )
+  sums G₀ L₀ to ((u, v) ∷ others) (v_is, _, _, from, before, way, more) reach =
+      let way_ : Way up (val u) (val to) = subst (λ z. Way up (val u) (val z)) v_is way in
+      let (e, m, w, r) = sums G₀ L₀ u others more (λ t h k. inl (way_between up (val a) (val b) t h (way_trans up _ _ _ k before))) in
+      let size = split_size up (val a) (val u) (val to) from way_ in
+      let u_X = around_size (val a) (val b) (val u) X a_X b_X (inl (way_between up (val a) (val b) (val u) from before)) in
+      let to_X = around_size (val a) (val b) (val to) X a_X b_X
+        (reach (val to) (way_trans up _ _ _ from way_) (itself up (val to))) in
+      let now = rounding_most δ M L (X + gap) (val u) (val to) G₀ L₀ u_X to_X in
+      let long = Q.abs (val to - val u) in
+      subst (λ z. Sums to ((u, z) ∷ others)) (sym v_is)
+        ( lin e (reify atom) unfold follows in tt
+        , ap (λ z. long * δ + z) m ∙ spread long (Q.abs (val u - val a)) δ ∙ ap (λ z. z * δ) (sym size)
+        , ap (λ z. long * (M + δ) + z) w ∙ spread long (Q.abs (val u - val a)) (M + δ) ∙ ap (λ z. z * (M + δ)) (sym size)
+        , subst (λ z. rounding δ M L (val u) (val to) + rounded (λ _. δ) (λ _. M) (λ _. L) others
+              ≤ z * each_length δ M L (X + gap) + nat (suc (length others)) * each_step δ M (X + gap)) (sym size)
+            (subst (λ k. rounding δ M L (val u) (val to) + rounded (λ _. δ) (λ _. M) (λ _. L) others
+              ≤ (long + Q.abs (val u - val a)) * each_length δ M L (X + gap) + k * each_step δ M (X + gap)) (sym (nat-suc (length others)))
+              (added (rounding δ M L (val u) (val to)) (rounded (λ _. δ) (λ _. M) (λ _. L) others) long (Q.abs (val u - val a))
+                (each_length δ M L (X + gap)) (each_step δ M (X + gap)) (nat (length others)) now r)) )
+    where
+      itself : (up : Bool) (t : ℚ) → Way up t t
+      itself true t = lin nought_from (reify atom) unfold follows in tt
+      itself false t = lin nought_from (reify atom) unfold follows in tt
+      spread : (h k c : ℚ) → h * c + k * c ≡ (h + k) * c
+      spread h k c = ring (reify atom) unfold alike in tt
+      added : (g r h k E S n : ℚ) → g ≤ h * E + S → r ≤ k * E + n * S → g + r ≤ (h + k) * E + (𝟙 + n) * S
+      added g r h k E S n first second = lin (first & second) (reify atom) unfold follows in tt
+
+-- ---- The limit
+
+-- How far the result of n steps can be from the exact integral, for a range of the length W and places of a size of at most
+-- X. The callback is within δ of the polynomial, whose size is at most M and whose slope is at most L.
+abbrev pub one_limit : (δ M L X W n : ℚ) → ℚ
+one_limit δ M L X W n =
+    W * δ + 1001 // 1000 * (n * 𝔲 * (W * (M + δ)) + W * each_length δ M L X + n * each_step δ M X) + gap * M
+
+-- The last place misses a part of the integral that is not larger than this.
+last_part : (a b x : Float) (p : Quartic) (M L : ℚ) → Arrived x a b → Bounded p M L (Around (val a) (val b))
+    → area p (val b) (val x) ≤± Q.abs (val x - val b) * M
+last_part a b x p M L (_, _, _, _, near, _, same) bounded =
+    area_size p M L (val b) (val x)
+      (bounded.0, λ t in_. bounded.1 t (on t in_), λ s t s_in t_in. bounded.2 s t (on s s_in) (on t t_in))
+  where
+    at_end : (u v : ℚ) → Between u v v
+    at_end u v = elim (≤_dec u v) [
+      | inl h ↦ inl (h, lin nought_from (reify atom) unfold follows in tt)
+      | inr past ↦ inr (lin nought_from (reify atom) unfold follows in tt, total _ _ past)
+    ]
+    only : (b t : ℚ) → Between b b t → b ≡ t
+    only b t (inl (h, k)) = ≤_antisymm _ _ h k
+    only b t (inr (h, k)) = ≤_antisymm _ _ h k
+    on : (t : ℚ) → Between (val b) (val x) t → Around (val a) (val b) t
+    on t in_ = elim (≤_dec 𝟙 (Q.abs (val b - val a))) [
+      | inl long ↦
+          inl (subst (Between (val a) (val b)) (only (val b) t (subst (λ z. Between (val b) z t) (same long) in_)) (at_end (val a) (val b)))
+      | inr short ↦ inr (short, by_side in_)
+    ]
+      where
+        n : val x - val b ≤± Q.abs (val x - val b)
+        n = own_size (val x - val b)
+        by_side : Between (val b) (val x) t → Q.abs (t - val b) ≤ gap
+        by_side (inl (h, k)) = size_below _ _ (lin (h & near & abs_nonneg ℚ_algebra (val x - val b)) (reify atom) unfold follows in tt, lin (k & n.1 & near) (reify atom) unfold follows in tt)
+        by_side (inr (h, k)) = size_below _ _ (lin (h & n.0 & near) (reify atom) unfold follows in tt, lin (k & near & abs_nonneg ℚ_algebra (val x - val b)) (reify atom) unfold follows in tt)
+
+together : (δ M L X W n D g E S R v A B C : ℚ) → 𝟘 ≤ δ → 𝟘 ≤ M → 𝟘 ≤ n → 𝟘 ≤ E → 𝟘 ≤ D → D ≤ W → g ≤ gap
+    → R ≤ D * E + n * S → v - A ≤± D * δ + 1001 // 1000 * (n * 𝔲 * (D * (M + δ)) + R) → A ≡ B + C → C ≤± g * M
+    → v - B ≤± W * δ + 1001 // 1000 * (n * 𝔲 * (W * (M + δ)) + W * E + n * S) + gap * M
+together δ M L X W n D g E S R v A B C δ₀ M₀ n₀ E₀ D₀ long small rounding_ (v₀, v₁) split (c₀, c₁) =
+    let G₀ : 𝟘 ≤ M + δ = lin (δ₀ & M₀) (reify atom) unfold follows in tt in
+    let nG₀ : 𝟘 ≤ n * (M + δ) = lin (n₀ ✕ G₀) (reify atom) unfold follows in tt in
+    let one : D * δ ≤ W * δ = lin (long ✕ δ₀) (reify atom) unfold follows in tt in
+    let two : n * 𝔲 * (D * (M + δ)) ≤ n * 𝔲 * (W * (M + δ)) = lin (long ✕ nG₀) (reify atom) unfold follows in tt in
+    let three : D * E ≤ W * E = lin (long ✕ E₀) (reify atom) unfold follows in tt in
+    let four : g * M ≤ gap * M = lin (small ✕ M₀) (reify atom) unfold follows in tt in
+    ( lin (v₀ & split & c₀ & one & two & three & four & rounding_) (reify atom) unfold follows in tt
+    , lin (v₁ & split & c₁ & one & two & three & four & rounding_) (reify atom) unfold follows in tt )
+
+-- The main theorem. A result is 0 for a narrow range. If not, let the callback give at each place of the range a value
+-- within δ of the polynomial p. Then the result is within `one_limit` of the exact integral P(b) - P(a).
+pub one_polynomial {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (passes : E → Bool)
+    (self : Quadrature-Type) (a b : Float) (start : F) (value : Float) → T (fits binary64 a) → T (fits binary64 b)
+    → Quadrated post passes self a b start (Ok value)
+    → ((value ≡ int 0) × Narrow a b)
+      ⊎ ((run : InPieces post self a b start value)
+        × ((p : Quartic) (δ M L X : ℚ) → 𝟘 ≤ δ → ValuesNear post p δ (Around (val a) (val b)) → Bounded p M L (Around (val a) (val b))
+          → Q.abs (val a) ≤ X → Q.abs (val b) ≤ X
+          → val value - area p (val a) (val b) ≤± one_limit δ M L (X + gap) (Q.abs (val b - val a) + gap) (nat run.0)))
+one_polynomial {E} {F} post passes self a b start value a_fits b_fits given =
+    elim (piecewise post passes self a b start value a_fits b_fits given) [
+      | inl narrow ↦ inl narrow
+      | inr run ↦ inr (run, of_run run)
+    ]
+  where
+    joined : (p : Quartic) (a b x : ℚ) → area p a x ≡ area p a b + area p b x
+    joined p a b x = lin nought_from (reify atom) unfold follows in tt
+    of_run : (run : InPieces post self a b start value) (p : Quartic) (δ M L X : ℚ) → 𝟘 ≤ δ → ValuesNear post p δ (Around (val a) (val b))
+        → Bounded p M L (Around (val a) (val b)) → Q.abs (val a) ≤ X → Q.abs (val b) ≤ X
+        → val value - area p (val a) (val b) ≤± one_limit δ M L (X + gap) (Q.abs (val b - val a) + gap) (nat run.0)
+    of_run (n, x, plan, y, debt, last, all, (some, few, count, end, (up, way, steady_), known)) p δ M L X δ₀ near bounded a_X b_X =
+        let done = parts (Integrand post) (quadrature_system self a b) 1 a b start n x plan y debt last all in
+        let reach = reach_last up x a b end in
+        let pieces = same_pieces post p δ M L X up a b near bounded a_X b_X x done steady_ reach in
+        let (m₀, m₁) = bounded.1 (val a) (inl (way_between up (val a) (val b) (val a) (itself up (val a)) way)) in
+        let M₀ : 𝟘 ≤ M = lin (m₀ & m₁) (reify atom) unfold follows in tt in
+        let G₀ : 𝟘 ≤ M + δ = lin (δ₀ & M₀) (reify atom) unfold follows in tt in
+        let X₀ : 𝟘 ≤ X = lin (abs_nonneg ℚ_algebra (val a) & a_X) (reify atom) unfold follows in tt in
+        let c₀ : 𝟘 ≤ cut_at (X + gap) = lin X₀ (reify atom) unfold follows in tt in
+        let E₀ : 𝟘 ≤ each_length δ M L (X + gap) = lin (G₀ & bounded.0 ✕ c₀) (reify atom) unfold follows in tt in
+        let (e, m, w, r) = sums post p δ M L X up a b near bounded a_X b_X G₀ bounded.0 x done steady_ reach in
+        let r = subst (λ k. rounded (λ _. δ) (λ _. M) (λ _. L) done
+          ≤ Q.abs (val x - val a) * each_length δ M L (X + gap) + nat k * each_step δ M (X + gap)) count r in
+        let (k₀, k₁) = known (λ _. p) (λ _. δ) (λ _. M) (λ _. L) pieces in
+        let (f₀, f₁) = own_size (val x - val b) in
+        let (l₀, l₁) = own_size (val b - val a) in
+        let long : Q.abs (val x - val a) ≤ Q.abs (val b - val a) + gap =
+          size_below _ _ (lin (f₀ & l₀ & end.4) (reify atom) unfold follows in tt, lin (f₁ & l₁ & end.4) (reify atom) unfold follows in tt) in
+        together δ M L (X + gap) _ (nat n) (Q.abs (val x - val a)) (Q.abs (val x - val b)) (each_length δ M L (X + gap)) (each_step δ M (X + gap))
+          (rounded (λ _. δ) (λ _. M) (λ _. L) done) (val value) (area p (val a) (val x)) (area p (val a) (val b)) (area p (val b) (val x))
+          δ₀ M₀ (nat_mono 0 n omega) E₀ (abs_nonneg ℚ_algebra _) long end.4 r
+          (rewritten (val value) _ _ _ _ _ _ (nat n) (rounded (λ _. δ) (λ _. M) (λ _. L) done) e m w (k₀, k₁))
+          (joined p (val a) (val b) (val x)) (last_part a b x p M L end bounded)
+      where
+        itself : (up : Bool) (t : ℚ) → Way up t t
+        itself true t = lin nought_from (reify atom) unfold follows in tt
+        itself false t = lin nought_from (reify atom) unfold follows in tt
+        rewritten : (v e e' m m' w w' n r : ℚ) → e ≡ e' → m ≡ m' → w ≡ w'
+            → v - e ≤± m + 1001 // 1000 * (n * 𝔲 * w + r) → v - e' ≤± m' + 1001 // 1000 * (n * 𝔲 * w' + r)
+        rewritten v e e' m m' w w' n r e_is m_is w_is h =
+            subst (λ e. v - e ≤± m' + 1001 // 1000 * (n * 𝔲 * w' + r)) e_is
+              (subst (λ m. v - e ≤± m + 1001 // 1000 * (n * 𝔲 * w' + r)) m_is
+                (subst (λ w. v - e ≤± m + 1001 // 1000 * (n * 𝔲 * w + r)) w_is h))
