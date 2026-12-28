@@ -1,5 +1,5 @@
 -- What the functions promise.
-from Prim.Native.Nat use suc, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌, ℕ
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌, ℕ
 use Rattle.fmath_dd.specs.Promises as Powers
 use Rattle.polynomial.specs.Model as model
 from Rattle.polynomial.types use Bracket, Roots, Sample
@@ -7,6 +7,7 @@ from RattleFloats.Ieee use Float, canonicalize, finite, is_nan
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from RattleFloats.Support.Numbers use T, eqb, leb
 from RattleFloats.Value use IsFinite
+use Rattle.core.specs.Numbers.Elementary as elementary
 use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs, from_bits, lit, neg, to_bits, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
 from RattleIeee.Compare use eq, le, lt
@@ -122,27 +123,45 @@ abbrev pub shrunk : (old : Bracket) (x p : Float) → Bracket
 shrunk old x p =
     cond (beq (lt model.nought p) old.rising) (record old { b = x }) (record old { a = x })
 
--- The next point: Newton's in the open bracket; or the middle; or, with an infinite end, twice as far from the other.
+-- An end is infinite.
+abbrev pub is_open : Bracket → Bool
+is_open now = not (model.is_finite now.a && model.is_finite now.b)
+
+-- The point that is further out than x from a finite end e: at twice the distance of x from e, or at the least distance if this
+-- one is larger. The least distance is 2^-50 |x|, or 2^-1022 if that is larger.
+abbrev pub outwards : (x e way : Float) → Float
+outwards x e way =
+    let near = greatest (model.four *ᶠ model.epsilon *ᶠ abs x) model.min_positive in
+    let twice = model.two *ᶠ abs (x -ᶠ e) in
+    e +ᶠ way *ᶠ cond (lt twice near) near twice
+
+-- `Bracket::halfway`: the middle; or, with an infinite end, the point further out than x from the other end.
+abbrev pub halfway : (now : Bracket) (x : Float) → Float
+halfway now x =
+    cond (model.is_finite now.a && model.is_finite now.b)
+      (now.a +ᶠ model.half *ᶠ (now.b -ᶠ now.a))
+      (cond (model.is_finite now.a) (outwards x now.lo model.one) (outwards x now.hi (neg model.one)))
+
+-- The next point: Newton's in the open bracket, or `halfway`.
 abbrev pub stepped : (now : Bracket) (x p d : Float) → Float
 stepped now x p d =
     let next = x -ᶠ p /ᶠ d in
-    cond (lt now.a next && lt next now.b) next
-      (cond (model.is_finite now.a && model.is_finite now.b)
-        (now.a +ᶠ model.half *ᶠ (now.b -ᶠ now.a))
-        (cond (model.is_finite now.a)
-          (now.lo +ᶠ model.two *ᶠ (x -ᶠ now.lo))
-          (now.hi +ᶠ model.two *ᶠ (x -ᶠ now.hi))))
+    cond (lt now.a next && lt next now.b) next (halfway now x)
 
--- Newton's point is not in the open bracket, and one end is infinite. Then the next point is twice as far from the other end.
+-- Newton's point is not in the open bracket, and one end is infinite. Then the next point is further out from the other end.
 abbrev pub is_outward : (now : Bracket) (x p d : Float) → Bool
 is_outward now x p d =
     let next = x -ᶠ p /ᶠ d in
-    not (lt now.a next && lt next now.b) && not (model.is_finite now.a && model.is_finite now.b)
+    not (lt now.a next && lt next now.b) && is_open now
 
--- There is a next point exactly when Newton's step moves x. The result is the point, the length of the step, and `is_outward`.
+-- There is no next point when Newton's step does not move x. In other cases the result is the point, the length of the step,
+-- and `is_outward`.
+abbrev pub is_still : (x p d : Float) → Bool
+is_still x p d = eq (x -ᶠ p /ᶠ d) x
+
 abbrev pub next : (now : Bracket) (x p d : Float) → Option (Float × Float × Bool)
 next now x p d =
-    cond (eq (x -ᶠ p /ᶠ d) x) none
+    cond (is_still x p d) none
       (let y = stepped now x p d in some (y, abs (y -ᶠ x), is_outward now x p d))
 
 -- `gamma`: there is a coefficient, and `2 n - 1` is exact as a float.
@@ -242,13 +261,13 @@ margin = model.one +ᶠ lit 0x4020000000000000 *ᶠ lit 0x3ca0000000000000
 abbrev pub least_part : (g : Float) (j : ℕ) (t e : Float) → Float
 least_part g j t e = model.of_ℤ (pos (j + 1)) *ᶠ (abs t -ᶠ model.two *ᶠ g *ᶠ e)
 
--- When x is not below 0, r is not below 0. A NaN is not below 0.
-abbrev pub StaysUp : (x r : Float) → Type 0
-StaysUp x r = lt x model.nought ≡ false → lt r model.nought ≡ false
+-- `cbrt`: r is the `f64` that is nearest to the real cube root of x. See `specs/WitnessRoot.antt`.
+abbrev pub IsCubeRoot : (x r : Float) → Type 0
+IsCubeRoot x r = elementary.Nearest64 (elementary.cbrt x) r
 
--- `classify`: d is the root j of r, for j up to 2. For a larger j, d is a cube root, and here only its sign is known.
+-- `classify`: d is the root j of r, for j up to 3. Each larger j also gets a cube root.
 abbrev pub IsRoot : (j : ℕ) (r d : Float) → Type 0
-IsRoot j r d = cond (eqb j 1) (d ≡ r) (cond (eqb j 2) (d ≡ Ops.sqrt r) (StaysUp r d))
+IsRoot j r d = cond (eqb j 1) (d ≡ r) (cond (eqb j 2) (d ≡ Ops.sqrt r) (IsCubeRoot r d))
 
 -- `classify`: the distance for each place j in the list, and the least of these. The number b is the binomial coefficient
 -- of the place before. The coefficients t of the Taylor series have the sums e of the sizes, and s is the size of the
@@ -312,11 +331,22 @@ abbrev pub IsCalmer : (hi lo : List Float) (x y : Float) → Type 0
 IsCalmer hi lo x y =
     (y ≡ x) ⊎ ((lt (steepness hi lo y) (steepness hi lo x) ≡ true) ⊎ (is_nan (steepness hi lo y) ≡ true))
 
--- `classify`: the steps go from x to y, and the slope at y is smaller. The result r is y, or it is one step after y. This step is
--- at most 2^-51 |r|, and the code does not look at the slope at r.
+-- `classify`: the first n places after x are finite, and each of them is calmer than x.
+unfoldable pub AreCalmer : (hi lo : List Float) (x : Float) → ℕ → Type 0
+AreCalmer hi lo x zero = Unit {0}
+AreCalmer hi lo x (suc n) =
+    let y = model.steered_by hi lo (suc n) x in
+    AreCalmer hi lo x n × IsFinite y × IsCalmer hi lo x y
+
+-- y is n Newton steps after x, and the places on the way are finite and calmer than x.
+abbrev pub IsSteadied : (hi lo : List Float) (x y : Float) → Type 0
+IsSteadied hi lo x y = (n : ℕ) × (y ≡ model.steered_by hi lo n x) × AreCalmer hi lo x n
+
+-- `classify`: the steps go from x to y, and the slope at each place on the way, and at y, is smaller. The result r is y, or it is
+-- one step after y. This step is at most 2^-51 |r|, and the code does not look at the slope at r.
 abbrev pub IsCalmed : (hi lo : List Float) (x r : Float) → Type 0
 IsCalmed hi lo x r =
-    (y : Float) × IsSteered hi lo x y × IsCalmer hi lo x y
+    (y : Float) × IsSteadied hi lo x y × IsCalmer hi lo x y
     × ((r ≡ y) ⊎ ((r ≡ model.steered hi lo y) × (le (abs (r -ᶠ y)) (lit 0x3cc0000000000000 *ᶠ abs r) ≡ true)))
 
 -- `classify`: the place y is finite, or it is x. An x that is not finite stays.

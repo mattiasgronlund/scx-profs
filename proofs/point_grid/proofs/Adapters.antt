@@ -1,10 +1,10 @@
 -- The lists that `filter_map` and `flatten` yield.
 from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
-from Rattle.core.specs.Lemmas.Traits.Listing use Lists, lists_keep
+from Rattle.core.specs.Lemmas.Traits.Iterator use runs_keep
+from Rattle.core.specs.Lemmas.Traits.Listing use Lists
 from Rattle.core.specs.Traits.Iterator use
     Answers, Drains, Flattening, Flattens, Fuses, Lifted, Mapping, Refills, Runs, SeeksMapped, Steps, YieldsFirstBy, begins, turns
-from Rattle.std.specs.Collections.BTree use put
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -12,6 +12,10 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 abbrev pub shown : {D E : Type 0} → (D → E) → Option D → Option E
 shown _ none = none
 shown show (some d) = some (show d)
+
+abbrev pub put : {E : Type 0} → Option E → List E → List E
+put none rest = rest
+put (some x) rest = x ∷ rest
 
 -- What a function picks from a list.
 abbrev pub picked : {B E : Type 0} → (B → Option E) → List B → List E
@@ -22,40 +26,57 @@ abbrev pub joined : {B : Type 0} → List (List B) → List B
 joined [] = []
 joined (xs ∷ rest) = xs ++ joined rest
 
-mod _ {ℓ} {S A B D E F : Type 0} {steps : Steps {ℓ} S A} {view : A → B} {source : S} {list : List B} {function : F} where
-  pub mapped_some : (h : B → Option E) (show : D → E) {post : F → A → Option D → F → Type ℓ} {it : Mapping S F}
-      → it ≡ record { source = source; function = function }
-      → Lists steps view source list
-      → ((x : A) (r : Option D) (g : F) → post function x r g → (g ≡ function) × (shown show r ≡ h (view x)))
-      → Lists (SeeksMapped steps post) show it (picked h list)
-  mapped_some h show {post} is lists called =
-      let passed_over =
-        λ (before : Mapping S F) (all : List B) (same : before.function ≡ function) (has : lists.Has before.source all)
-          (rest : S) (f : F) (runs : Runs steps (Answers post none) before.source before.function tt rest f tt).
-          lists_keep lists (λ later g _. (g ≡ function) × (picked h later ≡ picked h all)) has (same, refl)
-            (λ x _ f _ g _ held turned.
-              let (still, missed) = called x none g (subst (λ it. post it x none g) held.0 turned) in
-              (still, grind only (held.1, missed)))
-            runs in
-      record {
-        Has = λ at left. (at.function ≡ function) × (all : List B) × lists.Has at.source all × (left ≡ picked h all);
-        starts = (ap (λ at. at.function) is, list, subst (λ at. lists.Has at.source list) (sym is) lists.starts, refl);
-        gives = λ before _ x after (same, all, has, is_picked) (rest, f, _, runs, how).
-            let (later, has_later, (still, skipped)) = passed_over before all same has rest f runs in
-            elim how [
-              | inl ended ↦ absurd (grind only ended.1.lower.0)
-              | inr (y, step, (_, turned)) ↦
-                  let (others, has_others, parts) = lists.gives rest later y after.source has_later step in
-                  let (keeps, hit) = called y (some x) after.function (subst (λ g. post g y (some x) after.function) still turned) in
-                  (picked h others, (keeps, others, has_others, refl), grind only (is_picked, skipped, parts, hit))
-            ];
-        ends = λ before _ after (same, all, has, is_picked) (rest, f, _, runs, how).
-            let (later, has_later, (_, skipped)) = passed_over before all same has rest f runs in
-            elim how [
-              | inl ended ↦ grind only (is_picked, skipped, lists.ends rest later after.source has_later ended.0)
-              | inr found ↦ absurd (found.2.0 refl)
-            ];
-      }
+-- `filter_map`. `Has` says which list of `B` the source has left, and `Rel` which `x` stands for which `b`. `Good` holds of the closure's captures.
+mod _ {ℓ} {S A B D E F : Type 0} (steps : Steps {ℓ} S A) (post : F → A → Option D → F → Type ℓ)
+    (Has : S → List B → Type 0) (Rel : A → B → Type 0) (Good : F → Type 0) (h : F → B → Option E) (show : D → E)
+    (gives : (s : S) (left : List B) (x : A) (after : S) → Has s left → steps s (some x) after
+      → (b : B) × (rest : List B) × Has after rest × (left ≡ b ∷ rest) × Rel x b)
+    (ends : (s : S) (left : List B) (after : S) → Has s left → steps s none after → left ≡ [])
+    (called : (f : F) (x : A) (b : B) (r : Option D) (g : F) → Good f → Rel x b → post f x r g → (g ≡ f) × (shown show r ≡ h f b)) where
+  abbrev pub Seeks : Mapping S F → List E → Type 0
+  Seeks at left = Good at.function × (all : List B) × Has at.source all × (left ≡ picked (h at.function) all)
+
+  passed : (at : Mapping S F) (all : List B) → Good at.function → Has at.source all → (rest : S) (f : F)
+      → Runs steps (Answers post none) at.source at.function tt rest f tt
+      → (later : List B) × Has rest later × (f ≡ at.function) × (picked (h at.function) later ≡ picked (h at.function) all)
+  passed at all good has rest f runs =
+      runs_keep _ _ _ _ _ (λ s g _. (later : List B) × Has s later × (g ≡ at.function) × (picked (h at.function) later ≡ picked (h at.function) all))
+        (all, has, refl, refl)
+        (λ s g _ x after g' _ (later, had, same, is) step turned.
+          let (b, others, has', first, rel) = gives s later x after had step in
+          let (still, missed) = called g x b none g' (subst Good (sym same) good) rel turned in
+          let none_there : none ≡ h at.function b = missed ∙ ap (λ g. h g b) same in
+          (others, has', still ∙ same,
+            ap (λ o. put o (picked (h at.function) others)) none_there ∙ ap (picked (h at.function)) (sym first) ∙ is))
+        runs
+
+  pub seeks_gives : (at : Mapping S F) (left : List E) (y : D) (after : Mapping S F) → Seeks at left → SeeksMapped steps post at (some y) after
+      → (rest : List E) × Seeks after rest × (left ≡ show y ∷ rest)
+  seeks_gives at left y after (good, all, has, is) (rest, f, _, runs, how) =
+      let (later, has_later, same, skipped) = passed at all good has rest f runs in
+      elim how [
+        | inl ended ↦ absurd (grind only ended.1.lower.0)
+        | inr (x, step, (_, turned)) ↦
+            let (b, others, has', first, rel) = gives rest later x after.source has_later step in
+            let (keeps, hit) = called f x b (some y) after.function (subst Good (sym same) good) rel turned in
+            let whole : after.function ≡ at.function = keeps ∙ same in
+            let found : some (show y) ≡ h at.function b = hit ∙ ap (λ g. h g b) same in
+            (picked (h after.function) others, (subst Good (sym whole) good, others, has', refl),
+              is ∙ sym skipped ∙ ap (picked (h at.function)) first ∙ ap (λ o. put o (picked (h at.function) others)) (sym found)
+                ∙ ap (λ g. show y ∷ picked (h g) others) (sym whole))
+      ]
+
+  pub seeks_ends : (at : Mapping S F) (left : List E) (after : Mapping S F) → Seeks at left → SeeksMapped steps post at none after → left ≡ []
+  seeks_ends at left after (good, all, has, is) (rest, f, _, runs, how) =
+      let (later, has_later, _, skipped) = passed at all good has rest f runs in
+      elim how [
+        | inl ended ↦ is ∙ sym skipped ∙ ap (picked (h at.function)) (ends rest later after.source has_later ended.0)
+        | inr found ↦ absurd (found.2.0 refl)
+      ]
+
+pub picked_map : {B C E : Type 0} (h : C → Option E) (f : B → C) (xs : List B) → picked (λ x. h (f x)) xs ≡ picked h (map f xs)
+picked_map _ _ [] = refl
+picked_map h f (x ∷ xs) = ap (put (h (f x))) (picked_map h f xs)
 
 mod _ {B : Type 0} where
   abbrev front_of : Option (List B) → List B

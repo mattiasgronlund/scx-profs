@@ -112,9 +112,6 @@ UNIT = Unit(
         ("lib", "fn <Hull1d as FromIterator<f64>>::start_collecting"): "`collect` of Rattle starts with it",
         ("lib", "fn <Hull1d as FromIterator<f64>>::collect_one"): "`collect` of Rattle calls it for each item",
     },
-    left_out={
-        "tol": ("<Extent3d as ScaledZero>",),
-    },
     partial=(("lib", "<Hull1d as FromIterator<f64>>::from_iter"), ("lib", "shift"), ("lib", "ParamDomain::wrapped"), ("lib", "UvDomain::held"), ("lib", "scaled_zero"), ("lib", "Extent1d::hull")),
     closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "ParamDomain::turned_to"): ("shift(|x: Real| -> Real",), ("lib", "ParamDomain::up_to_cut"): ("at = |cut: Real, past: Real, x: Real| -> Real",),
         ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
