@@ -53,6 +53,7 @@ UNIT = Unit(
         ("ball_rt", "Ball::scaled"): "ball",
         ("ball_rt", "Ball::smallest"): "ball",
         ("ball_rt", "Ball::covers"): "ball",
+        ("ball_rt", "Ball::reach"): "ball",
         ("ball_rt", "Ball::diameter"): "ball",
         ("ball_rt", "Ball::holds"): "ball",
         ("ball_rt", "through"): "ball",
