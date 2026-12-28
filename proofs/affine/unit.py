@@ -19,6 +19,9 @@ REST = (
 )
 OPERATORS = ("Add", "Sub", "Mul", "Div")
 CERTIFIED = ("gamma", "Verdict::and", "Verdict::is_yes", "Bounded::at_most", "Bounded::above")
+# For `no_overflow`: the file and the name of the law, and the start of each reason
+RANGE = ("specs/WideRange.antt", "no_overflow")
+STEPS = "`Wide` is private, and only `Affine::inverse_wide` uses it. There the proof of the law keeps the exponent of each `Wide` between -2^20 and 2^20, for each map with entries of the type `f64`."
 
 UNIT = Unit(
     name="affine",
@@ -116,6 +119,15 @@ UNIT = Unit(
         ("lib", "const TURN_ROUNDINGS"): "`Affine::keeps_sizes` uses it. It has the value `MaybeNan::new(4.0 * f64::EPSILON)`",
     },
     complete=("frame",),
+    # `no_overflow` says that the formulas with 32 bits give the same rows as the formulas with whole numbers, for each map with entries of the type `f64`.
+    # That each sum is in range is in the steps of its proof, and not in its text: for each step there is a bound of the exponents (`Agree`, `Within`).
+    no_overflow={
+        ("lib", "Wide::new"): (*RANGE, ("e + k",), f"{STEPS} `new_agrees` has the sum, for the numbers `Wide::new(x, 0)` of the entries, for `Wide::new(1.0, 0)`, and for the result of each operator"),
+        ("lib", "Wide::double_of_product"): (*RANGE, ("self.e + o.e",), f"{STEPS} `double_agrees` has the sum, for the nine products of a cofactor with one over the determinant"),
+        ("lib", "<Wide as Add>::add"): (*RANGE, ("x.e - e",), f"{STEPS} `lined_same` has the difference for the two terms, for the sums of the determinant and, with `difference_agrees`, for the differences of the cofactors (`Sub` calls `Add`)"),
+        ("lib", "<Wide as Mul>::mul"): (*RANGE, ("self.e + o.e",), f"{STEPS} `product_agrees` has the sum, for the products of the cofactors and of the determinant"),
+        ("lib", "<Wide as Div>::div"): (*RANGE, ("self.e - o.e",), f"{STEPS} `quotient_agrees` has the difference, for the one division: one over the determinant"),
+    },
     not_proved=(
         "`math`: all items that are not of `Affine`",
         "the name of the operation in the errors of `Affine::rotation`",
