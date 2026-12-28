@@ -6,7 +6,7 @@ UNIT = Unit(
     generic=True,
     rust={"surface": "crates/scx-num/src/jet/surface.rs", "curve": "crates/scx-num/src/jet/curve.rs"},
     rattle={"lib": "proofs/jet_surface/src/lib.rt"},
-    functions={("lib", f"SurfaceJet::{n}"): "surface" for n in ("from_fn", "order", "point", "get", "get_mut", "map")},
+    functions={("lib", f"SurfaceJet::{n}"): "surface" for n in ("from_fn", "order", "point", "get", "get_mut", "iter", "map")},
     imports={
         "surface": {},
         "curve": {
@@ -22,14 +22,12 @@ UNIT = Unit(
     structs={("lib", "SurfaceJet"): "surface", ("lib", "CurveJet"): "curve", ("lib", "CurveJet2"): "curve"},
     traits={},
     impls={},
-    left_out={"surface": ("fn SurfaceJet::iter",)},
+    left_out={},
     complete=("surface", "curve"),
     different={},
-    helpers={
-        ("lib", "fn SurfaceJet::iter"): "it has the text of `iter` in Rust, but `D.saturating_sub(i)` stands for `D - i`",
-    },
+    helpers={},
     not_proved=(
-        "`SurfaceJet::iter`: its copy has `D.saturating_sub(i)` for `D - i`, because a closure cannot have the condition `i <= D`, that the range gives",
+        "`SurfaceJet::iter`: that the walk ends. The contract is for each list of items that ends with `None`. The items that come before that are not described",
         "that `map` drops `f`: the contract of the closure does not say that",
     ),
 )

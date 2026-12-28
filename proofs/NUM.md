@@ -1,6 +1,7 @@
 # Proofs for the rest of `scx-num`: state
 
-Coverage at `15d2deb`: 1515 of the 1603 functions outside `fmath` (94.5 %), and 94.6 % of the lines.
+Count on SCX `110c9fc9a5`, without `fmath` and without tests: 1324 functions. 1304 have a proved copy. The other 20 only write the text of an error or a debug value.
+Each function with another behaviour thus has a proof. "Open parts" names what the proofs do not say.
 
 "The text agrees" means that `python3 proofs/compare.py --scx DIR --part algo` finds no difference. `ALGO.md` says which Rust text `DIR` has. A crate can have
 functions that no rule of the tool accepts: its `unit.py` names each of them with the cause (for example 2 functions of `dense` and 4 of `arcs2d`).
@@ -33,7 +34,7 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 | `banded.rs` | 5 | 124 | proved; the text agrees |
 | `qp.rs` | 17 | 388 | proved, in the text of SCX #894 and #976, with laws on exact numbers for the start and for each step; the answer is the minimum only on exact numbers; the text agrees |
 | `jet/interval.rs` | 29 | 158 | proved, with laws of analysis; the text agrees |
-| `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | proved (crate `jet_surface`); the text agrees but for `SurfaceJet::iter` |
+| `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | proved (crate `jet_surface`); the text agrees |
 | `union_find.rs` | 2 | 18 | proved; the text agrees |
 | `matrix.rs` | 33 | 795 | proved; for `sv_decompose` the promise on the product `U W V^T` is only for exact numbers (`factors_law`); the text agrees |
 
@@ -209,7 +210,10 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - `from_poly` puts the terms past N in the remainder, not the terms past `TM_DEG`. With N = 0, `constant` and `add_ivl` lose the number; no caller uses N = 0.
 - `ring.rs`: `join` for `f64` compares bits, thus `join(0.0, -0.0)` is NaN, but the doc comment says "the same value".
 
+- SCX issue #2215 reports four faults of this document: `angle_between`, `Vec2::ccw_angle_between`, `Extent3d::intersect_line`, and `meets_ray` with `ray_entry`.
 - `vector3d.rs` and `vector2d.rs` (measured with the real Rust code; the exact statements that hold are in `proofs/vectors/specs`):
+  - `is_zero`, "True when the length is below `tol`", is false for some values outside 2^-500 <= |tol| <= 2^510 (`specs/IsZero.antt`): the zero vector with 1e-170 and
+    (1e200, 0, 0) with 1e300 give `false`. For `tol` = -1, a short vector gives `true`.
   - `angle_between` is wrong for long or very unlike vectors, because a product overflows: (1e78, 0, 0) and (1e78, 1e78, 0) give PI/2, and the angle is PI/4.
     The parallel vectors (1.4e154, 0, 0) and (0.9, 0, 0) also give PI/2. An infinite coordinate gives `Ok(NaN)`. Vectors of 1e-90 give `ZeroLength`.
   - `Vec2::ccw_angle_between`, "[0, 2 PI)": (1e4, 0) and (1e4, -3e-12) give 2 PI exactly. No caller outside tests.
@@ -283,11 +287,17 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 
 `Transform::approx_eq` and `Transform::mirrored`: `Flatten` over an array of arrays has no end in Rattle.
 
+`SurfaceJet::iter`: the contract is for each list of items that ends with `None`.
+
 `Debts::{iter, lead, basis}`, `SeveralDebts::new`, `Basis::{owed, deferred, decided, owes, lead, join}`, `Recorded::{stated, larger_covers, beyond, tells}`,
 `Stamp::join` and `Proofs::accepts` of `cert`. The cause is `core::iter::FromFn`, which has no `remaining` in Rattle.
 
 ## Open parts
 
+- `Vec2::is_zero` and `Vec3::is_zero` (`vectors`): the answer agrees with the exact length against `|tol|`, with a relative margin of 7/4 (plane) and 9/4 (space) of 2^-53, for
+  2^-500 <= |tol| <= 2^510. A true answer gives finite components for each `tol`. There is no law outside this range, but examples of wrong answers.
+- `scaled_zero` of a box (`extents`): the result is finite and within 13/4 of 2^-53 (relative) of `1e-12 (1 + M)`, where `M` is the largest size of a coordinate.
+- `SurfaceJet::iter` (`jet_surface`): the items are exactly the places `i + j <= D`, each one time, in the order of `from_fn`, with the value that `get` gives. Open: that the walk ends.
 - `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Laws on exact numbers: `turned_back` holds each value moved by whole periods (`turned_back_holds`).
   `turns` keeps its promise for at most 2^51 periods (`turns_found`). `wrapped` holds each finite range, with an explicit margin at the high end (`wrapped_holds`). The end of a negated
   period is finite for each base but `-f64::MAX` (`negated_exactly`). False promises (repeated with the real Rust code): for t = 1e18 and `TURN`, `turns` is more
