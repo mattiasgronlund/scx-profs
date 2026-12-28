@@ -172,9 +172,8 @@ UNIT = Unit(
     complete=("cdt", "replay"),
     not_proved=(
         "`InsertionCache`: the promise that each block is true (`Sound`) is an invariant of the type, thus no caller must show it. Rust has only the comment for it",
-        "`Triangulation::new`, `Triangulation::new_cached`: that the budget after an error is the same. For each input and each budget, one gives `Ok`"
-        " if and only if the other gives `Ok` (`decides`), the errors are equal (`blames`), and for `Ok` the triangulations and the budgets are equal"
-        " (`makes`, `same`)",
+        "`triangulate`, `triangulate_as`: the budget after an error that is not `Parity`. For `Triangulation::new` and `new_cached`, `leaves` names the one"
+        " budget after each error",
         "`Triangulation::new`, `Triangulation::new_cached`, for `Lenient::Yes`: that one more use of a segment changes only the counts of the sides, and not"
         " the mesh or the budget. For `Lenient::No`, `twice` promises this, for each place in the list and for the two directions. The counts can change the"
         " triangles: a side with two uses does not divide inside from outside. `Tri::c` counts to 255 and then stays there, so for more than 255 uses of a"
