@@ -9,7 +9,7 @@ UNREAD = "no compared text reads this: Rattle refuses a field that is not there"
 START = "a parameter that changes has a second name"
 
 CRATE = Crate(
-    commit="ccb5e8e6ef",
+    commit="2572d42bf56530dbdaec9ebc6d428d0f8e444a6a",
     rust={"enclose": "crates/scx-mass/src/enclose.rs"},
     rattle={"lib": "src/lib.rt"},
     pairs=(
