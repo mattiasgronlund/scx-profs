@@ -82,9 +82,12 @@ UNIT = Unit(
     not_proved=(
         "`Chain::of`: which path is the closest one, for a reach whose square is not a finite number, for a reach below 0, and for 2^32 pieces or"
         " more. For the first the promise is false: with gaps of 1e200 the totals are infinite, and `Chain::of` gives the first path that it finds",
-        "`Chain::of`: that it gives a chain for each order of the pieces where it gives one for one order. `same_answer` in `proofs/Listing.antt`"
-        " says that two chains for two orders of the same pieces are the same path, but for the direction and for the start of a loop, for a reach of"
-        " 2^-600 or more. The contracts do not exclude `Ambiguous` or `TooLong` for the other order, where a rounded sum is at the border",
+        "`Chain::of`: that it gives a chain for each order of the pieces where it gives one for one order, if the pieces are at the border of a rounded"
+        " sum. `each_order` in `proofs/AnyOrder.antt` proves this for all other pieces: one path is clear (`IsClear`: the exact sum of each other way"
+        " is above that of the path by more than 20 roundings for each piece and 2^-1000), and the exact sum of the lengths is below the largest double"
+        " by its roundings. At the border, `Ambiguous` or `TooLong` for the other order needs the promise on `total` below. `same_answer` in"
+        " `proofs/Listing.antt` says that two chains for two orders are the same path, but for the direction and for the start of a loop, for a reach"
+        " of 2^-600 or more",
         "`total`: that it takes the least number first, thus that the sum is the same for each order of its terms. The contract gives the sum in some"
         " order, for the length of a chain and for the sum of the gaps. `sort_by` needs one order for all pairs, and `total_cmp` promises none for a NaN",
     ),
