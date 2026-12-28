@@ -2,7 +2,7 @@
 """What `compare.py` compares for the crate `nurbs_parts`."""
 from units import Unit
 
-OVER = ("add", "at_value", "pieces", "NurbsSurface::parts")
+OVER = ("add", "at_value", "moved", "pieces", "NurbsSurface::parts")
 SURFACE = ("copies_met", "domain", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "turns_to")
 
 UNIT = Unit(
@@ -14,15 +14,14 @@ UNIT = Unit(
         "enclose": "crates/scx-nurbs-surface/src/enclose.rs",
     },
     rattle={"lib": "proofs/nurbs_parts/src/lib.rt"},
-    # The text of `add` needs a new rule: `out.iter_mut().find(f)` gives the item, and `out.iter().position(f)` its index. The contract of
-    # `find` does not say that the items before it stay the same. `f` only reads, so the two find the same item.
-    # `HALF` is a name for the `0.5` of `parts`, `FURTHEST_COPY` has the bits of `(1_u64 << 50) as f64`, and the copy has no `D`.
+    # `add` has the rule 214 of `compare.py`: `out.iter_mut().find(f)` gives the item, and `out.iter().position(f)` its index. The contract
+    # of `find` in Rattle does not say that the items before it stay the same.
     functions={
         **{("lib", f): "eval_over" for f in OVER},
         **{("lib", f"NurbsSurface::{f}"): "surface" for f in SURFACE},
         ("lib", "NurbsSurface::read_in_place"): "enclose",
     },
-    # The copy has the two knot vectors and the two periods, and no other field: `parts` and the functions that it calls read
+    # The copy has the two knot vectors and the two periods, and no other field (the rule 215): `parts` and the functions that it calls read
     # only these. Its invariant `sound` is what `closed_to` of `closure.rs` gives: `p` is `b - a`, finite and above 0.
     structs={("lib", "NurbsSurface"): "surface"},
     enums={("lib", "ParamAxis"): "surface"},
@@ -94,6 +93,7 @@ UNIT = Unit(
     # - Exact copies at the cut, in the margin between two parts, and exact copies for a range of a period or longer.
     not_proved=(
         *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces", "point_piece", "piece_less", "origin")),
-        *("about", "moved", "tensor", "join"),
+        *("about", "tensor", "join"),
+        "`moved` for an `o` that is not `None`: its text is compared, and its contract is only for `None`",
     ),
 )
