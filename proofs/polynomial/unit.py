@@ -128,6 +128,7 @@ UNIT = Unit(
         " the condition `IsHeavy`: see `cubic_keeps` in `lemmas/Caller.antt`."
         " `CubicBack`, in `AreBack`, carries the two theorems to `solve_cubic`: the balanced coefficients meet each condition about the sizes and the signs of the coefficients."
         " The one condition on the coefficients of the caller is `HasLower`: c0 and c1 are not both zeros."
+        " `lost_in_solve` in `proofs/Refusal.antt` shows that the clause `origin` of `solve_cubic` refuses a list without one of three roots."
         " With `finish`, no critical point with the sign 0, and returned roots below about 2^300 in size, each change of the sign of the exact p is near a returned root"
         " (`AllCaught`): a place that rounds to this root is not further from the change than the pseudo-zero radius of the module comment, with `allowance` in place of 2^-90 S."
         " `allowance` is 2^-79 S and 2^-700 of the weight at the root; the second part is the larger one only very near to 0."
