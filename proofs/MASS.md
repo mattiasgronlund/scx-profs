@@ -6,8 +6,8 @@ the parts below, and each crate builds with no open goal.
 
 The Rust text is that of SCX commit `3c5dafa1b9`, but for the crates that are about repairs. The repairs are pull requests that are not in SCX
 `main` yet: `mass_closed` is about SCX #962, `mass_slivers` about SCX #1020, `mass_joins` about SCX #1020 and #1029, and `mass_strip` and `mass_patch`
-about SCX #1030. `mass_cell`, `mass_rim`, `mass_cuts` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. The file
-`pairs.py` of a crate has the commit.
+about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. `mass_cuts` is about SCX commit
+`ccb5e8e6ef`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a closed net. The file `pairs.py` of a crate has the commit.
 
 An agent that did not write the proofs has looked for contracts that say less than their text. It repaired three clauses. "Proved" here never
 means that a range is narrow: the whole line is always a correct answer.
@@ -21,7 +21,7 @@ means that a range is narrow: the whole line is always a correct answer.
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | yes, `pairs.py` |
 | `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `speeds` and `cap_area`. The area that `seams` returns holds the sum of the bounds of all slits and corners; that this sum holds the flux over a face is not proved yet. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | yes, `pairs.py` |
 | `enclose.rs`: a span cell whose box passes a line | `mass_rim` | the value of `span` holds the weighted integral of the cell also where `rim` reads it by the formula of one patch. The premises are in one record at the top of `specs/Witness.antt`, with two examples that meet all of them. Also proved: to make the running sums new changes no cell | yes, `pairs.py` |
-| `breaks.rs`: `net_lines`; `enclose.rs`: `rough`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line that `net_lines` goes through is inside a part. That it goes through each copy of a knot is proved for a range at most 2^20 periods away, and a knot more than 2^-28 periods past the first one. For a surface that is not a net, nothing is said about its lines | yes, `pairs.py` |
+| `breaks.rs`: `told` and `net_lines`; `enclose.rs`: `rough`, `long`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line of any copy of the net is inside a part (see below). For a surface that is not a net, nothing is said about its lines | yes, `pairs.py` |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | yes, `pairs.py` |
 | `enclose.rs`: `slivers`, `net_range`, `spans_over` and `span_range` | `mass_slivers` | the range of a sliver holds its part of the cell, also with a corner of the trim inside (see below) | yes, `pairs.py` |
 | `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | yes, `pairs.py` |
@@ -73,6 +73,23 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
 **Open premise:** `Spanwise` in `specs/Curve.antt`. It says that `patch::coeffs2` returns such a hull. Its place in the code is `centred_in` (`patch.rs`),
 `Curve2::enclose_derivs_over`, `NurbsCurve::pieces` and `hull_with`. No proof has the text of these functions. The range of `span_g` over one knot span of the
 surface is a premise too, and so is a sum in `span_range` that does not overflow.
+
+`mass_cuts` is about the lines of a net with a period. A line on the copy `m` is the float `k + m * period` of an inner knot `k`, if it is strictly between
+the floats `first + m * period` and `last + m * period`. A cut is the float where a copy starts (`copy_start`). The theorems:
+
+- The contracts of `crosses` and `patches`: if `crosses` returns false, no line of any copy is strictly inside the range. No line is strictly inside a
+  part that `patches` gives. `specs/Every.antt` has the main step: the list of `net_lines` has each line inside a range that `told` accepts.
+- `specs/Counted.antt`: for a range that `told` accepts, the two walks end (`lines_end`, `cuts_end`). There is no other limit of the numbers.
+- `specs/Exact.antt`: the exact place `k + m period` is not inside such a range by more than 8 roundings of the numbers that make it (`slack`). A knot can be
+  so near to an end of its copy that the two have one float. Then only the cut beside it is a line.
+- `specs/Refused.antt`: the contract of `crosses` refuses the text before the repair. For a range of 65 periods with none of the net's own knots, the old
+  function returned false, and the line 5/2 is inside.
+
+The premises (`Sound` in `specs/Missed.antt`): the numbers are finite doubles, the domain starts at the first knot, and the last knot is one period past the first
+one, by an eighth of a period. `closed_is` proves the last premise for a period that is `last - first`, rounded. This is the period of `NurbsSurface`.
+
+The repair for SCX `main` alone is commit `7c84613c67`. There, `cuts_within` leaves out a cut that is nearer to an end of the range than `cut_rounding`. The
+functions `told`, `rough`, `crosses` and `patches`, and the loops of `net_lines`, have the same text there. No proof is about that `cuts_within`.
 
 `mass_links` connects `mass_joins` to `mass_rim` and `mass_strip`. One step stays a premise: that a NURBS curve has a derivative over a cell
 without such a knot inside.
