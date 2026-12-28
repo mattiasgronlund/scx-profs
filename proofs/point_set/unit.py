@@ -75,6 +75,8 @@ UNIT = Unit(
         "the order of the passes of `convex_hull` if a coordinate is a NaN: the bits of a NaN are open, and thus its place in `total_cmp`."
         " No public function gives it such a point: `tighten` takes only the points with two finite coordinates",
         "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",
+        "that the least area in `least_area_direction` is a number: for coordinates near 1e308 the area of an edge can be a NaN, and"
+        " then no other area is less",
         "that the sum in `containment` is the exact winding number: this is false for a diagonal step with a rounded cross product",
     ),
 )
