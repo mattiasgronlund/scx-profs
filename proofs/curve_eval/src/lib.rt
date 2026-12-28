@@ -26,6 +26,8 @@ const ONE: Real = 1.0;
 const MAX_DEGREE: usize = 31;
 /// How much narrower than its span a range is before its derivative comes from the direction's blossoms.
 const NARROW: Real = 1024.0;
+const HALF: Real = 0.5;
+const NAN: Real = MaybeNan::new(f64::NAN);
 /// The orders that the ordinary jet has.
 const JET: usize = 4;
 const SMALL_TOP: usize = 4;
@@ -959,6 +961,7 @@ where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { order ≤ 9 }
     ensures over { (j : _) → result ≡ Some j → specs.RawOver curve.now u order j }
+    ensures place { (j : _) → result ≡ Some j → u.lo ≡ u.hi → specs.InKnots curve.now.knots u.lo → specs.AtPlace curve.now u order j }
 {
     let (lo, hi) = (u.lo, u.hi);
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
@@ -987,14 +990,95 @@ where l >= 1, logic l,
     all
 }
 
-/// THE NAMED PREMISE ON THE CODE, AND IT IS OPEN: `NurbsCurve::jet_over` (crates/scx-nurbs/src/eval_over.rs), with `pieces`, `jet_span`, `derivs_over` and `centred`. Its ranges
-/// hold the point and the derivatives of the orders 1 to `order`, from both sides of each knot inside the range.
-pub trait Evaluator<level l>
-where l >= 1, logic l,
+/// The closure `repeats` of `spread`: a knot of the range `a..b` is there more than `p` times.
+#[total]
+fn repeats(knots: &[Real], a: usize, b: usize, p: usize) -> bool {
+    let mut run = 0_usize;
+    let mut prev: Real = NAN;
+    for i in a..b {
+        let k = match knots.get(i) {
+            Some(&k) => k,
+            None => return false,
+        };
+        if k == prev {
+            run = run.saturating_add(1);
+        } else {
+            run = 1;
+            prev = k;
+        }
+        if run > p {
+            return true;
+        }
+    }
+    false
+}
+
+/// `spread`: the range is wider than a point, and no knot inside it breaks the curve. The proof does not use the answer: it has the premise that the formulas of two spans that
+/// meet agree at the knot (`specs.Continuous`).
+#[total]
+fn spread(kv: &KnotVector, u: Ivl) -> bool {
+    let (lo, hi) = (u.lo, u.hi);
+    if !(lo < hi && lo.is_finite() && hi.is_finite()) {
+        return false;
+    }
+    let ks = kv.knots();
+    let (a, b) = (ks.partition_point(|&k| k <= lo), ks.partition_point(|&k| k < hi));
+    let (low, high) = kv.ends();
+    let (inner_lo, inner_hi) = (ks.partition_point(|&k| k <= low), ks.partition_point(|&k| k < high));
+    let p = kv.degree();
+    !repeats(ks, a, b.min(inner_lo), p) && !repeats(ks, a.max(inner_hi), b, p)
+}
+
+/// `meet`: `x` cut down to `to`, where the two have a common part.
+#[total]
+fn meet(x: Ivl, to: Ivl) -> Ivl
+    ensures { result ≡ x ⊎ result ≡ specs.clipped x to.lo to.hi }
 {
-    fn jet_over(&self, curve: &NurbsCurve, t: Ivl, order: usize) -> Vec<Box2>
-        requires { specs.CurveWell curve.now }
-        ensures holds { specs.RawOver curve.now t order result };
+    if to.lo <= x.hi && to.hi >= x.lo { clip(x, to.lo, to.hi) } else { x }
+}
+
+/// `centred_on`, with `dt` for `u - m`.
+#[total]
+fn centred_on<level l>(dt: Ivl, point: Box2, mid: Box2, d1: Box2) -> Box2
+where l >= 1, logic l,
+    ensures centred { specs.CentredOn dt point mid d1 result }
+{
+    Box2 { x: meet(point.x, mid.x + d1.x * dt), y: meet(point.y, mid.y + d1.y * dt) }
+}
+
+/// `jet_over` of a curve without weights. The part of `centred` that makes the derivatives smaller is not here: `jet_over` does not ask for it.
+#[total]
+fn jet_over<level l>(curve: &NurbsCurve, u: Ivl, order: usize) -> Vec<Box2>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { order ≤ 9 }
+    ensures holds { specs.RawOver curve.now u order result }
+{
+    let whole = Box2 { x: Ivl::whole(), y: Ivl::whole() };
+    let mut j = match pieces(curve, u, order) {
+        Some(j) => j,
+        None => vec![whole; order + 1],
+    };
+    if !spread(curve.knot_vector(), u) {
+        return j;
+    }
+    let m = HALF * u.lo + HALF * u.hi;
+    let dt = u - Ivl::from(m);
+    let mid = match pieces(curve, Ivl::from(m), 0) {
+        Some(p) => match p.get(0) {
+            Some(b) => *b,
+            None => whole,
+        },
+        None => whole,
+    };
+    let first = match j.get(1) {
+        Some(b) => *b,
+        None => return j,
+    };
+    if let Some(point) = j.get_mut(0) {
+        *point = centred_on(dt, *point, mid, first);
+    }
+    j
 }
 
 /// `v.narrowed(h)`, for the two coordinates: `meet2` of `enclose_derivs_over`.
@@ -1017,13 +1101,15 @@ where l >= 1, logic l,
 }
 
 /// `Curve2::enclose_derivs_over` for a NURBS curve without weights: the point is the box 0.
-fn enclose_derivs_over<level l, E: Evaluator<l>>(eval: &E, curve: &NurbsCurve, t: Ivl, order: usize) -> Vec<Box2>
+#[total]
+fn enclose_derivs_over<level l>(curve: &NurbsCurve, t: Ivl, order: usize) -> Vec<Box2>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { specs.InDomain curve.now t.lo t.hi }
+    requires { order ≤ 9 }
     ensures holds { specs.RawOver curve.now t order result }
 {
-    let mut j = eval.jet_over(curve, t, order);
+    let mut j = jet_over(curve, t, order);
     if t.lo.is_nan() || t.hi.is_nan() || t.lo >= t.hi {
         return j;
     }
@@ -1054,15 +1140,16 @@ where l >= 1, logic l,
 }
 
 /// The derivatives of the orders 0 to `order`, each divided by the factorial of its order. The case `Curve2::OnChart` is not here.
-fn take2<level l, E: Evaluator<l>>(eval: &E, c: &NurbsCurve, t: Ivl, n: usize, order: usize) -> Vec<Box2>
+#[total]
+fn take2<level l>(c: &NurbsCurve, t: Ivl, n: usize, order: usize) -> Vec<Box2>
 where l >= 1, logic l,
     requires { specs.CurveWell c.now }
     requires { specs.InDomain c.now t.lo t.hi }
     requires { n ≤ order }
     requires { order ≤ 9 }
-    ensures holds { specs.Inside c.now t → specs.HoldsOver c.now t n result }
+    ensures holds { specs.Ready c.now t → specs.HoldsOver c.now t n result }
 {
-    let j = if t.lo < t.hi { enclose_derivs_over(eval, c, t, order) } else { eval.jet_over(c, t, order) };
+    let j = if t.lo < t.hi { enclose_derivs_over(c, t, order) } else { jet_over(c, t, order) };
     let mut out = Vec::new();
     if let Some(point) = j.get(0) {
         out.push(*point);
@@ -1079,15 +1166,16 @@ where l >= 1, logic l,
 }
 
 /// The point and the Taylor coefficients of the orders 1 to `n` of a curve over the range `t`.
-pub fn coeffs2<level l, E: Evaluator<l>>(eval: &E, c: &NurbsCurve, t: Ivl, n: usize) -> Vec<Box2>
+#[total]
+pub fn coeffs2<level l>(c: &NurbsCurve, t: Ivl, n: usize) -> Vec<Box2>
 where l >= 1, logic l,
     requires { specs.CurveWell c.now }
     requires { specs.InDomain c.now t.lo t.hi }
     requires { n ≤ 9 }
-    ensures holds { specs.Inside c.now t → specs.HoldsOver c.now t n result }
+    ensures holds { specs.Ready c.now t → specs.HoldsOver c.now t n result }
 {
     if let Some(out) = curve_centred(c, t, n) {
         return out;
     }
-    if n <= JET { take2(eval, c, t, n, JET) } else { take2(eval, c, t, n, 9) }
+    if n <= JET { take2(c, t, n, JET) } else { take2(c, t, n, 9) }
 }
