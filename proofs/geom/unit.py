@@ -105,6 +105,7 @@ UNIT = Unit(
         ("polyline_rt", "simplify"): "polyline",
         ("footprint_rt", "path_runs_inside"): "footprint",
         ("footprint_rt", "runs_inside"): "footprint",
+        ("footprint_rt", "push_cut"): "footprint",
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={

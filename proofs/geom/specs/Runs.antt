@@ -11,6 +11,7 @@ from Rattle.geom.specs.Polyline use infinity, minus_zero
 from Rattle.vectors.specs use IsHypot, dot2, gap2, length_squared2, moved2, one, scaled2, zero
 from Rattle.vectors.types use Point2, Vec2
 from RattleGenerated.Prelude use None, Option, Some
+from RattleLanguage.Options use any
 from native.List use drop, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, Perm, [], ◌++◌, ◌∷◌
@@ -22,9 +23,12 @@ abbrev pub spread : {A B : Type 0} → (A → List B) → List A → List B
 spread f [] = []
 spread f (x ∷ xs) = f x ++ spread f xs
 
--- The outline: the edges of all loops of the region.
-abbrev pub region_edges : List (List (Point2 Float)) → List Edge
-region_edges region = spread edges_of region
+-- The outline: the edges of all loops of all regions.
+abbrev pub region_edges : List (List (List (Point2 Float))) → List Edge
+region_edges regions = spread edges_of (spread (λ loops. loops) regions)
+
+abbrev pub inside : List (List (List (Point2 Float))) → Point2 Float → Bool
+inside regions q = any (λ r. in_region r q) regions
 
 -- `far` is the least of `start` and the distances from `q` to the edges.
 abbrev pub IsLeast : Point2 Float → (start : Float) → List Edge → (far : Float) → Type 0
@@ -32,8 +36,8 @@ IsLeast q start [] far = far ≡ start
 IsLeast q start (e ∷ edges) far = (here : Float) × IsToSegment q e.0 e.1 here × IsLeast q (least start here) edges far
 
 -- `far` is the distance from `q` to the outline.
-abbrev pub IsClear : List (List (Point2 Float)) → Point2 Float → (far : Float) → Type 0
-IsClear region q far = IsLeast q infinity (region_edges region) far
+abbrev pub IsClear : List (List (List (Point2 Float))) → Point2 Float → (far : Float) → Type 0
+IsClear regions q far = IsLeast q infinity (region_edges regions) far
 
 -- Where the piece from `p` along `r` meets the line of an edge, and the foot of the first end of the edge.
 abbrev pub crossed_at : Point2 Float → Vec2 Float → Edge → List Float
@@ -47,11 +51,15 @@ crossed_at p r (a, b) =
 abbrev pub on_piece : Float → Bool
 on_piece t = le zero t && le t one
 
+-- What the cut `t` gives to the list.
+abbrev pub on_step : Float → List Float
+on_step t = cond (on_piece t) (t ∷ []) []
+
 -- `ts` has the ends of the piece from `p` along `r` and the cuts that are on it, in order.
 abbrev pub IsCuts : Point2 Float → Vec2 Float → List Edge → (ts : List Float) → Type 0
 IsCuts p r edges ts = Perm (kept on_piece (zero ∷ one ∷ spread (crossed_at p r) edges)) ts × IsSorted order_of ts
 
--- A piece of the path between two cuts, and whether its middle is in the region.
+-- A piece of the path between two cuts, and whether its middle is in a region.
 abbrev pub Stretch : Type 0
 Stretch = Point2 Float × Point2 Float × Bool
 
@@ -69,12 +77,12 @@ abbrev pub IsClosed : (margin : Float) → List (Point2 Float) → (closed : Boo
 IsClosed margin [] closed = closed ≡ false
 IsClosed margin (p ∷ path) closed = (apart : Float) × IsHypot (gap2 p (end_of p path)) apart × (closed ≡ le apart margin)
 
-mod _ (region : List (List (Point2 Float))) where
-  -- The middle of the run is in the region, and farther from the outline than the least clearance.
+mod _ (regions : List (List (List (Point2 Float)))) where
+  -- The middle of the run is in a region, and farther from the outline than the least clearance.
   abbrev pub RunCrosses : (run : List Edge) → (result : Bool) → Type 0
   RunCrosses run result =
       (length : Float) × Adds minus_zero run length
-      × Crosses (λ m r. r ≡ in_region region m) (IsClear region) (least_clearance length) (halved length) run result
+      × Crosses (λ m r. r ≡ inside regions m) (IsClear regions) (least_clearance length) (halved length) run result
 
   -- The walk over the pieces. A piece outside ends the run, and a run that has a crossing at each end is tested.
   abbrev pub Reads : (closed : Bool) → List Stretch → (run : List Edge) → (crossed : Bool) → (result : Bool) → Type 0
@@ -86,12 +94,12 @@ mod _ (region : List (List (Point2 Float))) where
       ⊎ (((crossed ≡ false) ⊎ RunCrosses run false) × Reads closed pieces [] true result)
 
   mod _ (margin : Float) where
-    -- `q` is in the region, and farther from the outline than the margin.
+    -- `q` is in a region, and farther from the outline than the margin.
     abbrev pub IsDeep : Point2 Float → Type 0
-    IsDeep q = (in_region region q ≡ true) × (far : Float) × IsClear region q far × (lt margin far ≡ true)
+    IsDeep q = (inside regions q ≡ true) × (far : Float) × IsClear regions q far × (lt margin far ≡ true)
 
     abbrev pub IsShallow : Point2 Float → Type 0
-    IsShallow q = (in_region region q ≡ false) ⊎ ((far : Float) × IsClear region q far × (lt margin far ≡ false))
+    IsShallow q = (inside regions q ≡ false) ⊎ ((far : Float) × IsClear regions q far × (lt margin far ≡ false))
 
     -- The pieces between neighbours of `ts`. A deep middle gives `true` at once. If there is none, `Next` has all pieces.
     abbrev pub Along : Point2 Float → Vec2 Float → (result : Bool) → (Next : List Stretch → Type 0)
@@ -103,7 +111,7 @@ mod _ (region : List (List (Point2 Float))) where
         let b = moved2 p (scaled2 r t1) in
         (IsDeep (midpoint a b) × (result ≡ true))
         ⊎ (IsShallow (midpoint a b)
-          × Along p r result Next (t1 ∷ ts) (pieces ++ (a, b, in_region region (midpoint a b)) ∷ []))
+          × Along p r result Next (t1 ∷ ts) (pieces ++ (a, b, inside regions (midpoint a b)) ∷ []))
 
     -- No piece is deep. An open path is read from its start. A closed one is read from its first piece outside.
     abbrev pub Finishes : (path : List (Point2 Float)) → List Stretch → (result : Bool) → Type 0
@@ -120,19 +128,25 @@ mod _ (region : List (List (Point2 Float))) where
     Traces path [] pieces result = Finishes path pieces result
     Traces path (p ∷ []) pieces result = Finishes path pieces result
     Traces path (p ∷ q ∷ left) pieces result =
-        (ts : List Float) × IsCuts p (gap2 q p) (region_edges region) ts
+        (ts : List Float) × IsCuts p (gap2 q p) (region_edges regions) ts
         × Along p (gap2 q p) result (λ all. Traces path (q ∷ left) all result) ts pieces
 
 -- `result` is what the code gives for the path. One point is `true` when it is deep.
-abbrev pub RunsInside : List (Point2 Float) → List (List (Point2 Float)) → (margin : Float) → (result : Bool) → Type 0
-RunsInside [] region margin result = Traces region margin [] [] [] result
-RunsInside (q ∷ []) region margin result =
-    (IsDeep region margin q × (result ≡ true)) ⊎ (IsShallow region margin q × (result ≡ false))
-RunsInside (p ∷ q ∷ path) region margin result = Traces region margin (p ∷ q ∷ path) (p ∷ q ∷ path) [] result
+abbrev pub RunsInside : List (Point2 Float) → List (List (List (Point2 Float))) → (margin : Float) → (result : Bool) → Type 0
+RunsInside [] regions margin result = Traces regions margin [] [] [] result
+RunsInside (q ∷ []) regions margin result =
+    (IsDeep regions margin q × (result ≡ true)) ⊎ (IsShallow regions margin q × (result ≡ false))
+RunsInside (p ∷ q ∷ path) regions margin result = Traces regions margin (p ∷ q ∷ path) (p ∷ q ∷ path) [] result
 
 -- The answers for the regions, each alone, up to the first `true`. One `true` is sufficient.
 abbrev pub RunsInsideOne : List (Point2 Float) → List (List (List (Point2 Float))) → (margin : Float) → (result : Bool) → Type 0
 RunsInsideOne path [] margin result = result ≡ false
 RunsInsideOne path (region ∷ regions) margin result =
-    (RunsInside path region margin true × (result ≡ true))
-    ⊎ (RunsInside path region margin false × RunsInsideOne path regions margin result)
+    (RunsInside path (region ∷ []) margin true × (result ≡ true))
+    ⊎ (RunsInside path (region ∷ []) margin false × RunsInsideOne path regions margin result)
+
+-- The answer for all regions together. When it is `false`, the answers for the regions, each alone.
+abbrev pub RunsInsideAny : List (Point2 Float) → List (List (List (Point2 Float))) → (margin : Float) → (result : Bool) → Type 0
+RunsInsideAny path regions margin result =
+    (RunsInside path regions margin true × (result ≡ true))
+    ⊎ (RunsInside path regions margin false × RunsInsideOne path regions margin result)
