@@ -18,7 +18,7 @@ UNIT = Unit(
     rust={"point_set": "crates/scx-algo/src/point_set.rs"},
     rattle={"lib": "proofs/point_set/src/lib.rt"},
     functions={
-        **{("lib", n): "point_set" for n in ("frame_of", "box_of", "convex_hull")},
+        **{("lib", n): "point_set" for n in ("frame_of", "box_of", "convex_hull", "past", "past_on_an_axis")},
         **{("lib", f"PointSet::{n}"): "point_set" for n in SET},
         **{("lib", f"PointLoop::{n}"): "point_set" for n in LOOP},
     }
@@ -36,6 +36,7 @@ UNIT = Unit(
             "Extent3d": "scx_num::extent3d",
             "Point3": VECTOR3,
             "UnitVec3": VECTOR3,
+            "Vec3": VECTOR3,
             **{n: FIT for n in ("PointSetType", "best_fit_plane", "best_fit_point")},
             "segment_point_distance": "crate::geom::line",
             "polygon_area": "crate::geom::polygon",
@@ -52,7 +53,7 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use errors::Result; use extents::Extent3d; use fit::{PointSetType, best_fit_plane, best_fit_point};"
         " use geom::num_line::segment_point_distance; use geom::polygon::polygon_area; use pseudo_box::{BoxBasis, PseudoBox};"
-        " use vectors::{FloatTests, Point3, UnitVec3}; type Real = MaybeNan<f64>; impl PointSet {} impl PointLoop {}",
+        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl PointSet {} impl PointLoop {}",
     },
     structs={("lib", n): "point_set" for n in ("Deviations", "PointSet", "PointLoop")},
     enums={("lib", "PointContainment"): "point_set"},
