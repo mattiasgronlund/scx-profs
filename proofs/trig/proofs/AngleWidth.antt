@@ -1,0 +1,305 @@
+-- The width of the result of `atan2`: the ends of the loop are the results for two corners, and the angles of two corners are
+-- near to each other.
+from Prim.Native.Nat use suc, zero, ◌^◌, ℕ
+from Rattle.core.specs.Lemmas.Numbers.Elementary.PiDigits use quarter_high
+from Rattle.core.specs.Numbers.Elementary.Angles use atan2
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.fmath_shared.specs.Steps use to_abs
+from Rattle.interval.specs.Contracts use WidensTo
+from Rattle.interval.types use Ivl
+from Rattle.trig.crate.proofs.AngleLoop use Loop, Mem, Pair, far, items, π_under
+from Rattle.trig.crate.proofs.Arcs use Dir, direction, down_, up_
+from Rattle.trig.crate.proofs.Corners use
+    Neg, Not_nan, Not_neg, Not_pos, Pos, angle, corner_close, corner_turn, finite_dir, neg_or, not_zero_down, not_zero_up, pos_or
+from Rattle.trig.crate.proofs.Ends use finite_number, nothing
+from Rattle.trig.crate.proofs.Near use Close, margin
+from Rattle.trig.crate.proofs.Sweeps use Beyond, Clear, off_origin, right_quarter, sweep
+from Rattle.trig.crate.proofs.TurnEnds use not_inf, outwards, wide_ends
+from Rattle.trig.specs.Contracts use IsAngle
+from RattleFloats.Ieee use Float, fin, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.FloatOps use le_iff
+from RattleFloats.Proofs.Fractions use //_pos
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, rat_reflects, ≤_trans
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+use RattleFloats.Solve.Real as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use ℤ
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+from native.Nat use mul-pos
+from reals.Analysis.Pi use In-π, π, π/2
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat
+from reals.Field.FieldLaws use algebra, ≤_antisymm
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+use reals.Rational.RatLaws as QL
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the loop keeps
+
+-- `e` is the result for one of the corners.
+abbrev pub Met : (e : Float) (all : List Pair) → Type 0
+Met e all = (p : Pair) × Mem p all × IsAngle p.0 p.1 e
+
+-- Each end is the end from before the loop, or the result for one of the corners.
+abbrev pub Attains : (lo hi : Float) (all : List Pair) → Type 0
+Attains lo hi all = ((lo ≡ inf false) ⊎ Met lo all) × ((hi ≡ inf true) ⊎ Met hi all)
+
+one_of : (P : Float → Type 0) (t : Bool) (a b : Float) → P a → P b → P (cond t a b)
+one_of P true a b p q = p
+one_of P false a b p q = q
+
+pub attains_so : (lo hi a lo' hi' : Float) (x : Pair) (old rest all : List Pair) → Loop lo hi old all → old ≡ x ∷ rest → IsAngle x.0 x.1 a
+    → lo' ≡ least lo a → hi' ≡ greatest hi a → Attains lo hi all → Attains lo' hi' all
+attains_so lo hi a lo' hi' x old rest all L e is l h (low, high) =
+    let here : Met a all = (x, L.0 x (subst (Mem x) (sym e) (inl refl)), is) in
+    (subst (λ z. (z ≡ inf false) ⊎ Met z all) (sym l) (one_of (λ z. (z ≡ inf false) ⊎ Met z all) (lt lo a || is_nan a) lo a low (inr here)),
+     subst (λ z. (z ≡ inf true) ⊎ Met z all) (sym h) (one_of (λ z. (z ≡ inf true) ⊎ Met z all) (lt a hi || is_nan a) hi a high (inr here)))
+
+-- ---- The angle of a corner, from the signs of the two numbers
+
+not_negative : (m : ℕ) (e : ℤ) → ¬ (𝟘 ≤ val (fin true (suc m) e))
+unfolding val
+not_negative m e h =
+    let size = //_pos _ _ (mul-pos {m = suc m} omega (up_pos e)) (down_pos e) in
+    lin (size & h) (reify atom) unfold follows in tt
+
+not_up : (m : ℕ) (e : ℤ) → ¬ (𝟘 < val (fin true m e))
+not_up zero e h = h (lin (nothing true e) (reify atom) unfold follows in tt)
+not_up (suc m) e h = not_negative m e (lin h (reify atom) unfold follows in tt)
+
+below_one : (m : ℕ) (e : ℤ) → ¬ (val (fin false (suc m) e) ≤ 𝟘)
+unfolding val
+below_one m e h =
+    let size = //_pos _ _ (mul-pos {m = suc m} omega (up_pos e)) (down_pos e) in
+    lin (size & h) (reify atom) unfold follows in tt
+
+up_side : (y x : Float) → Not_nan x → Pos y → R.𝟘 R.≤ angle y x
+up_side (fin s zero e) x _ p = absurd (not_zero_up _ p (nothing s e))
+up_side (fin s (suc m) e) (fin t n d) _ p = (finite_dir s (suc m) e t n d (not_zero_up _ p)).4 (lin p (reify atom) unfold follows in tt)
+up_side (fin s (suc m) e) (inf false) _ p = SR.lin tt (reify SR.atom) unfold SR.follows in tt
+up_side (fin false (suc m) e) (inf true) _ p = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+up_side (fin true (suc m) e) (inf true) _ p = absurd (not_up (suc m) e p)
+up_side (inf false) (fin _ _ _) _ _ = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+up_side (inf false) (inf false) _ _ = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+up_side (inf false) (inf true) _ _ = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+up_side (inf true) _ _ never = absurd never
+up_side (nan _ _ _) _ _ never = absurd never
+up_side _ (nan _ _ _) X _ = absurd (X tt)
+
+down_side : (y x : Float) → Not_nan x → Neg y → angle y x R.≤ R.𝟘
+down_side (fin s zero e) x _ p = absurd (not_zero_down _ p (nothing s e))
+down_side (fin s (suc m) e) (fin t n d) _ p = (finite_dir s (suc m) e t n d (not_zero_down _ p)).3 (lin p (reify atom) unfold follows in tt)
+down_side (fin s (suc m) e) (inf false) _ p = SR.lin tt (reify SR.atom) unfold SR.follows in tt
+down_side (fin true (suc m) e) (inf true) _ p = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+down_side (fin false (suc m) e) (inf true) _ p = absurd (below_one m e (lin p (reify atom) unfold follows in tt))
+down_side (inf true) (fin _ _ _) _ _ = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+down_side (inf true) (inf false) _ _ = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+down_side (inf true) (inf true) _ _ = SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt
+down_side (inf false) _ _ never = absurd never
+down_side (nan _ _ _) _ _ never = absurd never
+down_side _ (nan _ _ _) X _ = absurd (X tt)
+
+Quarter : ℝ → Type 0
+Quarter z = (R.neg π/2 R.≤ z) × (z R.≤ π/2)
+
+right_side : (y x : Float) → Not_nan y → Pos x → Quarter (angle y x)
+unfolding Quarter
+right_side (fin s zero e) (fin false n d) _ p = (SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt, SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt)
+right_side (fin s zero e) (fin true n d) _ p = absurd (not_up n d p)
+right_side (fin s (suc m) e) (fin t n d) _ p = right_quarter _ _ p
+right_side (inf false) (fin _ _ _) _ _ = (SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt, SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt)
+right_side (inf true) (fin _ _ _) _ _ = (SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt, SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt)
+right_side (fin s zero e) (inf false) _ _ = (SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt, SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt)
+right_side (fin s (suc m) e) (inf false) _ _ = (SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt, SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt)
+right_side (inf false) (inf false) _ _ = (SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt, SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt)
+right_side (inf true) (inf false) _ _ = (SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt, SR.lin In-π.0 (reify SR.atom) unfold SR.follows in tt)
+right_side (nan _ _ _) _ Y _ = absurd (Y tt)
+right_side _ (inf true) _ never = absurd never
+right_side _ (nan _ _ _) _ never = absurd never
+
+-- An angle of the code is the angle of the point: also on the axis to the right of 0, where the code gives a zero.
+angle_is : (y x : Float) → IsFinite y → IsFinite x → ¬ (val y ≡ 𝟘) ⊎ 𝟘 < val x → angle y x ≡ atan2 (val y) (val x)
+angle_is (fin s zero e) (fin t n d) _ _ (inl h) = absurd (h (nothing s e))
+angle_is (fin s zero e) (fin true n d) _ _ (inr h) = absurd (not_up n d h)
+angle_is (fin s zero e) (fin false n d) _ _ (inr h) =
+    let (_, _, _, down, up) = direction (val (fin s zero e)) (val (fin false n d)) (inr h) in
+    ≤_antisymm _ _ (up (lin (nothing s e) (reify atom) unfold follows in tt)) (down (lin (nothing s e) (reify atom) unfold follows in tt))
+angle_is (fin s (suc m) e) (fin t n d) _ _ _ = refl
+angle_is (inf _) _ never _ _ = absurd never
+angle_is (nan _ _ _) _ never _ _ = absurd never
+angle_is _ (inf _) _ never _ = absurd never
+angle_is _ (nan _ _ _) _ never _ = absurd never
+
+-- ---- Two corners of a box that does not meet the cut
+
+pos_over : (a b : Float) → T (le a b) → Pos a → Pos b
+pos_over (fin s m e) (fin t n d) h p = λ k. p (lin ((le_iff (fin s m e) (fin t n d) tt tt).0 h & k) (reify atom) unfold follows in tt)
+pos_over (fin _ _ _) (inf false) _ _ = tt
+pos_over (fin _ _ _) (inf true) never _ = absurd never
+pos_over (inf false) (inf false) _ _ = tt
+pos_over (inf false) (inf true) never _ = absurd never
+pos_over (inf false) (fin _ _ _) never _ = absurd never
+pos_over (inf true) _ _ never = absurd never
+pos_over (nan _ _ _) _ _ never = absurd never
+pos_over (fin _ _ _) (nan _ _ _) never _ = absurd never
+pos_over (inf _) (nan _ _ _) never _ = absurd never
+
+neg_under : (a b : Float) → T (le a b) → Neg b → Neg a
+neg_under (fin s m e) (fin t n d) h p = λ k. p (lin ((le_iff (fin s m e) (fin t n d) tt tt).0 h & k) (reify atom) unfold follows in tt)
+neg_under (inf true) _ _ _ = tt
+neg_under (fin _ _ _) (inf true) never _ = absurd never
+neg_under (inf false) (inf true) never _ = absurd never
+neg_under (inf false) (fin _ _ _) never _ = absurd never
+neg_under _ (inf false) _ never = absurd never
+neg_under _ (nan _ _ _) _ never = absurd never
+neg_under (nan _ _ _) (inf true) never _ = absurd never
+neg_under (nan _ _ _) (fin _ _ _) never _ = absurd never
+
+each {κ} : {y0 y1 x0 x1 : Float} (P : Pair → Type κ) → P (y0, x0) → P (y0, x1) → P (y1, x0) → P (y1, x1) → (p : Pair) → Mem p (items y0 y1 x0 x1) → P p
+each P a b c d p m = elim m [
+  | inl e ↦ subst P (sym e) a
+  | inr (inl e) ↦ subst P (sym e) b
+  | inr (inr (inl e)) ↦ subst P (sym e) c
+  | inr (inr (inr (inl e))) ↦ subst P (sym e) d
+  | inr (inr (inr (inr never))) ↦ absurd never
+]
+
+abbrev Numbered : (y0 y1 x0 x1 : Float) → Type 0
+Numbered y0 y1 x0 x1 = Not_nan y0 × Not_nan y1 × Not_nan x0 × Not_nan x1
+
+less_half : (a b : ℝ) → (R.𝟘 R.≤ a × b R.≤ π) ⊎ (R.neg π R.≤ a × b R.≤ R.𝟘) → b R.- a R.≤ π
+less_half a b (inl (l, h)) = SR.lin (l SR.& h) (reify SR.atom) unfold SR.follows in tt
+less_half a b (inr (l, h)) = SR.lin (l SR.& h) (reify SR.atom) unfold SR.follows in tt
+
+-- The angles of two corners are at most a half turn from each other, also when an end is infinite.
+corners_half : (y0 y1 x0 x1 : Float) → Numbered y0 y1 x0 x1 → T (le y0 y1) → T (le x0 x1) → (Not_pos y0 → Not_neg y1 → Not_pos x0 → ⊥)
+    → (p q : Pair) → Mem p (items y0 y1 x0 x1) → Mem q (items y0 y1 x0 x1) → angle q.0 q.1 R.- angle p.0 p.1 R.≤ π
+unfolding Quarter
+corners_half y0 y1 x0 x1 (ny0, ny1, nx0, nx1) oy ox off p q mp mq =
+    let turn = each (λ p. (R.neg π R.≤ angle p.0 p.1) × (angle p.0 p.1 R.≤ π)) (corner_turn y0 x0 ny0 nx0) (corner_turn y0 x1 ny0 nx1)
+          (corner_turn y1 x0 ny1 nx0) (corner_turn y1 x1 ny1 nx1) in
+    elim (pos_or y0 ny0) [
+      | inl P ↦
+          let P' = pos_over y0 y1 oy P in
+          let up = each (λ p. R.𝟘 R.≤ angle p.0 p.1) (up_side y0 x0 nx0 P) (up_side y0 x1 nx1 P) (up_side y1 x0 nx0 P') (up_side y1 x1 nx1 P') in
+          less_half _ _ (inl (up p mp, (turn q mq).1))
+      | inr N ↦ elim (neg_or y1 ny1) [
+          | inl P ↦
+              let P' = neg_under y0 y1 oy P in
+              let down = each (λ p. angle p.0 p.1 R.≤ R.𝟘) (down_side y0 x0 nx0 P') (down_side y0 x1 nx1 P') (down_side y1 x0 nx0 P) (down_side y1 x1 nx1 P) in
+              less_half _ _ (inr ((turn p mp).0, down q mq))
+          | inr M ↦ elim (pos_or x0 nx0) [
+              | inl W ↦
+                  let W' = pos_over x0 x1 ox W in
+                  let right = each (λ p. Quarter (angle p.0 p.1)) (right_side y0 x0 ny0 W) (right_side y0 x1 ny0 W') (right_side y1 x0 ny1 W) (right_side y1 x1 ny1 W') in
+                  SR.lin ((right p mp).0 SR.& (right q mq).1) (reify SR.atom) unfold SR.follows in tt
+              | inr W ↦ absurd (off N M W)
+            ]
+        ]
+    ]
+
+abbrev Finite4 : (y0 y1 x0 x1 : Float) → Type 0
+Finite4 y0 y1 x0 x1 = IsFinite y0 × IsFinite y1 × IsFinite x0 × IsFinite x1
+
+-- A corner is a point of the box, and the code gives its angle.
+corner_point : (y0 y1 x0 x1 : Float) → Finite4 y0 y1 x0 x1 → val y0 ≤ val y1 → val x0 ≤ val x1 → Clear (val y0) (val y1) (val x0)
+    → (p : Pair) → Mem p (items y0 y1 x0 x1)
+    → (angle p.0 p.1 ≡ atan2 (val p.0) (val p.1)) × (val y0 ≤ val p.0 × val p.0 ≤ val y1) × (val x0 ≤ val p.1 × val p.1 ≤ val x1)
+corner_point y0 y1 x0 x1 (Y0, Y1, X0, X1) oy ox clear =
+    let same : (q : ℚ) → q ≤ q = λ q. lin tt (reify atom) unfold follows in tt in
+    let point : (y x : Float) → IsFinite y → IsFinite x → val y0 ≤ val y × val y ≤ val y1 → val x0 ≤ val x × val x ≤ val x1
+          → (angle y x ≡ atan2 (val y) (val x)) × (val y0 ≤ val y × val y ≤ val y1) × (val x0 ≤ val x × val x ≤ val x1) =
+        λ y x Y X inside_y inside_x. (angle_is y x Y X (off_origin (val y0) (val y1) (val x0) (val x1) clear (val y) (val x) inside_y inside_x), inside_y, inside_x) in
+    each (λ p. (angle p.0 p.1 ≡ atan2 (val p.0) (val p.1)) × (val y0 ≤ val p.0 × val p.0 ≤ val y1) × (val x0 ≤ val p.1 × val p.1 ≤ val x1))
+      (point y0 x0 Y0 X0 (same _, oy) (same _, ox)) (point y0 x1 Y0 X1 (same _, oy) (ox, same _))
+      (point y1 x0 Y1 X0 (oy, same _) (same _, ox)) (point y1 x1 Y1 X1 (oy, same _) (ox, same _))
+
+corners_near : (L : ℚ) (y0 y1 x0 x1 : Float) → 𝟘 ≤ L → Finite4 y0 y1 x0 x1 → val y0 ≤ val y1 → val x0 ≤ val x1 → Clear (val y0) (val y1) (val x0)
+    → Beyond L (val y0) (val y1) (val x0) (val x1)
+    → (p q : Pair) → Mem p (items y0 y1 x0 x1) → Mem q (items y0 y1 x0 x1)
+    → rat L R.* (angle q.0 q.1 R.- angle p.0 p.1) R.≤ (rat (val x1) R.- rat (val x0)) R.+ (rat (val y1) R.- rat (val y0))
+corners_near L y0 y1 x0 x1 P F oy ox clear beyond p q mp mq =
+    let (a, Yp, Xp) = corner_point y0 y1 x0 x1 F oy ox clear p mp in
+    let (b, Yq, Xq) = corner_point y0 y1 x0 x1 F oy ox clear q mq in
+    subst₂ (λ s t. rat L R.* (t R.- s) R.≤ (rat (val x1) R.- rat (val x0)) R.+ (rat (val y1) R.- rat (val y0))) (sym a) (sym b)
+      (sweep L (val y0) (val y1) (val x0) (val x1) P clear beyond (val p.0) (val p.1) (val q.0) (val q.1) Yp Xp Yq Xq)
+
+-- ---- The ends of the result
+
+-- What the roundings add to the two ends together
+abbrev pub turn_slack : ℚ
+turn_slack = 124 // (10 ^ 16)
+
+margin_most : (v : ℚ) → neg far ≤ v → v ≤ far → margin v ≤ 26 // (10 ^ 16)
+margin_most v l h = lin (to_abs v far (l, h)) (reify atom) unfold follows in tt
+
+-- The ends of the loop are finite. Thus each one is the result for a corner.
+met_low : (lo : Float) (all : List Pair) → IsFinite lo → (lo ≡ inf false) ⊎ Met lo all → Met lo all
+met_low lo all F (inl is) = absurd (not_inf lo false F is)
+met_low lo all F (inr met) = met
+
+met_high : (hi : Float) (all : List Pair) → IsFinite hi → (hi ≡ inf true) ⊎ Met hi all → Met hi all
+met_high hi all F (inl is) = absurd (not_inf hi true F is)
+met_high hi all F (inr met) = met
+
+abbrev FiniteEnds : (lo hi : Float) → Type 0
+FiniteEnds lo hi = IsFinite lo × IsFinite hi × (val lo ≤ val hi) × (neg far ≤ val lo) × (val hi ≤ far)
+
+-- Two corners whose angles are as far from each other as the ends of the result, but for the roundings
+Reached : (w : Ivl) (all : List Pair) → Type 0
+Reached w all = (p q : Pair) × Mem p all × Mem q all × (rat (val w.hi - val w.lo) R.≤ (angle q.0 q.1 R.- angle p.0 p.1) R.+ rat turn_slack)
+
+reached : (y0 y1 x0 x1 lo hi : Float) (w : Ivl) (all : List Pair) → Attains lo hi all → all ≡ items y0 y1 x0 x1 → Numbered y0 y1 x0 x1
+    → FiniteEnds lo hi → WidensTo lo hi w → Reached w (items y0 y1 x0 x1)
+unfolding Reached
+reached y0 y1 x0 x1 lo hi w all attains is (ny0, ny1, nx0, nx1) ends made =
+    let (F, H, order, low, high) = ends in
+    let (from, upto) = subst (Attains lo hi) is attains in
+    let (p, mp, p_is) = met_low lo (items y0 y1 x0 x1) F from in
+    let (q, mq, q_is) = met_high hi (items y0 y1 x0 x1) H upto in
+    let number = each (λ p. Not_nan p.0 × Not_nan p.1) (ny0, nx0) (ny0, nx1) (ny1, nx0) (ny1, nx1) in
+    let (_, above, _) = corner_close p.0 p.1 lo (number p mp).0 (number p mp).1 p_is in
+    let (_, _, below) = corner_close q.0 q.1 hi (number q mq).0 (number q mq).1 q_is in
+    let ((_, _, l), (_, _, h)) = wide_ends lo hi w ends made in
+    let short : val w.hi - val w.lo ≤ (val hi - margin (val hi)) - (val lo + margin (val lo)) + turn_slack =
+      lin (l & h & margin_most (val lo) low (lin (order & high) (reify atom) unfold follows in tt) & margin_most (val hi) (lin (order & low) (reify atom) unfold follows in tt) high)
+        (reify atom) unfold follows in tt in
+    (p, q, mp, mq, close_up (val hi - margin (val hi)) (val lo + margin (val lo)) (val w.hi - val w.lo) turn_slack _ _ above below short)
+  where
+    close_up : (h l w d : ℚ) (a b : ℝ) → a R.≤ rat l → rat h R.≤ b → w ≤ h - l + d → rat w R.≤ (b R.- a) R.+ rat d
+    close_up h l w d a b A B W =
+        SR.lin (A SR.& B SR.& rat_mono _ _ W SR.& SR.of_≡ (rat-add (h - l) d) SR.& SR.of_≡ (rat-sub h l)) (reify SR.atom) unfold SR.follows in tt
+
+-- For a box that does not meet the cut, the result is at most a half turn wide, but for the roundings.
+pub half_wide : (y0 y1 x0 x1 lo hi : Float) (w : Ivl) (all : List Pair) → Attains lo hi all → all ≡ items y0 y1 x0 x1 → Numbered y0 y1 x0 x1
+    → FiniteEnds lo hi → WidensTo lo hi w → T (le y0 y1) → T (le x0 x1) → (Not_pos y0 → Not_neg y1 → Not_pos x0 → ⊥)
+    → val w.hi - val w.lo ≤ 315 // 100
+unfolding Reached
+half_wide y0 y1 x0 x1 lo hi w all attains is numbers ends made oy ox off =
+    let (p, q, mp, mq, h) = reached y0 y1 x0 x1 lo hi w all attains is numbers ends made in
+    let k = corners_half y0 y1 x0 x1 numbers oy ox off p q mp mq in
+    rat_reflects _ _ (SR.lin (h SR.& k SR.& π_under SR.& rat_mono (nat 2 * quarter_high) (31416 // 10000) (unfold computes in tt)) (reify SR.atom) unfold SR.follows in tt)
+
+-- And `L` times its width is not more than the width plus the height of the box, but for the roundings.
+pub sweep_wide : (y0 y1 x0 x1 lo hi : Float) (w : Ivl) (all : List Pair) → Attains lo hi all → all ≡ items y0 y1 x0 x1
+    → FiniteEnds lo hi → WidensTo lo hi w → Finite4 y0 y1 x0 x1 → val y0 ≤ val y1 → val x0 ≤ val x1 → Clear (val y0) (val y1) (val x0)
+    → (L : ℚ) → 𝟘 ≤ L → Beyond L (val y0) (val y1) (val x0) (val x1)
+    → L * (val w.hi - val w.lo) ≤ (val x1 - val x0) + (val y1 - val y0) + L * turn_slack
+unfolding Reached
+sweep_wide y0 y1 x0 x1 lo hi w all attains is ends made F oy ox clear L P beyond =
+    let numbers : Numbered y0 y1 x0 x1 = (finite_number y0 F.0, finite_number y1 F.1, finite_number x0 F.2, finite_number x1 F.3) in
+    let (p, q, mp, mq, h) = reached y0 y1 x0 x1 lo hi w all attains is numbers ends made in
+    let k = corners_near L y0 y1 x0 x1 P F oy ox clear beyond p q mp mq in
+    back L (val w.hi - val w.lo) turn_slack (val x1) (val x0) (val y1) (val y0) _ P h k
+  where
+    back : (L w d a b c e : ℚ) (t : ℝ) → 𝟘 ≤ L → rat w R.≤ t R.+ rat d → rat L R.* t R.≤ (rat a R.- rat b) R.+ (rat c R.- rat e)
+        → L * w ≤ (a - b) + (c - e) + L * d
+    back L w d a b c e t P h k = rat_reflects _ _ (SR.lin (up_ L P SR.✕ h SR.& k SR.& SR.of_≡ (rat-mul L w) SR.& SR.of_≡ (rat-mul L d)
+        SR.& SR.of_≡ (rat-add ((a - b) + (c - e)) (L * d)) SR.& SR.of_≡ (rat-add (a - b) (c - e)) SR.& SR.of_≡ (rat-sub a b) SR.& SR.of_≡ (rat-sub c e))
+        (reify SR.atom) unfold SR.follows in tt)
