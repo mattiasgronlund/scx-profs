@@ -4533,8 +4533,10 @@ def forms(unit, file, ts):
 def same_names(unit, file, rust_file, name, rust, rattle, used, params=(), stars=()):
     """`params` are the parameters of the two functions. In a function, `f` is the parameter `f`, and not the function `f` of the file."""
     own = {p for p, _ in params if p[0] == "id"}
+    modules = own & {word(n) for n, full in found_in(unit, rust_file).items() if full in {module(p) for p in unit.rust.values()}}
     for f, rs in ((rust_file, False), (file, True)):
         own &= {word(x.name) for x in items(unit.text[f], rs, True) if x.kind == "fn"}
+    own |= modules  # A value without `::` is never a module.
     own |= {*stars}  # rules 155 and 203
     if own:
         before, after = (P["::"], P["."]), (P["::"], ("p", "!"))
@@ -6129,6 +6131,20 @@ def of_nested_folds(rust, ts, i):  # rule 212
     return ([*head, first, P[","], *ts[last + 9 : stop - 2]], stop) if has_part(rust, head) else None
 
 
+def of_range_rest(rust, ts, i):  # rule 216
+    """`(0..=D).flat_map(|i| (0..=D.saturating_sub(i))` is `(0..=D).flat_map(|i| (0..=D - i)`, for a generic constant `D`: the range gives only `i <= D`."""
+    top, v = ts_at(ts, i + 3), ts_at(ts, i + 9)  # A generic parameter is no `id`, thus a binding cannot hide it.
+    if not top or top[0] != "local" or not v or v[0] != "id" or v in NO_CALL:
+        return None
+    head, first, last = [[top if t == word("_D") else v if t == word("_i") else t for t in toks(x)] for x in ("(0..=_D).flat_map(|_i| ", "{ (0..=_D.saturating_sub(_i))", "(0..=_D - _i)")]
+    k = i + len(head)
+    if ts[i:k] != head or ts[k : k + len(first)] != first:
+        return None
+    stop = end(ts, k)  # A closure with a contract has a block. This block is one value.
+    rest = ts[k + len(first) : stop - 1]
+    return ([*head, *last, *rest], stop) if P[";"] not in rest and has_part(rust, [*head, *last, *rest, P[")"]]) else None
+
+
 def of_nested_all(f, rust, ts, i):  # rule 213
     """`.iter().all(|p| g(p).into_iter().all(t))` is `.iter().flat_map(g).all(t)`, by the closures `g` and `t` of the function."""
     found = holes(ts, i, ".iter().all(|_1| { _2(_1).into_iter().all(_3) })")
@@ -6725,6 +6741,8 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_nested_folds, a.body))
             b.body = scan(b.body, functools.partial(of_nested_all, b, a.body))
             b.body = scan(b.body, functools.partial(of_two_loops, b, a.body))
+        if not re.search(r"\bfn\s+(flat_map|saturating_sub)\b", unit.text[rust_file] + unit.text[file]):
+            b.body = scan(b.body, functools.partial(of_range_rest, a.body))
         b.body = scan(b.body, functools.partial(of_named, b, a.body))
         if not re.search(OWN_REDUCE, unit.text[rust_file] + unit.text[file]) and not {"Some", "None", "Option", "Vec"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
             b.body = scan(b.body, functools.partial(of_reduce, unit, file, name, b, a.body))
@@ -14225,6 +14243,76 @@ NESTED_WRONG = (
 )
 
 
+# The same for the rule 216, and for a parameter that has the name of a module.
+RESTED_RUST = """
+use crate::tol;
+pub struct Grid<const D: usize> { pub low: usize }
+impl<const D: usize> Grid<D> {
+    pub fn places(&self, tol: usize) -> usize { (0..=D).flat_map(|i| (0..=D - i).map(move |j| (i, j))).filter(|p| p.0 < tol).count() }
+    pub fn part(self, tol: usize, low: usize) -> bool { self.low * low < tol * tol }
+    pub fn under(&self, low: usize) -> usize { tol::least(low) }
+}
+"""
+RESTED_RATTLE = """
+mod tol;
+pub struct Grid<const D: usize> { pub low: usize }
+impl<const D: usize> Grid<D> {
+    #[total]
+    pub fn places(&self, tol: usize) -> usize { (0..=D).flat_map(|i| { (0..=D.saturating_sub(i)).map(move |j| (i, j)) }).filter(|p| p.0 < tol).count() }
+    #[total]
+    pub fn part(self, tol: usize, low: usize) -> bool { self.low * low < tol * tol }
+    #[total]
+    pub fn under(&self, low: usize) -> usize { tol::least(low) }
+}
+"""
+_LEAST = "pub fn least(x: usize) -> usize { x }"
+RESTED = Unit(
+    name="rested",
+    generic=True,
+    rust={"rested": "crates/scx-num/src/rested.rs", "tol": "crates/scx-num/src/tol.rs"},
+    rattle={"lib": "proofs/rested/src/lib.rt", "rt_tol": "proofs/rested/src/tol.rt"},
+    functions={**{("lib", f"Grid::{n}"): "rested" for n in ("places", "part", "under")}, ("rt_tol", "least"): "tol"},
+    structs={("lib", "Grid"): "rested"},
+    imports={"rested": {"tol": "crate"}},
+    fixed={},
+    heads={"lib": "mod tol; impl<const D: usize> Grid<D> {}", "rt_tol": ""},
+    text={"rested": RESTED_RUST, "tol": _LEAST, "lib": RESTED_RATTLE, "rt_tol": f"#[total] {_LEAST}"},
+)
+RESTED_FINE = (
+    (216, "*", ("(i, j)", "(j, j)")),
+    (216, "*", ("move |j| (i, j)", "move |j| (j, i)")),
+    (216, "*", ("(i, j))", "(i, j)).rev()")),
+    (0, "*", ("low < tol * tol", "low < tol + tol")),
+    (0, "*", ("p.0 < tol", "p.0 != tol")),
+    (0, "*", ("low < tol * tol", "low < tol::least(tol)")),
+)
+RESTED_WRONG = (
+    (216, "lib", "D.saturating_sub(i)", "D.saturating_sub(1)", "the bodies"),
+    (216, "lib", "D.saturating_sub(i)", "i.saturating_sub(D)", "the bodies"),
+    (216, "lib", "D.saturating_sub(i)", "D.wrapping_sub(i)", "the bodies"),
+    (216, "lib", "D.saturating_sub(i)", "D.saturating_add(i)", "the bodies"),
+    (216, "lib", "(0..=D.saturating_sub(i))", "(0..D.saturating_sub(i))", "the bodies"),
+    (216, "lib", "(0..=D.saturating_sub(i))", "(1..=D.saturating_sub(i))", "the bodies"),
+    (216, "lib", "(0..=D).flat_map(", "(0..D).flat_map(", "the bodies"),
+    (216, "lib", "(0..=D).flat_map(", "(0..=D + 1).flat_map(", "the bodies"),  # Then `D - i` is not the same for i = D + 1.
+    (216, "*", "(0..=D).flat_map(", "(0..=D + 1).flat_map(", "the bodies"),
+    (216, "*", "(0..=D).flat_map(", "(0..=self.low).flat_map(", "the bodies"),
+    (216, "rested", "(0..=D - i)", "(0..=D - i - i)", "the bodies"),
+    (216, "rested", "(0..=D - i)", "(0..=i - D)", "the bodies"),
+    (216, "rested", "(0..=D - i)", "(0..=D)", "the bodies"),
+    (216, "lib", "{ (0..=D.saturating_sub(i))", "{ let i = tol; (0..=D.saturating_sub(i))", "the bodies"),
+    (216, "lib", "move |j| (i, j)) }", "move |j| (i, j)); (0..=D).map(move |j| (i, j)) }", "the bodies"),
+    (216, "lib", "move |j| (i, j)", "move |j| (j, i)", "the bodies"),
+    (216, "rested", "pub struct Grid", "pub trait Own { fn flat_map(self); } pub struct Grid", "the bodies"),
+    (216, "lib", "pub struct Grid", "pub trait Own { fn saturating_sub(self); } pub struct Grid", "the bodies"),
+    (0, "lib", "low < tol * tol", "low < tol * low", "the bodies"),
+    (0, "lib", "low < tol * tol", "tol < low * low", "the bodies"),
+    (0, "rested", "part(self, tol: usize, low: usize)", "part(self, low: usize, tol: usize)", "the"),
+    (0, "*", "low < tol * tol", "low < tol::most(tol)", "Grid::part (rested)"),  # With `::`, it is the module, and no unit compares `most`.
+    (0, "rested", "part(self, tol: usize, low: usize)", "part(self, tols: usize, low: usize)", "the"),
+)
+
+
 IN_PAIRS_RUST = """
 pub fn placed(mut v: Vec<[f64; 2]>) -> Vec<[f64; 2]> { v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))); v.dedup(); v }
 """
@@ -14745,6 +14833,7 @@ def examples():
         ("86, and 200 to 206", LIMITED, LIMITED_FINE, LIMITED_WRONG),
         ("210 to 212", SUMMED, SUMMED_FINE, SUMMED_WRONG),
         ("213", NESTED, NESTED_FINE, NESTED_WRONG),
+        ("216, and of a parameter with the name of a module", RESTED, RESTED_FINE, RESTED_WRONG),
         ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
         ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
         ("235", STANDING, STANDING_FINE, STANDING_WRONG),
