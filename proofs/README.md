@@ -57,7 +57,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 |---|---|
 | `compare.py` | compares the Rust and the Rattle text; it needs only Python 3.9 or later. `--scx DIR` takes the Rust files of an SCX checkout. `--part NAME` compares only the functions that one SCX change brings (the table in the [README](../README.md) has the names): the slow paths are older texts there, and the proof does not cover them |
 | `units.py` | the files and the functions that `compare.py` compares |
-| `predicates/`, `expansion/`, `exact_signs/` | the exact signs of `crates/scx-num/src/predicates.rs`, and the expansions of `expansion.rs`. Only `compare.py --part exact --scx DIR` compares them, because this repository has no copy of these two Rust files |
+| `predicates/`, `expansion/`, `exact_signs/` | the exact signs of `crates/scx-num/src/predicates.rs`, and the expansions of `expansion.rs`. This repository has no copy of these two Rust files. `compare.py --part exact --scx DIR` compares them, where `DIR` has the SCX branch that `ALGO.md` names, which is not public. SCX `main` has another text, so the command fails there. SCX PR #877 (a draft) has the text of `predicates.rs` |
 | `compare_mass.py` | compares the crates of `scx-mass` that have a `pairs.py`, with `--scx DIR`. `DIR` is an SCX checkout: each `pairs.py` names a commit, and the program reads the text of that commit. `--files` reads the files of `DIR` as they are. `--crate NAME` compares one crate, `--list` prints each accepted difference with its reason, and `--self-test` changes each compared token. It does not show that a premise is true, and it does not read the contracts. Its first lines have the rules, the limits, and how to add a crate |
 | `check.sh` | runs `compare.py` and then checks the proofs; it needs Rattle. With an SCX checkout as the second argument, it also runs `compare_mass.py`. No CI runs it |
 | `gen_tables.py` | writes `src/tables.rt` and `specs/Tables.antt` of `fmath_exp`, `fmath_log`, `fmath_angle` and `fmath_trig` from the Rust tables |
@@ -122,7 +122,6 @@ and an inverse with one result for each argument. Before this return the code do
 **What the proof does not cover:**
 
 - a root that the test does not find. The promise is only about a result `Some`;
-- that the generic functions end: Rattle does not permit `#[total]` with a method of a trait;
 - "bit for bit" claims of `interval.rs`: the promise of `product` is one rounding and a very small error;
 - the distance from a result of `solve4` or `inverse4` to the exact solution. The promise is about the residual: the exact
   product of the matrix and the result is near the right side.
@@ -143,7 +142,7 @@ in turn, and it must refuse every change. The same is true for `compare_mass.py`
 
 `RATTLE` is a checkout of Rattle at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`, on x86-64 Linux.
 Rattle has no compiler in its repository: its `bootstrap.sh` builds one in four to six hours. After that,
-the first run of `check.sh` takes about 5 minutes on 12 cores, and later runs take seconds.
+a run of `check.sh` takes some minutes with a cache, and much longer without one.
 `check.sh` uses `bazel`; set `BAZEL` to use another name, such as `bazelisk`.
 
 ## What the proofs do not cover

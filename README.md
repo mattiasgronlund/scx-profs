@@ -14,8 +14,9 @@ SCX does not contain or build these proofs. It can name a revision of this repos
 
 There are also proofs for the crate `scx-algo`, and for the parts of `scx-num` that it calls. They are work in progress.
 [`proofs/ALGO.md`](proofs/ALGO.md) has their state, and the places where the Rust code does not do what its comment says.
-All of these proofs build. But the script agrees for only a part of their texts, and most of those Rust files are not
-in this repository. So these proofs say less about the Rust code than the proofs of `fmath`.
+[`proofs/NUM.md`](proofs/NUM.md) has the same for the rest of `scx-num`.
+All of these proofs build. The script agrees for 75 of the 76 units, but for an SCX branch that is not public, and most
+of those Rust files are not in this repository. So these proofs say less about the Rust code than the proofs of `fmath`.
 
 The first proofs for the certified volumes of `scx-mass` are here too. [`proofs/MASS.md`](proofs/MASS.md) has their state. They do not prove
 a complete volume yet.
@@ -97,7 +98,9 @@ yet. In the code of `accurate.rs`, only `erfc` and `ln_gamma` with their helpers
    output of `--part` names them.
 
    The part `exact` is not about `fmath`, and this repository has no copy of `predicates.rs` and `expansion.rs`. Thus the
-   run without `--part` does not compare it, and it needs `--scx` with a checkout that has these files.
+   run without `--part` does not compare it, and it needs `--scx` with a checkout of the SCX branch that
+   [`proofs/ALGO.md`](proofs/ALGO.md) names, which is not public. SCX `main` has another text of these files, so the command
+   fails there. SCX PR #877 (a draft) has the text of `predicates.rs`.
 
    The next SCX changes bring the slow paths in the proved form. Their parts compare all of the functions:
 
