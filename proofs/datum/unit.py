@@ -126,5 +126,12 @@ UNIT = Unit(
         "`plane_onto_line`: a limit for the x axis of the frame against the exact vectors",
         "`plane_at_angle`: a limit for the x axis of the frame against the exact turned x axis; the contract gives the float formula, and"
         " an x axis that is near unit and near square to the normal",
+        "`plane_new`: that the x axis is within 1e-6 rad of the exact part of `x` square to the normal at any angle; the contract gives a limit"
+        " that grows with the length of `x` divided by the length of that part",
+        "`plane_new`, `plane_through_points` and `plane_through_line_and_point`: a limit for the exact angle of the vectors that they refuse;"
+        " the contract of the exact test says when it refuses, and `plane_from_axes` has such a limit",
+        "`plane_along_path`: that the sum of the roundings is an upper limit for the calculated sum of the turns of a straight path; the contract"
+        " gives the float formula",
+        "`midplane`: the number 1e-9 for the sine below which it does not use the line of the two planes; the contract gives the test",
     ),
 )
