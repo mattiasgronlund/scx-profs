@@ -1,0 +1,129 @@
+-- The ranges that `parts` gives have no NaN end, for each range `t`. Thus each one is `Safe` (of `interval`) for each number that it holds: no later
+-- operation or `join` loses the number.
+--
+-- A shift of `t` can overflow, and then it has a NaN end. But `pieces` gives nothing for a range with an end that is not finite, `clip` gives a NaN
+-- end only for a NaN end of its range, and `join` only for one of its first range. So this needs no premise about `t`. The clause `made` (`AllFrom`) is
+-- not sufficient for it: it permits the shift of `t` itself as a piece. The proof reads the clause `value` (`PartsOf`).
+--
+-- The laws are for each number type with a value that is an interval: `Ivl`, `Jet2` and `D1<Ivl>`.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use Holds
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
+from Rattle.interval.specs.Rounded use IsNumber, Multiplies
+from Rattle.interval.specs.Safe use Doubles, Safe
+from Rattle.interval.types use Ivl
+from Rattle.knots.specs.Knots use IsFinite, IsSpan
+from Rattle.knots.types use Approach
+from Rattle.nurbs_parts.specs.Homes use along
+from Rattle.nurbs_parts.specs.Origins use From
+from Rattle.nurbs_parts.specs.Parts use PartsOf
+from Rattle.nurbs_parts.specs.Pieces use PiecesOf
+from Rattle.nurbs_parts.specs.Reaches use IsPoint
+from Rattle.nurbs_parts.specs.Together use All, Closed
+from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
+from Rattle.ranges.types use Extent1d
+from Rattle.trig.specs.Contracts use Clips, HasBoth
+from Rattle.trig.specs.SafeClips use Numbers, clip_numbers, join_numbers, numbers_safe
+from RattleFloats.Ieee use Float, fin, fits, inf, nan
+from RattleFloats.Support.Numbers use T
+from RattleGenerated.Prelude use Option, Some, pos
+from reals.Dedekind use ℝ
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+
+finite_number : (f : Float) → IsFinite f → IsNumber f
+finite_number (fin _ _ _) _ = λ z. z
+finite_number (inf _) never = absurd never
+finite_number (nan _ _ _) never = absurd never
+
+mod _ {T : Type 0} (value : T → Ivl) (has_ends : T → Float × Float → Type 0) (clips : T → Float → Float → T → Type 0) (joined : T → T → T → Type 0)
+    (to_ends : (t : T) (e : Float × Float) → has_ends t e → HasBoth (value t) e)
+    (to_clips : (t : T) (lo hi : Float) (r : T) → clips t lo hi r → Clips (value t) lo hi (value r))
+    (to_joined : (a b r : T) → joined a b r → Joins (value a) (value b) (value r)) where
+  finite_ends : (u : T) (e : Float × Float) → has_ends u e → IsFinite e.0 → IsFinite e.1 → Numbers (value u)
+  finite_ends u e ends low high = subst (λ (e : Float × Float). IsNumber e.0 × IsNumber e.1) (to_ends u e ends) (finite_number e.0 low, finite_number e.1 high)
+
+  the_one : (one : ℕ × T) (k : ℕ) (piece : ℕ × T) → HasAt (one ∷ []) k piece → piece ≡ one
+  the_one one zero piece has = grind (has)
+  the_one one (suc k) piece has = absurd (grind (has))
+
+  one_piece : (i : ℕ) (u : T) → Numbers (value u) → (k : ℕ) (piece : ℕ × T) → HasAt ((i, u) ∷ []) k piece → Numbers (value piece.1)
+  one_piece i u own k piece has = subst (λ (p : ℕ × T). Numbers (value p.1)) (sym (the_one (i, u) k piece has)) own
+
+  -- `pieces`
+  pub pieces_numbers : (degree : ℕ) (knots : List Float) (domain : Extent1d) (u : T) (side : Approach) (out : List (ℕ × T))
+      → PiecesOf has_ends clips degree knots domain u side (some out) → All (λ _ r. Numbers (value r)) out
+  pieces_numbers degree knots domain u side out (e, ends, ((low, high, _), inl (_, (i, _, is)))) k piece has =
+      one_piece i u (finite_ends u e ends low high) k piece (subst (λ l. HasAt l k piece) is has)
+  pieces_numbers degree knots domain u side out (e, ends, ((low, high, _), inr (_, (_, _, _, _, _, upto)))) k piece has =
+      let (_, _, _, clipped) = upto.0 k piece has in clip_numbers (value u) _ _ (value piece.1) (to_clips u _ _ piece.1 clipped) (finite_ends u e ends low high)
+
+  joins_keep : Closed has_ends joined (λ _ r. Numbers (value r))
+  joins_keep _ x u r one _ _ made = join_numbers (value x) (value u) (value r) (to_joined x u r made) one
+
+  -- The span of each piece has a length above 0, and the vector has the knots of its basis.
+  pub pieces_spans : (degree : ℕ) (knots : List Float) (domain : Extent1d) (u : T) (side : Approach) (out : List (ℕ × T))
+      → PiecesOf has_ends clips degree knots domain u side (some out) → All (λ i _. IsSpan degree knots i) out
+  pieces_spans degree knots domain u side out (e, ends, (order, inl (_, (i, at, is)))) k piece has =
+      one_span (subst (λ l. HasAt l k piece) is has)
+    where
+      one_span : HasAt ((i, u) ∷ []) k piece → IsSpan degree knots piece.0
+      one_span there = subst (λ (p : ℕ × T). IsSpan degree knots p.0) (sym (the_one (i, u) k piece there)) at.0
+  pieces_spans degree knots domain u side out (e, ends, (order, inr (_, (first, last, _, at_lo, at_hi, upto)))) k piece has =
+      let (after, before, wide, _) = upto.0 k piece has in (omega only (at_lo.0.0, after), omega only (at_hi.0.1, before), wide)
+
+  mod _ (moves : T → Float → Float → T → Type 1) (copied : Float → T → Float → T → Type 1) (s : NurbsSurface) (axis : ParamAxis) (t : T) (side : Approach) (out : List (ℕ × T)) where
+    -- A relation that `pieces` gives for each range, and that a join keeps, is true for the list of `parts`.
+    parts_have : (P : ℕ → T → Type 0) → Closed has_ends joined P
+        → ((u : T) (more : List (ℕ × T)) → PiecesOf has_ends clips (along s axis).degree (along s axis).knots (along s axis).domain u side (some more) → All P more)
+        → PartsOf has_ends clips joined moves copied s axis t side (Some out) → All P out
+    parts_have P closed cuts = go
+      where
+        go : PartsOf has_ends clips joined moves copied s axis t side (Some out) → All P out
+        go (inl (_, all)) = cuts t out all
+        go (inr (_, _, _, _, inl (_, _, all))) = cuts t out all
+        go (inr (_, _, _, _, inr (inl (_, _, (u, _, all))))) = cuts u out all
+        go (inr (_, _, _, _, inr (inr (inl (_, _, all))))) = cuts t out all
+        go (inr (_, _, _, _, inr (inr (inr (_, _, _, (comes, _, _)))))) = comes P closed (λ u more _ pieces. cuts u more pieces)
+
+    -- `parts`
+    pub parts_numbers : PartsOf has_ends clips joined moves copied s axis t side (Some out) → All (λ _ r. Numbers (value r)) out
+    parts_numbers = parts_have (λ _ r. Numbers (value r)) joins_keep (λ u more. pieces_numbers _ _ _ u side more)
+
+    pub parts_spans : PartsOf has_ends clips joined moves copied s axis t side (Some out) → All (λ i _. IsSpan (along s axis).degree (along s axis).knots i) out
+    parts_spans = parts_have (λ i _. IsSpan (along s axis).degree (along s axis).knots i) (λ _ _ _ _ one _ _ _. one) (λ u more. pieces_spans _ _ _ u side more)
+
+    -- EACH RANGE IN THE LIST IS `Safe` FOR EACH NUMBER THAT IT HOLDS.
+    pub parts_safe : PartsOf has_ends clips joined moves copied s axis t side (Some out)
+        → (k : ℕ) (piece : ℕ × T) → HasAt out k piece → (x : ℝ) → Holds (value piece.1) x → Safe (value piece.1) x
+    parts_safe gives k piece has = numbers_safe (value piece.1) (parts_numbers gives k piece has)
+
+-- FOR `Ivl`: what a piece of `over_pieces` needs in one direction. The span has a basis, and the range is `Safe` for each number that it holds.
+pub ivl_safe : (moves : Ivl → Float → Float → Ivl → Type 1) (copied : Float → Ivl → Float → Ivl → Type 1) (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : List (ℕ × Ivl))
+    → PartsOf HasBoth Clips Joins moves copied s axis t side (Some out) → (k i : ℕ) (u : Ivl) → HasAt out k (i, u)
+    → IsSpan (along s axis).degree (along s axis).knots i × ((x : ℝ) → Holds u x → Safe u x)
+ivl_safe moves copied s axis t side out gives k i u has =
+    ( parts_spans (λ u. u) HasBoth Clips Joins (λ _ _ is. is) (λ _ _ _ _ is. is) (λ _ _ _ is. is) moves copied s axis t side out gives k (i, u) has
+    , parts_safe (λ u. u) HasBoth Clips Joins (λ _ _ is. is) (λ _ _ _ _ is. is) (λ _ _ _ is. is) moves copied s axis t side out gives k (i, u) has )
+
+-- ---- That the ends are doubles of the format does not follow from the clause `made`: `clip` can bring a limit in, and no clause says that the limits are
+-- doubles. `join` of these ranges does not need it, because their ends are numbers (`hull_second` of `interval`).
+
+pub wide_line : Ivl
+wide_line = record { lo = inf true; hi = inf false }
+
+-- 2^60 + 1 has too many digits for the format.
+pub long_float : Float
+long_float = fin false 1152921504606846977 (pos 0)
+
+pub cut_line : Ivl
+cut_line = record { lo = long_float; hi = inf false }
+
+pub made_not_doubles : From IsPoint AddsQ SubsQ Multiplies Clips Joins wide_line cut_line × Doubles wide_line × (Doubles cut_line → ⊥)
+unfolding fits long_float cut_line wide_line
+made_not_doubles = (From.cut wide_line long_float (inf false) cut_line From.own (refl, refl), (tt, tt), λ claim. claim.0)
