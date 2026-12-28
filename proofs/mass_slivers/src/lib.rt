@@ -1,0 +1,199 @@
+//! The slivers of a span cell: `spans_over`, `net_range`, `span_range` and `Engine::slivers` of `crates/scx-mass/src/enclose.rs`, at SCX
+//! commit 2734e06d2c.
+//!
+//! Three things differ from the Rust text. `slivers` gets the two brackets `b0` and `b1` as arguments: the search for them does not matter, because the
+//! promise is for any two brackets. The calls `self.memo.coeffs(&p, ..)` and `span_g`, with the memory of its results, are functions of the trait
+//! `Reads`. `NurbsSurface` has only its knots here, and `net_range` refuses a product of two lengths that is too large for a `usize`.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use mass_joins::cells::Bracket;
+use mass_joins::knots::KnotVector;
+use vectors::FloatTests;
+
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from Rattle.interval.types use Ivl };
+ghost { from RattleFloats.Value use IsFinite };
+ghost { from std.List use List };
+ghost { from Rattle.mass_slivers.types use ParamAxis };
+
+type Real = MaybeNan<f64>;
+
+const ZERO: Real = 0.0;
+const ONE: Real = 1.0;
+
+const MAX_PATCHES: usize = 64;
+
+#[derive(Clone, Copy)]
+#[total]
+pub enum ParamAxis {
+    U,
+    V,
+}
+
+/// The knots of a `NurbsSurface`.
+pub struct NurbsSurface {
+    u: KnotVector,
+    v: KnotVector,
+}
+
+impl NurbsSurface {
+    #[total]
+    fn knot_vector(&self, axis: ParamAxis) -> &KnotVector
+        ensures { result.now ≡ specs.knots_along self.now axis }
+    {
+        match axis {
+            ParamAxis::U => &self.u,
+            ParamAxis::V => &self.v,
+        }
+    }
+}
+
+/// A span end in `v`: a constant or the piece's `v(t)`.
+#[derive(Clone, Copy)]
+#[total]
+pub enum End {
+    Const(Real),
+    Curve,
+}
+
+/// What `slivers` reads of the trim and of the surface.
+pub trait Reads<level l>
+where l >= 1, logic l,
+{
+    ghost Coeffs: { Ivl → ℕ → List (List Ivl) → Type 0 };
+    ghost Spans: { ℕ → ℕ → Ivl → Type 0 };
+
+    /// `self.memo.coeffs(&p, t, n)`: the ranges of the trim and of its derivatives over `t`.
+    fn coeffs(&mut self, t: Ivl, n: usize) -> Vec<[Ivl; 2]>
+        ensures { Coeffs t n result };
+
+    /// `span_g(net, i, j, flux)`, from the memory of its results: the range of `(z0 - z) (x_u y_v - x_v y_u)` over a knot span of the net.
+    fn span(&mut self, i: usize, j: usize) -> Option<Ivl>
+        ensures { elim result [ Some g ↦ Spans i j g × (IsFinite g.lo × IsFinite g.hi) | None ↦ ⊤ ] };
+}
+
+/// The knot spans `i` (`k[i] < k[i + 1]`) whose closed interval meets `x`, of a knot
+/// vector's domain `[k[p], k[m - p]]`; `None` where `x` is not finite or reaches past it.
+#[total]
+pub fn spans_over(kv: &KnotVector, x: Ivl) -> Option<Vec<usize>>
+    requires { specs.KnotsWell kv.now }
+    ensures { elim result [ Some out ↦ specs.SpansOver kv.now x out | None ↦ ⊤ ] }
+{
+    let (k, p) = (kv.knots(), kv.degree());
+    let last_span = k.len().checked_sub(p + 2)?;
+    let (first, last) = (*k.get(p)?, *k.get(last_span + 1)?);
+    if !(x.is_finite() && first <= x.lo && x.hi <= last) {
+        return None;
+    }
+    let mut i = k.partition_point(|&t| t < x.lo).saturating_sub(1).max(p);
+    let mut out = Vec::new();
+    while i <= last_span {
+        let (a, b) = (*k.get(i)?, *k.get(i + 1)?);
+        if a > x.hi {
+            break;
+        }
+        if a < b && x.lo <= b {
+            out.push(i);
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The hull of `span(i, j)` (a span's range of `(z0 - z) (x_u y_v - x_v y_u)`, `span_g`)
+/// over the knot spans of `n` that the box `[u] x [v]` meets. `None` where the box reaches
+/// past the knots, meets more than `cap` spans, or a span's range cannot be read.
+fn net_range<level l, M: Reads<l>>(n: &NurbsSurface, u: Ivl, v: Ivl, cap: usize, spans: &mut M) -> Option<Ivl>
+where l >= 1, logic l,
+    requires { specs.KnotsWell n.now.u × specs.KnotsWell n.now.v }
+    ensures { elim result [ Some g ↦ specs.NetRange M-Reads.Spans n.now.u n.now.v u v g | None ↦ specs.Nothing ] }
+{
+    let su = spans_over(n.knot_vector(ParamAxis::U), u)?;
+    let sv = spans_over(n.knot_vector(ParamAxis::V), v)?;
+    if su.len().checked_mul(sv.len())? > cap {
+        return None;
+    }
+    let mut out: Option<Ivl> = None;
+    for &i in &su {
+        for &j in &sv {
+            let g = spans.span(i, j)?;
+            out = Some(out.map_or(g, |x| x.hull(g)));
+        }
+    }
+    out
+}
+
+/// The range of a span's `v = a + s (b - a)` over `s` in `[s0, s1]`, `a` and `b` held in `va`
+/// and `vb`: `v` is linear in `s` at each `t`, so it lies between its values at `s0` and
+/// `s1`, and at `s = 0` (`1`) it is `a` (`b`) itself.
+#[total]
+fn span_range(va: Ivl, vb: Ivl, s0: Real, s1: Real) -> Ivl
+    ensures { specs.HoldsAcross va vb s0 s1 result }
+{
+    let at = |s: Real| {
+        if s == 0.0 {
+            va
+        } else if s == 1.0 {
+            vb
+        } else {
+            va + Ivl::from(s) * (vb - va)
+        }
+    };
+    at(s0).hull(at(s1))
+}
+
+/// The parts of a span cell over `[t0, t1]` inside the proved brackets about its ends
+/// (crossings of a break line), with an enclosure of the cell's integral over them, and
+/// the rest `[ta, tb]`.
+pub fn slivers<level l, M: Reads<l>>(
+    memo: &mut M,
+    net: &NurbsSurface,
+    brackets: (Option<Bracket>, Option<Bracket>),
+    ends: (End, End),
+    cell: (Real, Real),
+    s: (Real, Real),
+) -> Option<(Real, Real, Ivl)>
+where l >= 1, logic l,
+    requires { specs.KnotsWell net.now.u × specs.KnotsWell net.now.v }
+    ensures { elim result [ Some out ↦ specs.HoldsSlivers M-Reads.Coeffs M-Reads.Spans net.now ends cell.0 cell.1 s.0 s.1 out | None ↦ specs.Nothing ] }
+{
+    let ((b0, b1), (t0, t1), (s0, s1)) = (brackets, cell, s);
+    let (mut ta, mut tb) = (t0, t1);
+    let mut parts = Vec::with_capacity(2);
+    if let Some(b) = b0 {
+        let e = b.hi.min(t1);
+        if t0 < e {
+            parts.push((t0, e));
+            ta = e;
+        }
+    }
+    if let Some(b) = b1 {
+        let e = b.lo.max(t0);
+        if e < t1 {
+            parts.push((e, t1));
+            tb = e;
+        }
+    }
+    if ta >= tb || ta.is_nan() || tb.is_nan() || parts.is_empty() {
+        return None;
+    }
+    let mut total = Ivl::from(ZERO);
+    for (a, b) in parts {
+        let c = memo.coeffs(Ivl::new(a, b), 1);
+        let [uq, vq] = *c.first()?;
+        let du = c.get(1)?[0];
+        let at = |e: End| match e {
+            End::Const(x) => Ivl::from(x),
+            End::Curve => vq,
+        };
+        let (va, vb) = (at(ends.0), at(ends.1));
+        let g = net_range(net, uq, span_range(va, vb, s0, s1), MAX_PATCHES, memo)?;
+        let area = (Ivl::from(b) - Ivl::from(a)) * (Ivl::from(s1) - Ivl::from(s0));
+        total = total + area * du * (vb - va) * g;
+    }
+    total.is_finite().then_some((ta, tb, total))
+}

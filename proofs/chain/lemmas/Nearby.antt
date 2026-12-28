@@ -1,0 +1,191 @@
+-- The place of `Chain::place` is that of a point on a line of a link, and no line of any link has a nearer point, but for the rounding.
+from Rattle.chain.specs.Lemmas.Lengths use each_append
+from Rattle.chain.specs.Lemmas.Nearing use Fits, IsFine, line_fine, none_nearer
+from Rattle.chain.specs.Lemmas.Parts use each_map, holds
+from Rattle.chain.specs.Lemmas.Places use place_is
+from Rattle.chain.specs.Lemmas.Reach use each_same
+from Rattle.chain.specs.Nearest use IsNearest, IsNoNearer, IsWithin, length_after, lines_of
+from Rattle.chain.specs.OnPath use EachOf, Line, all_nearest, nearest_on
+from Rattle.chain.specs.Places use away_from, clamped, infinity, neighbours, part_of, place_of, points_of, shared
+from Rattle.chain.types use Chain, Link
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+from Rattle.vectors.specs.Formulas use one, zero
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, fin, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.FloatOps use le_iff, lt_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from RattleLanguage.Options use pair_up
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from reals.Rational.Rat use nat, ℚ, 𝟘, ◌≤◌, ◌<◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_dec
+from std.Bool use false≢true, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Near : Type 0
+Near = Float × Float
+
+-- ---- What is in a list
+
+abbrev pub Has : {A : Type 0} → A → List A → Type 0
+Has c [] = ⊥
+Has c (x ∷ rest) = (c ≡ x) ⊎ Has c rest
+
+pub has_split : {A : Type 0} (earlier : List A) (c : A) (later : List A) → Has c (earlier ++ c ∷ later)
+has_split [] c later = inl refl
+has_split (_ ∷ rest) c later = inr (has_split rest c later)
+
+has_append : {A : Type 0} {c : A} (xs ys : List A) → Has c (xs ++ ys) → Has c xs ⊎ Has c ys
+has_append [] ys h = inr h
+has_append (x ∷ rest) ys (inl is) = inl (inl is)
+has_append (x ∷ rest) ys (inr more) = elim (has_append rest ys more) [ | inl h ↦ inl (inr h) | inr h ↦ inr h ]
+
+abbrev Comes : {A B : Type 0} → (A → B) → List A → B → Type 0
+Comes {A} f xs c = (before : List A) × (on : A) × (after : List A) × (xs ≡ before ++ on ∷ after) × (c ≡ f on)
+
+has_map : {A B : Type 0} {c : B} (f : A → B) (xs : List A) → Has c (map f xs) → Comes f xs c
+has_map f [] never = absurd never
+has_map f (x ∷ rest) (inl is) = ([], x, rest, refl, is)
+has_map f (x ∷ rest) (inr more) =
+    let (before, on, after, parts, is) = has_map f rest more in
+    (x ∷ before, on, after, ap (λ l. x ∷ l) parts, is)
+
+each_both : {A : Type 0} {P : A → Type 0} (xs ys : List A) → EachOf P (xs ++ ys) → EachOf P xs × EachOf P ys
+each_both [] ys h = (tt, h)
+each_both {P} (x ∷ rest) ys (one, more) = let (a, b) = each_both {P = P} rest ys more in ((one, a), b)
+
+each_unmap : {A B : Type 0} {P : B → Type 0} (f : A → B) (xs : List A) → EachOf P (map f xs) → EachOf (λ x. P (f x)) xs
+each_unmap f [] _ = tt
+each_unmap {P} f (x ∷ rest) (one, more) = (one, each_unmap {P = P} f rest more)
+
+-- ---- The lines of a link
+
+-- The line that gives this distance and this place
+abbrev IsOf : List (List (Point3 Float)) → Point3 Float → Float → List Link → Near → Type 0
+IsOf paths p from links c =
+    (earlier : List Link) × (l : Link) × (later : List Link) × (links ≡ earlier ++ l ∷ later)
+    × Comes (nearest_on p (length_after from earlier) l.length) (lines_of paths l) c
+
+line_of : (paths : List (List (Point3 Float))) (p : Point3 Float) (from : Float) (links : List Link) (c : Near)
+    → Has c (all_nearest paths p from links) → IsOf paths p from links c
+line_of paths p from [] c never = absurd never
+line_of paths p from (l ∷ rest) c h = elim (has_append (map (nearest_on p from l.length) (lines_of paths l)) _ h) [
+      | inl here ↦ ([], l, rest, refl, has_map (nearest_on p from l.length) (lines_of paths l) here)
+      | inr there ↦
+        let (earlier, k, later, parts, is) = line_of paths p (Ops.◌+◌ from l.length) rest c there in
+        (l ∷ earlier, k, later, ap (λ r. l ∷ r) parts, is) ]
+
+-- What is true of the distance of each line, in both directions
+abbrev OnLines : (Float → Type 0) → List (List (Point3 Float)) → Point3 Float → List Link → Type 0
+OnLines P paths p = EachOf (λ l. EachOf {A = Line} (λ q. P (away_from p q.0.0 q.1.0)) (lines_of paths l))
+
+to_lines : {P : Float → Type 0} (paths : List (List (Point3 Float))) (p : Point3 Float) (from : Float) (links : List Link)
+    → EachOf {A = Near} (λ q. P q.0) (all_nearest paths p from links) → OnLines P paths p links
+to_lines paths p from [] _ = tt
+to_lines {P} paths p from (l ∷ rest) all =
+    let (here, more) = each_both {A = Near} {P = λ q. P q.0} (map (nearest_on p from l.length) (lines_of paths l)) _ all in
+    (each_unmap {A = Line} {B = Near} {P = λ q. P q.0} (nearest_on p from l.length) (lines_of paths l) here, to_lines {P = P} paths p (Ops.◌+◌ from l.length) rest more)
+
+from_lines : {P : Float → Type 0} (paths : List (List (Point3 Float))) (p : Point3 Float) (from : Float) (links : List Link)
+    → OnLines P paths p links → EachOf {A = Near} (λ q. P q.0) (all_nearest paths p from links)
+from_lines paths p from [] _ = tt
+from_lines {P} paths p from (l ∷ rest) (here, more) =
+    each_append {A = Near} {P = λ q. P q.0} (map (nearest_on p from l.length) (lines_of paths l)) _
+      (each_map {A = Line} {B = Near} {P = λ q. P (away_from p q.0.0 q.1.0)} {Q = λ q. P q.0} (nearest_on p from l.length) (λ _ h. h) (lines_of paths l) here)
+      (from_lines {P = P} paths p (Ops.◌+◌ from l.length) rest more)
+
+-- The points of the lines are points of the path.
+each_first : {P : Point3 Float → Type 0} (points : List (Point3 Float)) (rs : List Float) → EachOf P points
+    → EachOf {A = Point3 Float × Float} (λ q. P q.0) (pair_up (λ p r. (p, r)) points rs)
+each_first [] _ _ = tt
+each_first (_ ∷ _) [] _ = tt
+each_first {P} (_ ∷ points) (_ ∷ rs) (one, more) = (one, each_first {P = P} points rs more)
+
+on_ends : {P : Point3 Float → Type 0} (points : List (Point3 Float × Float)) → EachOf {A = Point3 Float × Float} (λ q. P q.0) points
+    → EachOf {A = Line} (λ q. P q.0.0 × P q.1.0) (neighbours points)
+on_ends [] _ = tt
+on_ends (_ ∷ []) _ = tt
+on_ends {P} (a ∷ b ∷ rest) (one, (two, more)) = ((one, two), on_ends {P = P} (b ∷ rest) (two, more))
+
+abbrev AreFine : ℚ → List (List (Point3 Float)) → Point3 Float → List Link → Type 0
+AreFine m paths p = EachOf (λ l. EachOf {A = Line} (λ q. IsFine m p q.0.0 q.1.0) (lines_of paths l))
+
+lines_fine : (m : ℚ) (paths : List (List (Point3 Float))) (p : Point3 Float) (links : List Link) → Fits m → IsWithin m p
+    → EachOf (λ l. EachOf (IsWithin m) (points_of paths l.step)) links → AreFine m paths p links
+lines_fine m paths p links fits P =
+    each_same {P = λ l. EachOf (IsWithin m) (points_of paths l.step)} {Q = λ l. EachOf {A = Line} (λ q. IsFine m p q.0.0 q.1.0) (lines_of paths l)}
+      (λ l near. each_same {A = Line} {P = λ q. IsWithin m q.0.0 × IsWithin m q.1.0} {Q = λ q. IsFine m p q.0.0 q.1.0}
+        (λ q ends. line_fine p q.0.0 q.1.0 m fits P ends.0 ends.1) (lines_of paths l)
+        (on_ends {P = IsWithin m} (shared (points_of paths l.step)) (each_first {P = IsWithin m} (points_of paths l.step) _ near))) links
+
+-- ---- The first of the nearest ones is not above any
+
+pub below_infinity : (x : Float) → IsFinite x → lt x infinity ≡ true
+below_infinity (fin _ _ _) _ = refl
+below_infinity (inf _) never = absurd never
+below_infinity (nan _ _ _) never = absurd never
+
+finite_number : (x : Float) → IsFinite x → is_nan x ≡ false
+finite_number (fin _ _ _) _ = refl
+finite_number (inf _) never = absurd never
+finite_number (nan _ _ _) never = absurd never
+
+not_above : (x y : Float) → IsFinite x → IsFinite y → lt y x ≡ false → val x ≤ val y
+not_above x y X Y un = elim (≤_dec (val x) (val y)) [
+      | inl h ↦ h
+      | inr h ↦ absurd (false≢true (sym un ∙ is_true _ ((lt_iff y x Y X).1 h))) ]
+
+least_all : (c : Near) (earlier later : List Near) → EachOf {A = Near} (λ q. IsFinite q.0) (earlier ++ c ∷ later)
+    → EachOf {A = Near} (λ q. is_nan q.0 ≡ false → lt c.0 q.0 ≡ true) earlier → EachOf {A = Near} (λ q. lt q.0 c.0 ≡ false) later
+    → IsFinite c.0 × EachOf {A = Near} (λ q. val c.0 ≤ val q.0) (earlier ++ c ∷ later)
+least_all c [] later (C, finite) _ after = (C, (lin tt (reify atom) unfold follows in tt, go later finite after))
+  where
+    go : (later : List Near) → EachOf {A = Near} (λ q. IsFinite q.0) later → EachOf {A = Near} (λ q. lt q.0 c.0 ≡ false) later → EachOf {A = Near} (λ q. val c.0 ≤ val q.0) later
+    go [] _ _ = tt
+    go (q ∷ rest) (Q, more) (un, others) = (not_above c.0 q.0 C Q un, go rest more others)
+least_all c (q ∷ rest) later (Q, finite) (less, before) after =
+    let (C, all) = least_all c rest later finite before after in
+    (C, (lin ((lt_iff c.0 q.0 C Q).0 (holds _ (less (finite_number q.0 Q)))) (reify atom) unfold follows in tt, all))
+
+pick : {A : Type 0} {P : A → Type 0} {all : List A} (earlier : List A) (x : A) (later : List A) → all ≡ earlier ++ x ∷ later → EachOf P all → P x
+pick {A} {P} earlier x later parts h = (each_both {A = A} {P = P} earlier (x ∷ later) (subst (EachOf P) parts h)).1.0
+
+each_two : {A : Type 0} {P Q R : A → Type 0} → ((x : A) → P x → Q x → R x) → (xs : List A) → EachOf P xs → EachOf Q xs → EachOf R xs
+each_two to [] _ _ = tt
+each_two {A} {P} {Q} {R} to (x ∷ rest) (p, more) (q, others) = (to x p q, each_two {A = A} {P = P} {Q = Q} {R = R} to rest more others)
+
+no_lines : (lines : List Line) → EachOf {A = Line} (λ _. ⊥) lines → lines ≡ []
+no_lines [] _ = refl
+no_lines (_ ∷ _) (never, _) = absurd never
+
+pub nearest_is : (paths : List (List (Point3 Float))) (p : Point3 Float) (c : Chain) → IsNearest paths p c (place_of paths p c)
+nearest_is paths p c m low high P near =
+    let fine = lines_fine m paths p c.links (low, high) P near in
+    let finite : EachOf {A = Near} (λ q. IsFinite q.0) (all_nearest paths p zero c.links) =
+      from_lines {P = IsFinite} paths p zero c.links (each_same {P = λ l. EachOf {A = Line} (λ q. IsFine m p q.0.0 q.1.0) (lines_of paths l)} {Q = λ l. EachOf {A = Line} (λ q. IsFinite (away_from p q.0.0 q.1.0)) (lines_of paths l)}
+        (λ l. each_same {A = Line} {P = λ q. IsFine m p q.0.0 q.1.0} {Q = λ q. IsFinite (away_from p q.0.0 q.1.0)} (λ _ h. h.1) (lines_of paths l)) c.links fine) in
+    let (at, first, is, _, _) = place_is paths p c in
+    elim first [
+      | inl (earlier, best, later, parts, at_is, _, before, after) ↦
+        let (B, least) = least_all best earlier later (subst (EachOf {A = Near} (λ q. IsFinite q.0)) parts finite) before after in
+        let all = to_lines {P = λ d. val best.0 ≤ val d} paths p zero c.links (subst (EachOf {A = Near} (λ q. val best.0 ≤ val q.0)) (sym parts) least) in
+        let (links, l, others, links_are, (lines, on, rest, lines_are, best_is)) = line_of paths p zero c.links best (subst (Has best) (sym parts) (has_split earlier best later)) in
+        let its = pick {A = Line} {P = λ q. IsFine m p q.0.0 q.1.0} lines on rest lines_are (pick {A = Link} {P = λ l. EachOf {A = Line} (λ q. IsFine m p q.0.0 q.1.0) (lines_of paths l)} links l others links_are fine) in
+        let (S, s0, s1) = its.0 in
+        let m0 : 𝟘 ≤ m = lin low (reify atom) unfold follows in tt in
+        inr (links, l, others, links_are, lines, on, rest, lines_are, part_of p on.0.0 on.1.0, S, s0, s1,
+          is ∙ ap (λ a. clamped (Ops.◌/◌ a c.length) zero one) (at_is ∙ ap (λ b. b.1) best_is),
+          each_two {P = λ l. EachOf {A = Line} (λ q. IsFine m p q.0.0 q.1.0) (lines_of paths l)} {Q = λ l. EachOf {A = Line} (λ q. val best.0 ≤ val (away_from p q.0.0 q.1.0)) (lines_of paths l)}
+            {R = λ l. EachOf (IsNoNearer m p on.0.0 on.1.0 (val (part_of p on.0.0 on.1.0))) (lines_of paths l)}
+            (λ k. each_two {A = Line} {P = λ q. IsFine m p q.0.0 q.1.0} {Q = λ q. val best.0 ≤ val (away_from p q.0.0 q.1.0)} {R = IsNoNearer m p on.0.0 on.1.0 (val (part_of p on.0.0 on.1.0))}
+              (λ ((a, ta), (b, tb)) f order. none_nearer m p on.0.0 on.1.0 a b ta tb m0 its f (subst (λ d. val d ≤ val (away_from p a b)) (ap (λ b. b.0) best_is) order)) (lines_of paths k)) c.links fine all)
+      | inr (_, none) ↦
+        inl (each_same {P = λ l. EachOf {A = Line} (λ _. ⊥) (lines_of paths l)} {Q = λ l. lines_of paths l ≡ []} (λ l. no_lines (lines_of paths l)) c.links
+          (to_lines {P = λ _. ⊥} paths p zero c.links (never (all_nearest paths p zero c.links) finite none))) ]
+  where
+    never : (all : List Near) → EachOf {A = Near} (λ q. IsFinite q.0) all → EachOf {A = Near} (λ q. lt q.0 infinity ≡ false) all → EachOf {A = Near} (λ _. ⊥) all
+    never [] _ _ = tt
+    never (q ∷ rest) (Q, _) (un, _) = absurd (false≢true (sym un ∙ below_infinity q.0 Q))

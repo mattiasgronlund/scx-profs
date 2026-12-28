@@ -1,0 +1,608 @@
+-- The numbers that the results of `overrun` hold: the sum over all the parts of the box, with a true bound of each jump.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use AtLeastQ, AtMost, AtMostQ, Holds, HoldsQ
+from Rattle.interval.specs.Laws use AddsQ, SubsQ
+from Rattle.interval.specs.Rounded use IsNumber, Multiplies, NotFinite, Whole, cmax
+from Rattle.interval.specs.Reals use from_above, from_below, least, most
+from Rattle.interval.specs.Shapes use hull_first, hull_second
+from Rattle.interval.types use Ivl
+from Rattle.mass_strip.specs.Base use one_val
+from Rattle.mass_strip.specs.Carrying use carry_add, carry_mul, carry_point
+from Rattle.mass_strip.specs.Ends use least_mono, above_low, below_high, finite?, high_below, holds_zero, low_above, zero_val
+from Rattle.mass_strip.specs.Longer use far_one
+from Rattle.mass_strip.specs.Passed use
+    Adds, Counts, Grows, IsAlong, IsOverrun, IsRun, IsStep, IsTop, Longest, OfJump, OfPart, Passes, Point, Runs, Slipped, State, Stays, Taylor, begins, nil, same
+from Rattle.mass_strip.specs.Vectors use Size, Vector, root_le, size_more
+from Rattle.mass_strip.types use past-Patch as Patch, past-Point2 as Point2
+from Rattle.mass_sum.specs.Bounds use Carries, Covers, NanWell
+from RattleFloats.Ieee use Float, eq, fin, inf, is_nan, le, nan
+from RattleFloats.Support.Numbers use T
+use RattleFloats.Proofs.Real as PR
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat, ◌≤±◌
+from reals.Field.FieldLaws use ≤_refl as R_refl, ≤_stable, ≤_trans
+from reals.Field.Size use ≤±_more
+from reals.Rational.Rat use abs, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use total as Q-total, ≤_dec, ℚ_algebra
+from reals.Solver.Order use neg-≤-abs, ≤-abs, ≤_refl
+from RattleFloats.Proofs.Real use rat_reflects
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- An interval gives a number with the property `C`, or it is a point that is not a finite float
+
+abbrev pub Num : (C : ℚ → Type 1) (a : Ivl) → Type 1
+Num C a = ((j : ℚ) × C j × Carries a j) ⊎ Lift {0, 1} (NotFinite a.lo × NotFinite a.hi)
+
+pub whole_far : (a : Ivl) → Whole a → NotFinite a.lo × NotFinite a.hi
+whole_far a w =
+    ( (λ f. low _ (above_low a.lo (val a.lo - 1 // 1) f (w _).0))
+    , (λ f. high _ (below_high a.hi (val a.hi + 1 // 1) f (w _).1)) )
+  where
+    low : (x : ℚ) → x ≤ x - 1 // 1 → ⊥
+    low x h = lin h (reify atom) unfold follows in tt
+    high : (x : ℚ) → x + 1 // 1 ≤ x → ⊥
+    high x h = lin h (reify atom) unfold follows in tt
+
+moved : (x y : ℚ) → x - y + y ≡ x
+moved x y = ring (reify atom) unfold alike in tt
+
+moved' : (x y : ℚ) → y + (x - y) ≡ x
+moved' x y = ring (reify atom) unfold alike in tt
+
+pub swamp_left : (a b r : Ivl) (y : ℚ) → AddsQ a b r → Whole a → Carries b y → Whole r
+swamp_left a b r y made w c q = subst (HoldsQ r) (moved q y) (carry_add a b r (q - y) y made (inl (w _)) c)
+
+pub swamp_right : (a b r : Ivl) (x : ℚ) → AddsQ a b r → Carries a x → Whole b → Whole r
+swamp_right a b r x made c w q = subst (HoldsQ r) (moved' q x) (carry_add a b r x (q - x) made c (inl (w _)))
+
+some_number : (C : ℚ → Type 1) (a : Ivl) → Num C a → (j : ℚ) × Carries a j
+some_number C a (inl (j, _, c)) = (j, c)
+some_number C a (inr far) = (𝟘, inr far.lower)
+
+-- `bound + a0 x0 + a1 x1`
+grow : (b a0 a1 x0 x1 r : Ivl) (C0 C1 : ℚ → Type 1) (o m0 m1 : ℚ) → Grows b a0 a1 x0 x1 r → HoldsQ b o → Num C0 a0 → Num C1 a1 → Carries x0 m0 → Carries x1 m1
+    → ((j0 : ℚ) × (j1 : ℚ) × C0 j0 × C1 j1 × HoldsQ r (o + j0 * m0 + j1 * m1)) ⊎ Lift {0, 1} (Whole r)
+grow b a0 a1 x0 x1 r C0 C1 o m0 m1 (p, q, s, mp, sm, mq, ar) hb (inl (j0, c0, k0)) (inl (j1, c1, k1)) h0 h1 =
+    inl (j0, j1, c0, c1, ar.0 _ _ (sm.0 _ _ hb (carry_mul a0 x0 p j0 m0 mp k0 h0)) (carry_mul a1 x1 q j1 m1 mq k1 h1))
+grow b a0 a1 x0 x1 r C0 C1 o m0 m1 (p, q, s, mp, sm, mq, ar) hb (inl (j0, c0, k0)) (inr far) h0 h1 =
+    inr (record { lower = swamp_right s q r _ ar (inl (sm.0 _ _ hb (carry_mul a0 x0 p j0 m0 mp k0 h0))) (mq.1.0 far.lower.0 far.lower.1) })
+grow b a0 a1 x0 x1 r C0 C1 o m0 m1 (p, q, s, mp, sm, mq, ar) hb (inr far) n1 h0 h1 =
+    let (j1, k1) = some_number C1 a1 n1 in
+    inr (record { lower = swamp_left s q r _ ar (swamp_right b p s o sm (inl hb) (mp.1.0 far.lower.0 far.lower.1)) (inl (carry_mul a1 x1 q j1 m1 mq k1 h1)) })
+
+grow_whole : (b a0 a1 x0 x1 r : Ivl) (C0 C1 : ℚ → Type 1) (m0 m1 : ℚ) → Grows b a0 a1 x0 x1 r → Whole b → Num C0 a0 → Num C1 a1 → Carries x0 m0 → Carries x1 m1 → Whole r
+grow_whole b a0 a1 x0 x1 r C0 C1 m0 m1 (p, q, s, mp, sm, mq, ar) w n0 n1 h0 h1 =
+    let (j0, k0) = some_number C0 a0 n0 in let (j1, k1) = some_number C1 a1 n1 in
+    swamp_left s q r _ ar (swamp_left b p s _ sm w (inl (carry_mul a0 x0 p j0 m0 mp k0 h0))) (inl (carry_mul a1 x1 q j1 m1 mq k1 h1))
+
+-- ---- The numbers of one part
+
+abbrev pub Fin : Patch → Type 0
+Fin q = (IsFinite q.u.lo × IsFinite q.u.hi) × (IsFinite q.v.lo × IsFinite q.v.hi)
+
+abbrev pub AllFin : List Patch → Type 0
+AllFin [] = Unit {0}
+AllFin (q ∷ qs) = Fin q × AllFin qs
+
+-- The way of the part `x` past the lines: 0 on the patch `of`
+abbrev pub width : (x of : Ivl) → ℚ
+width x of = cond (same x of) 𝟘 (val x.hi - val x.lo)
+
+-- `j` is not below the length of each vector that `P` permits.
+abbrev pub Tops : (P : Vector → Type 1) → ℚ → Type 1
+Tops P j = (d : Vector) → P d → Size d (rat j)
+
+longest_num : (P : Vector → Type 1) (r : Ivl) → Longest P r → Num (Tops P) r
+longest_num P r ((point, _, _), top) = elim (finite? r.hi) [
+    | inl is ↦ inl (val r.hi, top is, carry_point r r.hi point refl)
+    | inr not ↦ inr (record { lower = ((λ k. not (subst IsFinite point k)), not) }) ]
+
+run_num : (x of run : Ivl) → IsFinite x.lo → IsFinite x.hi → IsRun x of run → HoldsQ run (width x of)
+run_num x of run low high = go (same x of)
+  where
+    go : (b : Bool) → cond b (Point (lit 0) run) ((h : Ivl) × (l : Ivl) × Point x.hi h × Point x.lo l × SubsQ h l run)
+        → HoldsQ run (cond b 𝟘 (val x.hi - val x.lo))
+    go true (l, h) = holds_zero run l h
+    go false (h, l, ph, pl, made) = made.0 _ _ (held x.hi h ph high) (held x.lo l pl low)
+      where
+        held : (f : Float) (i : Ivl) → Point f i → IsFinite f → HoldsQ i (val f)
+        held f i (l, h) is = (subst (λ g. AtLeastQ g (val f)) (sym l) (low_above f _ is (lin tt (reify atom) unfold follows in tt))
+          , subst (λ g. AtMostQ g (val f)) (sym h) (high_below f _ is (lin tt (reify atom) unfold follows in tt)))
+
+-- How fast the distance changes across a line. Where the two sides meet on it, it is 0 there, and it grows with the mixed partial.
+abbrev pub Beside : (met : Bool) (Mixed Across : Vector → Type 1) (way : ℚ) → ℚ → Type 1
+Beside met Mixed Across way c = cond met ((j : ℚ) × Tops Mixed j × (c ≡ j * way)) (Tops Across c)
+
+along_num : (met : Bool) (Mixed Across : Vector → Type 1) (across run r : Ivl) (way : ℚ) → IsAlong met Mixed across run r → Longest Across across → HoldsQ run way
+    → Num (Beside met Mixed Across way) r
+along_num true Mixed Across across run r way (j, long, made) _ hr = elim (longest_num Mixed j long) [
+    | inl (k, tops, c) ↦ inl (k * way, (k, tops, refl), inl (carry_mul j run r k way made c (inl hr)))
+    | inr far ↦ inr (record { lower = whole_far r (made.1.0 far.lower.0 far.lower.1) }) ]
+along_num false Mixed Across across run r way is long hr = subst (Num (Tops Across)) (sym is.lower) (longest_num Across across long)
+
+-- A number not below each speed of the path that `du` holds
+abbrev pub Speed : (du : Ivl) (b : ℚ) → ℚ → Type 1
+Speed du b m = (d : ℝ) → Holds du d → d ≤± rat b → d ≤± rat m
+
+no_top : (f : Float) (p q : ℚ) → NotFinite f → AtMostQ f p → AtMostQ f q
+unfolding AtMostQ
+no_top (fin _ _ _) _ _ not _ = absurd (not tt)
+no_top (inf true) _ _ _ h = absurd h
+no_top (inf false) _ _ _ _ = tt
+no_top (nan _ _ _) _ _ _ _ = tt
+
+speed_num : (du size : Ivl) (b q : ℚ) → Covers du size → NanWell du → HoldsQ du q → (m : ℚ) × Speed du b m × Carries size m
+speed_num du size b q covers well h =
+    let (m, over, c) = covers well q h in
+    elim c [
+    | inr far ↦ (b, (λ d _ k. k), inr far)
+    | inl held ↦ elim (finite? size.hi) [
+        | inl is ↦
+            let n = val size.hi in
+            ( n
+            , (λ d hd _. root_le d (rat n)
+                (PR.rat_mono _ _ (≤_trans' _ _ _ (nonneg q) (≤_trans' _ _ _ over (below_high size.hi m is held.1))))
+                (≤_stable _ _ λ no. far_one du d hd λ (p, hp, square_le).
+                  no (≤_trans _ _ _ square_le (under p (val size.hi) (bound p hp is)))))
+            , inl (least_mono size.lo m n held.0 (below_high size.hi m is held.1), high_below size.hi n is (≤_refl ℚ_algebra _)) )
+        | inr not ↦ elim (≤_dec m b) [
+            | inl le_ ↦ (b, (λ d _ k. k), inl (least_mono size.lo m b held.0 le_, no_top size.hi m b not held.1))
+            | inr gt ↦ (m, (λ d _ k. ≤±_more _ _ _ k (PR.rat_mono _ _ (Q-total m b gt))), inl held) ] ] ]
+  where
+    ≤_trans' : (x y z : ℚ) → x ≤ y → y ≤ z → x ≤ z
+    ≤_trans' x y z h k = lin (h & k) (reify atom) unfold follows in tt
+    nonneg : (q : ℚ) → 𝟘 ≤ abs q
+    nonneg q = lin (≤-abs ℚ_algebra q & neg-≤-abs ℚ_algebra q) (reify atom) unfold follows in tt
+    bound : (p : ℚ) → HoldsQ du p → IsFinite size.hi → abs p ≤ val size.hi
+    bound p hp is = let (k, over, c) = covers well p hp in
+      elim c [ | inl held ↦ ≤_trans' _ _ _ over (below_high size.hi k is held.1) | inr far ↦ absurd (far.1 is) ]
+    under : (p n : ℚ) → abs p ≤ n → R.◌≤◌ (rat {R = ℝ} (p * p)) (R.◌*◌ (rat n) (rat n))
+    under p n h = subst (λ x. R.◌≤◌ (rat {R = ℝ} (p * p)) x) (PR.rat-mul n n) (PR.rat_mono _ _ (squares_le p n h))
+      where
+        squares_le : (p n : ℚ) → abs p ≤ n → p * p ≤ n * n
+        squares_le p n h =
+          let u : 𝟘 ≤ n - p = lin (h & ≤-abs ℚ_algebra p) (reify atom) unfold follows in tt in
+          let v : 𝟘 ≤ n + p = lin (h & neg-≤-abs ℚ_algebra p) (reify atom) unfold follows in tt in
+          lin (u ✕ v) (reify atom) unfold follows in tt
+
+-- ---- One part, and all of them
+
+mod _ (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (du dv : Ivl) (own : Patch) (bu bv : ℚ) where
+  -- What the part `q` adds to the distance and to its speed. The numbers are 0 for a part on the patch `own`.
+  pub record Term (q : Patch) (x y : ℚ) : Type 1 where
+    pub ju : ℚ
+    pub jv : ℚ
+    pub cu : ℚ
+    pub cv : ℚ
+    pub mu : ℚ
+    pub mv : ℚ
+    pub across_u : Tops (OfJump F pads own q 1 0) ju
+    pub across_v : Tops (OfJump F pads own q 0 1) jv
+    pub beside_u : Beside (same q.u own.u && eq pads.1 (lit 0)) (OfJump F pads own q 1 1) (OfJump F pads own q 1 0) (width q.v own.v) cu
+    pub beside_v : Beside (same q.v own.v && eq pads.0 (lit 0)) (OfJump F pads own q 1 1) (OfJump F pads own q 0 1) (width q.u own.u) cv
+    pub speed_u : Speed du bu mu
+    pub speed_v : Speed dv bv mv
+    pub far_is : x ≡ ju * width q.u own.u + jv * width q.v own.v
+    pub fast_is : y ≡ cu * mu + cv * mv
+
+  abbrev pub Part : (q : Patch) (x y : ℚ) → Type 1
+  Part q x y = cond (same q.u own.u && same q.v own.v) (Lift {0, 1} ((x ≡ 𝟘) × (y ≡ 𝟘))) (Term q x y)
+
+  abbrev pub Parts : List Patch → (x y : ℚ) → Type 1
+  Parts [] x y = Lift {0, 1} ((x ≡ 𝟘) × (y ≡ 𝟘))
+  Parts (q ∷ qs) x y = (x0 : ℚ) × (y0 : ℚ) × (x1 : ℚ) × (y1 : ℚ) × Part q x0 y0 × Parts qs x1 y1 × (x ≡ x0 + x1) × (y ≡ y0 + y1)
+
+  -- What is known of `off` and of `turn`
+  abbrev Sofar : (P : ℚ → ℚ → Type 1) (o t : ℚ) (a b : Ivl) → Type 1
+  Sofar P o t a b = (Lift {0, 1} (Whole a)) ⊎ ((Lift {0, 1} (Whole b)) ⊎ ((x : ℚ) × (y : ℚ) × P x y × HoldsQ a (o + x) × HoldsQ b (t + y)))
+
+  mod _ (well_u : NanWell du) (well_v : NanWell dv) (qu qv : ℚ) (hu : HoldsQ du qu) (hv : HoldsQ dv qv) where
+    one : (s t : State) (q : Patch) (o k : ℚ) → Fin q → Passes F pads du dv own s q t → HoldsQ s.off o → HoldsQ s.turn k → Sofar (Part q) o k t.off t.turn
+    one s t q o k f (_, _, c) ho hk = go (same q.u own.u && same q.v own.v) c
+      where
+        none : (x : ℚ) → x ≡ x + 𝟘
+        none x = ring (reify atom) unfold alike in tt
+        join : (o a b : ℚ) → o + a + b ≡ o + (a + b)
+        join o a b = ring (reify atom) unfold alike in tt
+        go : (on : Bool) → cond on (Lift {0, 1} (Stays s t)) (Adds F pads du dv own q s t)
+            → Sofar (λ x y. cond on (Lift {0, 1} ((x ≡ 𝟘) × (y ≡ 𝟘))) (Term q x y)) o k t.off t.turn
+        go true stays = inr (inr (𝟘, 𝟘, record { lower = (refl, refl) }
+          , subst₂ HoldsQ (sym stays.lower.0) (none o) ho, subst₂ HoldsQ (sym stays.lower.1) (none k) hk))
+        go false a =
+          let wu = run_num q.u own.u a.run_u f.0.0 f.0.1 a.way_u in
+          let wv = run_num q.v own.v a.run_v f.1.0 f.1.1 a.way_v in
+          let (mu, su, cu) = speed_num du a.size_u bu qu a.covers_u well_u hu in
+          let (mv, sv, cv) = speed_num dv a.size_v bv qv a.covers_v well_v hv in
+          elim (grow s.off a.across_u a.across_v a.run_u a.run_v t.off (Tops (OfJump F pads own q 1 0)) (Tops (OfJump F pads own q 0 1)) o _ _ a.off ho
+              (longest_num _ _ a.jump_u) (longest_num _ _ a.jump_v) (inl wu) (inl wv)) [
+          | inr w ↦ inl w
+          | inl (ju, jv, tu, tv, far) ↦
+              elim (grow s.turn a.along_u a.along_v a.size_u a.size_v t.turn _ _ k mu mv a.turn hk
+                (along_num _ _ _ _ _ _ _ a.beside_u a.jump_u wv) (along_num _ _ _ _ _ _ _ a.beside_v a.jump_v wu) cu cv) [
+              | inr w ↦ inr (inl w)
+              | inl (au, av, bu_, bv_, fast) ↦ inr (inr
+                  ( ju * width q.u own.u + jv * width q.v own.v, au * mu + av * mv
+                  , record { ju = ju; jv = jv; cu = au; cv = av; mu = mu; mv = mv; across_u = tu; across_v = tv; beside_u = bu_; beside_v = bv_
+                           ; speed_u = su; speed_v = sv; far_is = refl; fast_is = refl }
+                  , subst (HoldsQ t.off) (join _ _ _) far, subst (HoldsQ t.turn) (join _ _ _) fast )) ] ]
+
+    off_whole : (s t : State) (q : Patch) → Fin q → Passes F pads du dv own s q t → Whole s.off → Whole t.off
+    off_whole s t q f (_, _, c) w = go (same q.u own.u && same q.v own.v) c
+      where
+        go : (on : Bool) → cond on (Lift {0, 1} (Stays s t)) (Adds F pads du dv own q s t) → Whole t.off
+        go true stays = subst Whole (sym stays.lower.0) w
+        go false a = grow_whole s.off a.across_u a.across_v a.run_u a.run_v t.off _ _ _ _ a.off w (longest_num _ _ a.jump_u) (longest_num _ _ a.jump_v)
+          (inl (run_num q.u own.u a.run_u f.0.0 f.0.1 a.way_u)) (inl (run_num q.v own.v a.run_v f.1.0 f.1.1 a.way_v))
+
+    turn_whole : (s t : State) (q : Patch) → Fin q → Passes F pads du dv own s q t → Whole s.turn → Whole t.turn
+    turn_whole s t q f (_, _, c) w = go (same q.u own.u && same q.v own.v) c
+      where
+        go : (on : Bool) → cond on (Lift {0, 1} (Stays s t)) (Adds F pads du dv own q s t) → Whole t.turn
+        go true stays = subst Whole (sym stays.lower.1) w
+        go false a =
+          let (mu, _, cu) = speed_num du a.size_u bu qu a.covers_u well_u hu in
+          let (mv, _, cv) = speed_num dv a.size_v bv qv a.covers_v well_v hv in
+          grow_whole s.turn a.along_u a.along_v a.size_u a.size_v t.turn _ _ mu mv a.turn w
+            (along_num _ _ _ _ _ _ _ a.beside_u a.jump_u (run_num q.v own.v a.run_v f.1.0 f.1.1 a.way_v))
+            (along_num _ _ _ _ _ _ _ a.beside_v a.jump_v (run_num q.u own.u a.run_u f.0.0 f.0.1 a.way_u)) cu cv
+
+    off_all : (s t : State) (qs : List Patch) → AllFin qs → Runs (Passes F pads du dv own) s qs t → Whole s.off → Whole t.off
+    off_all s t [] _ is w = subst (λ z. Whole z.off) is.lower w
+    off_all s t (q ∷ qs) f (n, now, rest) w = off_all n t qs f.1 rest (off_whole s n q f.0 now w)
+
+    turn_all : (s t : State) (qs : List Patch) → AllFin qs → Runs (Passes F pads du dv own) s qs t → Whole s.turn → Whole t.turn
+    turn_all s t [] _ is w = subst (λ z. Whole z.turn) is.lower w
+    turn_all s t (q ∷ qs) f (n, now, rest) w = turn_all n t qs f.1 rest (turn_whole s n q f.0 now w)
+
+    all_parts : (s t : State) (qs : List Patch) (o k : ℚ) → AllFin qs → Runs (Passes F pads du dv own) s qs t → HoldsQ s.off o → HoldsQ s.turn k
+        → Sofar (Parts qs) o k t.off t.turn
+    all_parts s t [] o k _ is ho hk = inr (inr (𝟘, 𝟘, record { lower = (refl, refl) }
+      , subst₂ (λ z x. HoldsQ z.off x) is.lower (none o) ho, subst₂ (λ z x. HoldsQ z.turn x) is.lower (none k) hk))
+      where
+        none : (x : ℚ) → x ≡ x + 𝟘
+        none x = ring (reify atom) unfold alike in tt
+    all_parts s t (q ∷ qs) o k f (n, now, rest) ho hk = elim (one s n q o k f.0 now ho hk) [
+      | inl w ↦ inl (record { lower = off_all n t qs f.1 rest w.lower })
+      | inr (inl w) ↦ inr (inl (record { lower = turn_all n t qs f.1 rest w.lower }))
+      | inr (inr (x, y, part, hx, hy)) ↦ elim (all_parts n t qs (o + x) (k + y) f.1 rest hx hy) [
+        | inl w ↦ inl w
+        | inr (inl w) ↦ inr (inl w)
+        | inr (inr (x', y', parts, hx', hy')) ↦ inr (inr (x + x', y + y', (x, y, x', y', part, parts, refl, refl)
+            , subst (HoldsQ t.off) (join o x x') hx', subst (HoldsQ t.turn) (join k y y') hy')) ] ]
+      where
+        join : (o a b : ℚ) → o + a + b ≡ o + (a + b)
+        join o a b = ring (reify atom) unfold alike in tt
+
+    -- The law of `overrun`. Where `off` and `turn` are finite, they hold the sum over all the parts. The numbers of each part are true
+    -- bounds of its jumps, and `off` has the step `g` more. A list of one part gives 0.
+    pub total_law : (u v : Ivl) (parts : List Patch) (past : Rattle.mass_strip.specs.Passed.Result) → own ≡ past.own → AllFin parts
+        → IsOverrun F pads u v du dv parts past → IsFinite past.off.hi → IsFinite past.turn.hi → (g : ℚ) → HoldsQ past.step g
+        → Lift {0, 1} ((length parts ≡ 1) × HoldsQ past.off 𝟘 × HoldsQ past.turn 𝟘 × HoldsQ past.step 𝟘)
+          ⊎ ((x : ℚ) × (y : ℚ) × Parts parts x y × HoldsQ past.off (x + g) × HoldsQ past.turn y)
+    total_law u v parts past same_ fits (_, _, inl alone) _ _ g hg =
+        let zero_ = holds_zero nil refl refl in
+        inl (record { lower = (alone.lower.0, subst (λ i. HoldsQ i 𝟘) (sym alone.lower.1) zero_
+          , subst (λ i. HoldsQ i 𝟘) (sym alone.lower.2) zero_, subst (λ i. HoldsQ i 𝟘) (sym alone.lower.3) zero_) })
+    total_law u v parts past same_ fits (_, _, inr (s, runs, _, sum, turn_is)) fo ft g hg =
+        elim (all_parts begins s parts 𝟘 𝟘 fits (subst (λ w. Runs (Passes F pads du dv w) begins parts s) (sym same_) runs)
+            (holds_zero nil refl refl) (holds_zero nil refl refl)) [
+        | inl w ↦ absurd ((whole_far past.off (swamp_left s.off past.step past.off g sum w.lower (inl hg))).1 fo)
+        | inr (inl w) ↦ absurd ((whole_far past.turn (subst Whole (sym turn_is) w.lower)).1 ft)
+        | inr (inr (x, y, ps, hx, hy)) ↦ inr (x, y, ps, subst (HoldsQ past.off) (shift x g) (sum.0 _ _ hx hg)
+            , subst₂ HoldsQ (sym turn_is) (start y) hy) ]
+      where
+        start : (y : ℚ) → 𝟘 + y ≡ y
+        start y = ring (reify atom) unfold alike in tt
+        shift : (x g : ℚ) → 𝟘 + x + g ≡ x + g
+        shift x g = ring (reify atom) unfold alike in tt
+
+    -- The same law without a condition on the ends. `top` is any bound of the jumps of the formula of `own`: it is the number of a part where the
+    -- code has no limit, and then `off` or `turn` holds each number.
+    mod _ (top : ℚ) where
+      abbrev pub Sure : Patch → Type 1
+      Sure q = Tops (OfJump F pads own q 1 0) top × Tops (OfJump F pads own q 0 1) top × Tops (OfJump F pads own q 1 1) top
+
+      abbrev pub AllSure : List Patch → Type 1
+      AllSure [] = Lift {0, 1} (Unit {0})
+      AllSure (q ∷ qs) = Sure q × AllSure qs
+
+      sure_num : (C : ℚ → Type 1) (a : Ivl) (j : ℚ) → C j → Num C a → (j : ℚ) × C j × Carries a j
+      sure_num C a j c (inl held) = held
+      sure_num C a j c (inr far) = (j, c, inr far.lower)
+
+      sure_beside : (met : Bool) (Mixed Across : Vector → Type 1) (way : ℚ) → Tops Mixed top → Tops Across top → (c : ℚ) × Beside met Mixed Across way c
+      sure_beside true Mixed Across way h _ = (top * way, (top, h, refl))
+      sure_beside false Mixed Across way _ h = (top, h)
+
+      grown : (b a0 a1 x0 x1 r : Ivl) (o m0 m1 j0 j1 : ℚ) → Grows b a0 a1 x0 x1 r → HoldsQ b o → Carries a0 j0 → Carries a1 j1 → Carries x0 m0 → Carries x1 m1
+          → HoldsQ r (o + j0 * m0 + j1 * m1)
+      grown b a0 a1 x0 x1 r o m0 m1 j0 j1 (p, q, s, mp, sm, mq, ar) hb k0 k1 h0 h1 =
+          ar.0 _ _ (sm.0 _ _ hb (carry_mul a0 x0 p j0 m0 mp k0 h0)) (carry_mul a1 x1 q j1 m1 mq k1 h1)
+
+      one_sure : (s t : State) (q : Patch) (o k : ℚ) → Fin q → Sure q → Passes F pads du dv own s q t → HoldsQ s.off o → HoldsQ s.turn k
+          → (x : ℚ) × (y : ℚ) × Part q x y × HoldsQ t.off (o + x) × HoldsQ t.turn (k + y)
+      one_sure s t q o k f (sure_u, sure_v, sure_uv) (_, _, c) ho hk = go (same q.u own.u && same q.v own.v) c
+        where
+          none : (x : ℚ) → x ≡ x + 𝟘
+          none x = ring (reify atom) unfold alike in tt
+          join : (o a b : ℚ) → o + a + b ≡ o + (a + b)
+          join o a b = ring (reify atom) unfold alike in tt
+          go : (on : Bool) → cond on (Lift {0, 1} (Stays s t)) (Adds F pads du dv own q s t)
+              → (x : ℚ) × (y : ℚ) × cond on (Lift {0, 1} ((x ≡ 𝟘) × (y ≡ 𝟘))) (Term q x y) × HoldsQ t.off (o + x) × HoldsQ t.turn (k + y)
+          go true stays = (𝟘, 𝟘, record { lower = (refl, refl) }
+            , subst₂ HoldsQ (sym stays.lower.0) (none o) ho, subst₂ HoldsQ (sym stays.lower.1) (none k) hk)
+          go false a =
+            let wu = run_num q.u own.u a.run_u f.0.0 f.0.1 a.way_u in
+            let wv = run_num q.v own.v a.run_v f.1.0 f.1.1 a.way_v in
+            let (mu, su, cu) = speed_num du a.size_u bu qu a.covers_u well_u hu in
+            let (mv, sv, cv) = speed_num dv a.size_v bv qv a.covers_v well_v hv in
+            let (ju, tu, hju) = sure_num _ _ top sure_u (longest_num _ _ a.jump_u) in
+            let (jv, tv, hjv) = sure_num _ _ top sure_v (longest_num _ _ a.jump_v) in
+            let (ku, bku) = sure_beside _ _ _ _ sure_uv sure_u in let (kv, bkv) = sure_beside _ _ _ _ sure_uv sure_v in
+            let (au, bu_, hau) = sure_num _ _ ku bku (along_num _ _ _ _ _ _ _ a.beside_u a.jump_u wv) in
+            let (av, bv_, hav) = sure_num _ _ kv bkv (along_num _ _ _ _ _ _ _ a.beside_v a.jump_v wu) in
+            ( ju * width q.u own.u + jv * width q.v own.v, au * mu + av * mv
+            , record { ju = ju; jv = jv; cu = au; cv = av; mu = mu; mv = mv; across_u = tu; across_v = tv; beside_u = bu_; beside_v = bv_
+                     ; speed_u = su; speed_v = sv; far_is = refl; fast_is = refl }
+            , subst (HoldsQ t.off) (join _ _ _) (grown s.off a.across_u a.across_v a.run_u a.run_v t.off o _ _ ju jv a.off ho hju hjv (inl wu) (inl wv))
+            , subst (HoldsQ t.turn) (join _ _ _) (grown s.turn a.along_u a.along_v a.size_u a.size_v t.turn k mu mv au av a.turn hk hau hav cu cv) )
+
+      all_sure : (s t : State) (qs : List Patch) (o k : ℚ) → AllFin qs → AllSure qs → Runs (Passes F pads du dv own) s qs t → HoldsQ s.off o → HoldsQ s.turn k
+          → (x : ℚ) × (y : ℚ) × Parts qs x y × HoldsQ t.off (o + x) × HoldsQ t.turn (k + y)
+      all_sure s t [] o k _ _ is ho hk = (𝟘, 𝟘, record { lower = (refl, refl) }
+        , subst₂ (λ z x. HoldsQ z.off x) is.lower (none o) ho, subst₂ (λ z x. HoldsQ z.turn x) is.lower (none k) hk)
+        where
+          none : (x : ℚ) → x ≡ x + 𝟘
+          none x = ring (reify atom) unfold alike in tt
+      all_sure s t (q ∷ qs) o k f g (n, now, rest) ho hk =
+          let (x, y, part, hx, hy) = one_sure s n q o k f.0 g.0 now ho hk in
+          let (x', y', parts, hx', hy') = all_sure n t qs (o + x) (k + y) f.1 g.1 rest hx hy in
+          (x + x', y + y', (x, y, x', y', part, parts, refl, refl), subst (HoldsQ t.off) (join o x x') hx', subst (HoldsQ t.turn) (join k y y') hy')
+        where
+          join : (o a b : ℚ) → o + a + b ≡ o + (a + b)
+          join o a b = ring (reify atom) unfold alike in tt
+
+      pub sure_law : (u v : Ivl) (parts : List Patch) (past : Rattle.mass_strip.specs.Passed.Result) → own ≡ past.own → AllFin parts → AllSure parts
+          → IsOverrun F pads u v du dv parts past → (g : ℚ) → HoldsQ past.step g
+          → (length parts ≡ 1 → Parts parts 𝟘 𝟘) → (length parts ≡ 1 → HoldsQ past.step 𝟘 → g ≡ 𝟘)
+          → (x : ℚ) × (y : ℚ) × Parts parts x y × HoldsQ past.off (x + g) × HoldsQ past.turn y
+      sure_law u v parts past same_ fits sure (_, _, inl alone) g hg lone still_ =
+          let zero_ = holds_zero nil refl refl in
+          let is : g ≡ 𝟘 = still_ alone.lower.0 (subst (λ i. HoldsQ i 𝟘) (sym alone.lower.3) zero_) in
+          (𝟘, 𝟘, lone alone.lower.0, subst₂ HoldsQ (sym alone.lower.1) (none ∙ ap (λ z. 𝟘 + z) (sym is)) zero_, subst (λ i. HoldsQ i 𝟘) (sym alone.lower.2) zero_)
+        where
+          none : 𝟘 ≡ 𝟘 + 𝟘
+          none = ring (reify atom) unfold alike in tt
+      sure_law u v parts past same_ fits sure (_, _, inr (s, runs, _, sum, turn_is)) g hg lone still_ =
+          let (x, y, all, hx, hy) = all_sure begins s parts 𝟘 𝟘 fits sure (subst (λ w. Runs (Passes F pads du dv w) begins parts s) (sym same_) runs)
+                (holds_zero nil refl refl) (holds_zero nil refl refl) in
+          (x, y, all, subst (HoldsQ past.off) (first x g) (sum.0 _ _ hx hg), subst₂ HoldsQ (sym turn_is) (start y) hy)
+        where
+          first : (x g : ℚ) → 𝟘 + x + g ≡ x + g
+          first x g = ring (reify atom) unfold alike in tt
+          start : (y : ℚ) → 𝟘 + y ≡ y
+          start y = ring (reify atom) unfold alike in tt
+
+-- ---- The step at the lines
+
+pub to_real : (i : Ivl) (q : ℚ) → HoldsQ i q → Holds i (rat q)
+to_real i q (h, k) = (from_below i.lo (rat q) (λ no. no (q, h, R_refl _)), from_above i.hi (rat q) (λ no. no (q, k, R_refl _)))
+
+pub of_real : (i : Ivl) (q : ℚ) → Holds i (rat q) → HoldsQ i q
+of_real i q (h, k) = (least i.lo (rat q) q h (R_refl _), most i.hi (rat q) q k (R_refl _))
+
+-- `f` is not below the length of a vector that `P` permits and that has a length up to `b`.
+abbrev pub Fast : (P : Vector → Type 1) (b f : ℚ) → Type 1
+Fast P b f = (d : Vector) → P d → Size d (rat b) → Size d (rat f)
+
+pub larger : (x y : ℚ) → (z : ℚ) × (x ≤ z) × (y ≤ z) × ((z ≡ x) ⊎ (z ≡ y))
+larger x y = elim (≤_dec x y) [ | inl h ↦ (y, h, ≤_refl ℚ_algebra _, inr refl) | inr h ↦ (x, ≤_refl ℚ_algebra _, Q-total _ _ h, inl refl) ]
+
+max_top : (a f : Float) (q : ℚ) → NotFinite f → IsNumber f → T (le (lit 0) f) → AtMostQ (cmax a f) q
+unfolding AtMostQ
+max_top _ (fin _ _ _) _ not _ _ = absurd (not tt)
+max_top _ (inf true) _ _ _ h = absurd h
+max_top _ (nan _ _ _) _ _ n _ = absurd (n tt)
+max_top (fin _ _ _) (inf false) _ _ _ _ = tt
+max_top (inf true) (inf false) _ _ _ _ = tt
+max_top (inf false) (inf false) _ _ _ _ = tt
+max_top (nan _ _ _) (inf false) _ _ _ _ = tt
+
+low_number : (i : Ivl) → IsTop i → ¬ T (is_nan i.lo)
+low_number i (p, n, _) h = n (subst (λ f. T (is_nan f)) p h)
+
+pub join_num : (P : Vector → Type 1) (a r c : Ivl) (b f : ℚ) → Joins a r c → HoldsQ a f → Longest P r → (g : ℚ) × (f ≤ g) × HoldsQ c g × Fast P b g
+join_num P a r c b f joins ha (top, bound) =
+    let kept = of_real c f (hull_first a r c joins (rat f) (to_real a f ha)) in
+    elim (finite? r.hi) [
+    | inl is ↦
+        let n = val r.hi in
+        let here : HoldsQ r n = (subst (λ x. AtLeastQ x n) (sym top.0) (low_above r.hi n is (≤_refl ℚ_algebra _)), high_below r.hi n is (≤_refl ℚ_algebra _)) in
+        let other = of_real c n (hull_second a r c joins (low_number r top) top.1 (rat n) (to_real r n here)) in
+        let (g, fg, ng, which) = larger f n in
+        ( g, fg, elim which [ | inl e ↦ subst (HoldsQ c) (sym e) kept | inr e ↦ subst (HoldsQ c) (sym e) other ]
+        , λ d p _. size_more d _ _ (bound is d p) (PR.rat_mono _ _ ng) )
+    | inr not ↦
+        let (g, fg, bg, _) = larger f b in
+        ( g, fg
+        , ( least_mono c.lo f g kept.0 fg
+          , subst (λ x. AtMostQ x g) (sym joins.1) (max_top a.hi r.hi g not top.1 top.2) )
+        , λ d _ s. size_more d _ _ s (PR.rat_mono _ _ bg) ) ]
+
+pub faster : (P : Vector → Type 1) (b f g : ℚ) → f ≤ g → Fast P b f → Fast P b g
+faster P b f g h k d p s = size_more d _ _ (k d p s) (PR.rat_mono _ _ h)
+
+-- One more for each part that is not on the patch of the formula
+abbrev pub one_if : Bool → ℚ
+one_if on = cond on (1 // 1) 𝟘
+
+count_num : (on : Bool) (a b : Ivl) (n : ℚ) → Counts on a b → HoldsQ a n → HoldsQ b (n + one_if on)
+count_num on a b n (k, p, made) h = made.0 n (one_if on) h (go on p)
+  where
+    go : (on : Bool) → Point (cond on (lit 0x3ff0000000000000) (lit 0)) k → HoldsQ k (one_if on)
+    go true (l, h) = subst (HoldsQ k) one_val
+      ( subst (λ f. AtLeastQ f (val (lit 0x3ff0000000000000))) (sym l) (low_above _ _ tt (≤_refl ℚ_algebra _))
+      , subst (λ f. AtMostQ f (val (lit 0x3ff0000000000000))) (sym h) (high_below _ _ tt (≤_refl ℚ_algebra _)) )
+    go false (l, h) = holds_zero k l h
+
+mod _ (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (du dv : Ivl) (own : Patch) (b : ℚ) where
+  -- The lines past the patch `own`: one for each part that is not on it
+  abbrev pub lines_u : List Patch → ℚ
+  lines_u [] = 𝟘
+  lines_u (q ∷ qs) = one_if (not (same q.u own.u)) + lines_u qs
+
+  abbrev pub lines_v : List Patch → ℚ
+  lines_v [] = 𝟘
+  lines_v (q ∷ qs) = one_if (not (same q.v own.v)) + lines_v qs
+
+  abbrev pub AllFast : List Patch → (fu fv : ℚ) → Type 1
+  AllFast [] _ _ = Lift (Unit {0})
+  AllFast (q ∷ qs) fu fv = Fast (OfPart F pads q 1 0) b fu × Fast (OfPart F pads q 0 1) b fv × AllFast qs fu fv
+
+  forget : (s t : State) (q : Patch) (on : Bool) → cond on (Lift {0, 1} (Stays s t)) (Adds F pads du dv own q s t)
+      → cond on (Lift {0, 1} (Stays s t)) (Lift {0, 1} (Counts (not (same q.u own.u)) s.lines_u t.lines_u × Counts (not (same q.v own.v)) s.lines_v t.lines_v))
+  forget s t q true h = h
+  forget s t q false a = record { lower = (a.lines_u, a.lines_v) }
+
+  counted : (s t : State) (q : Patch) (n m : ℚ) → Passes F pads du dv own s q t → HoldsQ s.lines_u n → HoldsQ s.lines_v m
+      → HoldsQ t.lines_u (n + one_if (not (same q.u own.u))) × HoldsQ t.lines_v (m + one_if (not (same q.v own.v)))
+  counted s t q n m (_, _, c) hn hm = go (same q.u own.u) (same q.v own.v) (forget s t q _ c)
+    where
+      none : (x : ℚ) → x ≡ x + 𝟘
+      none x = ring (reify atom) unfold alike in tt
+      go : (x y : Bool) → cond (x && y) (Lift {0, 1} (Stays s t)) (Lift {0, 1} (Counts (not x) s.lines_u t.lines_u × Counts (not y) s.lines_v t.lines_v))
+          → HoldsQ t.lines_u (n + one_if (not x)) × HoldsQ t.lines_v (m + one_if (not y))
+      go true true stays = (subst₂ HoldsQ (sym stays.lower.2) (none n) hn, subst₂ HoldsQ (sym stays.lower.3) (none m) hm)
+      go true false a = (count_num (not true) s.lines_u t.lines_u n a.lower.0 hn, count_num (not false) s.lines_v t.lines_v m a.lower.1 hm)
+      go false y a = (count_num (not false) s.lines_u t.lines_u n a.lower.0 hn, count_num (not y) s.lines_v t.lines_v m a.lower.1 hm)
+
+  abbrev pub Ends : (t : State) (qs : List Patch) (n m fu fv : ℚ) → Type 1
+  Ends t qs n m fu fv = (gu : ℚ) × (gv : ℚ) × (fu ≤ gu) × (fv ≤ gv) × AllFast qs gu gv × HoldsQ t.fast_u gu × HoldsQ t.fast_v gv
+      × HoldsQ t.lines_u (n + lines_u qs) × HoldsQ t.lines_v (m + lines_v qs)
+
+  pub ends : (s t : State) (qs : List Patch) (n m fu fv : ℚ) → Runs (Passes F pads du dv own) s qs t
+      → HoldsQ s.fast_u fu → HoldsQ s.fast_v fv → HoldsQ s.lines_u n → HoldsQ s.lines_v m → Ends t qs n m fu fv
+  ends s t [] n m fu fv is hu hv hn hm = subst (λ z. Ends z [] n m fu fv) is.lower
+      (fu, fv, ≤_refl ℚ_algebra _, ≤_refl ℚ_algebra _, record { lower = tt }, hu, hv, subst (HoldsQ s.lines_u) (none n) hn, subst (HoldsQ s.lines_v) (none m) hm)
+    where
+      none : (x : ℚ) → x ≡ x + 𝟘
+      none x = ring (reify atom) unfold alike in tt
+  ends s t (q ∷ qs) n m fu fv (k, now, rest) hu hv hn hm =
+      let (u, long_u, joins_u) = now.0 in let (v, long_v, joins_v) = now.1 in
+      let (au, up_u, held_u, fast_u) = join_num _ s.fast_u u k.fast_u b fu joins_u hu long_u in
+      let (av, up_v, held_v, fast_v) = join_num _ s.fast_v v k.fast_v b fv joins_v hv long_v in
+      let (cu, cv) = counted s k q n m now hn hm in
+      let (gu, gv, lu, lv, all, eu, ev, eln, elm) = ends k t qs _ _ au av rest held_u held_v cu cv in
+      ( gu, gv, trans _ _ _ up_u lu, trans _ _ _ up_v lv, (faster _ _ _ _ lu fast_u, faster _ _ _ _ lv fast_v, all), eu, ev
+      , subst (HoldsQ t.lines_u) (join _ _ _) eln, subst (HoldsQ t.lines_v) (join _ _ _) elm )
+    where
+      trans : (x y z : ℚ) → x ≤ y → y ≤ z → x ≤ z
+      trans x y z h k = lin (h & k) (reify atom) unfold follows in tt
+      join : (o a b : ℚ) → o + a + b ≡ o + (a + b)
+      join o a b = ring (reify atom) unfold alike in tt
+
+  -- Two times the pad, as the code has it
+  abbrev pub twice : Float → Float
+  twice x = lit 0x4000000000000000 *ᶠ x
+
+  -- The law of the step. `b` is any number, for a bound of the speeds on the face. Where the pads are not 0, `step` holds, for each line
+  -- that the box passes, two times the pad times a speed. No part has a speed above it, up to `b`.
+  pub step_holds : (s : State) (parts : List Patch) (step : Ivl) → Runs (Passes F pads du dv own) begins parts s → IsStep pads s step
+      → IsFinite (twice pads.0) → IsFinite (twice pads.1)
+      → Lift {0, 1} (T (eq pads.0 (lit 0)) × T (eq pads.1 (lit 0)) × (step ≡ nil))
+        ⊎ ((fu : ℚ) × (fv : ℚ) × (𝟘 ≤ fu) × (𝟘 ≤ fv) × AllFast parts fu fv
+            × HoldsQ step (𝟘 + lines_u parts * (val (twice pads.0) * fu) + lines_v parts * (val (twice pads.1) * fv)))
+  step_holds s parts step runs is fine_u fine_v = go (eq pads.0 (lit 0)) (eq pads.1 (lit 0)) is
+    where
+      zero_ : HoldsQ nil 𝟘
+      zero_ = holds_zero nil refl refl
+      first : (x : ℚ) → 𝟘 + x ≡ x
+      first x = ring (reify atom) unfold alike in tt
+      Moved : Type 0
+      Moved = (x : Ivl) × (y : Ivl) × Slipped pads.0 s.fast_u x × Slipped pads.1 s.fast_v y × Grows nil s.lines_u s.lines_v x y step
+      Held : Type 1
+      Held = (fu : ℚ) × (fv : ℚ) × (𝟘 ≤ fu) × (𝟘 ≤ fv) × AllFast parts fu fv
+            × HoldsQ step (𝟘 + lines_u parts * (val (twice pads.0) * fu) + lines_v parts * (val (twice pads.1) * fv))
+      made : Moved → Held
+      made (x, y, (ku, pu, xu), (kv, pv, yv), (p, q, r, mp, ap_, mq, ar)) =
+          let (gu, gv, up_u, up_v, all, eu, ev, nu, nv) = ends begins s parts 𝟘 𝟘 𝟘 𝟘 runs zero_ zero_ zero_ zero_ in
+          let hx = carry_mul ku s.fast_u x _ gu xu (carry_point ku _ pu.0 pu.1) (inl eu) in
+          let hy = carry_mul kv s.fast_v y _ gv yv (carry_point kv _ pv.0 pv.1) (inl ev) in
+          let one_ = carry_mul s.lines_u x p _ _ mp (inl (subst (HoldsQ s.lines_u) (first _) nu)) (inl hx) in
+          let two_ = carry_mul s.lines_v y q _ _ mq (inl (subst (HoldsQ s.lines_v) (first _) nv)) (inl hy) in
+          (gu, gv, up_u, up_v, all, ar.0 _ _ (ap_.0 _ _ zero_ one_) two_)
+      go : (c d : Bool) → cond (c && (d && true)) (step ≡ nil) Moved → Lift {0, 1} (T c × T d × (step ≡ nil)) ⊎ Held
+      go true true h = inl (record { lower = (tt, tt, h) })
+      go true false h = inr (made h)
+      go false _ h = inr (made h)
+
+-- ---- The parts on a route
+
+-- What a route takes of a part: nothing, its way along u, or its way along v
+pub data Pick : Type 0 where
+  leave : Pick
+  along_u : Pick
+  along_v : Pick
+
+mod _ (F : Point2 → ℝ → ℝ → Taylor) (pads : Float × Float) (du dv : Ivl) (own : Patch) (bu bv : ℚ) where
+  -- A part whose ends are in order and that has a place: its jumps are vectors.
+  abbrev pub Placed : Patch → Type 1
+  Placed q = Lift {0, 1} ((𝟘 ≤ width q.u own.u) × (𝟘 ≤ width q.v own.v)) × ((d : Vector) × OfJump F pads own q 1 0 d) × ((d : Vector) × OfJump F pads own q 0 1 d)
+
+  abbrev pub AllPlaced : List Patch → Type 1
+  AllPlaced [] = Lift (Unit {0})
+  AllPlaced (q ∷ qs) = Placed q × AllPlaced qs
+
+  -- `z` is a true bound of the jump of the part, times its way past the line.
+  abbrev pub Taken : Pick → Patch → ℚ → Type 1
+  Taken leave q z = Lift (z ≡ 𝟘)
+  Taken along_u q z = (j : ℚ) × Tops (OfJump F pads own q 1 0) j × (z ≡ j * width q.u own.u)
+  Taken along_v q z = (j : ℚ) × Tops (OfJump F pads own q 0 1) j × (z ≡ j * width q.v own.v)
+
+  -- A route picks from the parts that are not on the patch of the formula. The number `k` is the place in the list.
+  abbrev pub Route : (pick : ℕ → Pick) → List Patch → ℚ → Type 1
+  Route pick [] z = Lift (z ≡ 𝟘)
+  Route pick (q ∷ qs) z = (z0 : ℚ) × (z1 : ℚ) × cond (same q.u own.u && same q.v own.v) (Lift (z0 ≡ 𝟘)) (Taken (pick 0) q z0)
+      × Route (λ k. pick (suc k)) qs z1 × (z ≡ z0 + z1)
+
+  -- The sum over any route is not above the sum `x` of `total_law`, thus `off` holds a number that is not below it.
+  pub route_law : (pick : ℕ → Pick) (qs : List Patch) (x y : ℚ) → AllPlaced qs → Parts F pads du dv own bu bv qs x y → (z : ℚ) × (z ≤ x) × Route pick qs z
+  route_law pick [] x y _ is = (𝟘, below_ x is.lower.0, record { lower = refl })
+    where
+      below_ : (x : ℚ) → x ≡ 𝟘 → 𝟘 ≤ x
+      below_ x is = subst (λ z. 𝟘 ≤ z) (sym is) (≤_refl ℚ_algebra _)
+  route_law pick (q ∷ qs) x y (placed, more) (x0, y0, x1, y1, part, parts, is, _) =
+      let (z1, under, rest) = route_law (λ k. pick (suc k)) qs x1 y1 more parts in
+      let (z0, under0, taken) = go (same q.u own.u && same q.v own.v) part in
+      (z0 + z1, subst (λ w. z0 + z1 ≤ w) (sym is) (add z0 z1 x0 x1 under0 under), (z0, z1, taken, rest, refl))
+    where
+      add : (a b c d : ℚ) → a ≤ c → b ≤ d → a + b ≤ c + d
+      add a b c d h k = lin (h & k) (reify atom) unfold follows in tt
+      real_sign : (j : ℚ) → R.◌≤◌ (R.𝟘 {R = ℝ}) (rat j) → 𝟘 ≤ j
+      real_sign j h = rat_reflects _ _ h
+      terms : (a u b v : ℚ) → 𝟘 ≤ a → 𝟘 ≤ u → 𝟘 ≤ b → 𝟘 ≤ v → (𝟘 ≤ a * u + b * v) × (a * u ≤ a * u + b * v) × (b * v ≤ a * u + b * v)
+      terms a u b v a₊ u₊ b₊ v₊ =
+          (lin (a₊ ✕ u₊ & b₊ ✕ v₊) (reify atom) unfold follows in tt, lin (b₊ ✕ v₊) (reify atom) unfold follows in tt, lin (a₊ ✕ u₊) (reify atom) unfold follows in tt)
+      all_terms : (t : Term F pads du dv own bu bv q x0 y0) → (𝟘 ≤ x0) × (t.ju * width q.u own.u ≤ x0) × (t.jv * width q.v own.v ≤ x0)
+      all_terms t =
+          let (wu, wv) = placed.0.lower in
+          subst (λ w. (𝟘 ≤ w) × (t.ju * width q.u own.u ≤ w) × (t.jv * width q.v own.v ≤ w)) (sym t.far_is)
+            (terms t.ju (width q.u own.u) t.jv (width q.v own.v) (real_sign _ (t.across_u placed.1.0 placed.1.1).sign) wu (real_sign _ (t.across_v placed.2.0 placed.2.1).sign) wv)
+      take : (p : Pick) → Term F pads du dv own bu bv q x0 y0 → (z : ℚ) × (z ≤ x0) × Taken p q z
+      take leave t = (𝟘, (all_terms t).0, record { lower = refl })
+      take along_u t = (t.ju * width q.u own.u, (all_terms t).1, (t.ju, t.across_u, refl))
+      take along_v t = (t.jv * width q.v own.v, (all_terms t).2, (t.jv, t.across_v, refl))
+      go : (on : Bool) → cond on (Lift {0, 1} ((x0 ≡ 𝟘) × (y0 ≡ 𝟘))) (Term F pads du dv own bu bv q x0 y0)
+          → (z : ℚ) × (z ≤ x0) × cond on (Lift (z ≡ 𝟘)) (Taken (pick 0) q z)
+      go true h = (𝟘, subst (λ w. 𝟘 ≤ w) (sym h.lower.0) (≤_refl ℚ_algebra _), record { lower = refl })
+      go false t = take (pick 0) t

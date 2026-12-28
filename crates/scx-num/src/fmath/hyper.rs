@@ -1,8 +1,15 @@
 // Written for solidcorex. Apache-2.0.
+//! The paths of the hyperbolic functions and their inverses for the arguments that the fast paths
+//! (in `hyper_fast` and `hyper_inverse`) leave: the `*_rare` functions. Each is a whole function:
+//! it is right for every argument.
+//!
 //! `sinh`, `cosh`, both at once, `tanh` and `e^x - 1`, from the double-double exponential;
-//! near zero, from their series. They take the arguments that the fast paths in `hyper_fast`
-//! leave. `asinh`, `acosh` and `atanh`, from the double-double `ln(1 + t)`, for the arguments that
-//! the fast paths in `hyper_inverse` leave.
+//! near zero, from their series. `asinh`, `acosh` and `atanh`, from the double-double `ln(1 + t)`.
+//!
+//! The double-double phase of each function (`*_dd` or `*_phase`) also has the special values. It
+//! gives `None` where its rounding test fails, and then the last phase in `accurate` decides. All
+//! of this follows a version with a proof: research note 70, sections 4.1 and 4.2a, says where it
+//! is and what it covers.
 
 use super::accurate;
 use super::dd::{self, round_ball, round_if, round_scaled_if};
@@ -21,8 +28,9 @@ const SERIES: f64 = 0.125;
 const ONE_SIDED: f64 = 36.0;
 
 /// The rounding test's error radii (`docs/research/70-fmath-correct-rounding.md`), each
-/// at least twice its bound: the series below `2^-69` relative (the doubles' tail, about
-/// `2^-19` of the result, to `2^-52` of itself), their quotient below `2^-67.08`, and `cosh`
+/// at least twice its bound: the series of `sinh` below `2^-69` relative (the doubles' tail, about
+/// `2^-19` of the result, to `2^-52` of itself), its quotient by that of `cosh` (within
+/// `2^-67.4`) below `2^-67`, and `cosh`
 /// through `e^a` below `2^-68` (it adds and loses nothing). `sinh` and `tanh` through
 /// `e^a` state theirs absolutely, from `e^a`'s `2^-68` (`EXP_ERR` is twice it): their
 /// subtraction cancels, by up to `coth a < 8.1` and `2q / tanh a < 7.1`.
@@ -124,6 +132,7 @@ fn signed(r: Option<f64>, x: f64) -> Option<f64> {
 }
 
 /// `sinh(x)`.
+#[cold]
 #[inline(never)]
 pub(super) fn sinh_rare(x: f64) -> f64 {
     match sinh_dd(x) {
@@ -157,6 +166,7 @@ fn sinh_dd(x: f64) -> Option<f64> {
 }
 
 /// `cosh(x)`.
+#[cold]
 #[inline(never)]
 pub(super) fn cosh_rare(x: f64) -> f64 {
     match cosh_dd(x) {
@@ -184,6 +194,7 @@ fn cosh_dd(x: f64) -> Option<f64> {
 
 /// `(sinh(x), cosh(x))`, each with the bits of [`sinh_rare`] and [`cosh_rare`] (the same rounding
 /// tests and fallbacks), the exponential and its reciprocal taken once for both.
+#[cold]
 #[inline(never)]
 pub(super) fn sinh_cosh_rare(x: f64) -> (f64, f64) {
     let (s, c) = sinh_cosh_dd(x);
@@ -225,6 +236,7 @@ fn sinh_cosh_dd(x: f64) -> (Option<f64>, Option<f64>) {
 }
 
 /// `tanh(x)`.
+#[cold]
 #[inline(never)]
 pub(super) fn tanh_rare(x: f64) -> f64 {
     match tanh_dd(x) {
@@ -274,6 +286,7 @@ fn tanh_high(a: f64) -> Option<f64> {
 }
 
 /// `e^x - 1`.
+#[cold]
 #[inline(never)]
 pub(super) fn exp_m1_rare(x: f64) -> f64 {
     match exp_m1_dd(x) {
@@ -318,8 +331,8 @@ fn exp_m1_dd(x: f64) -> Option<f64> {
 /// test passes.
 #[inline]
 fn exp_m1_low(x: f64) -> Option<f64> {
-    // cosh x - 1 from x^2/2 in double-double and the rest of its series in doubles. The proof in
-    // `proofs/fmath_exp_rare` shows that all errors together are below 9/16 of `err`.
+    // cosh x - 1 from x^2/2 in double-double and the rest of its series in doubles. The proof
+    // (research note 70, section 4.1) shows that all errors together are below 9/16 of `err`.
     let (th, tl) = two_prod(x, x);
     let rest = th * th * cosh_tail(th);
     let (h, l) = dd::add(sinh_series(x), (0.5 * th, 0.5 * tl + rest));
@@ -338,7 +351,7 @@ fn exp_m1_high(x: f64) -> Option<f64> {
 }
 
 /// From here on, `asinh a` and `acosh a` are `ln(2a) + 1/(4 a^2)` and `ln(2a) - 1/(4 a^2)` within
-/// `2^-114`.
+/// `2^-114` by the series. The proof uses only the bound `2^-80`, which is sufficient.
 const FAR: f64 = 268_435_456.0; // 2^28
 
 /// `ln(2a) + sign / (4 a^2)`, for `a >= FAR`.
@@ -349,6 +362,7 @@ fn far(a: f64, sign: f64) -> (f64, f64) {
 
 /// `asinh(x)` where the rounding test of the fast path fails, and for the arguments that it does
 /// not take.
+#[cold]
 #[inline(never)]
 pub(super) fn asinh_rare(x: f64) -> f64 {
     match asinh_phase(x) {
@@ -373,7 +387,7 @@ fn asinh_phase(x: f64) -> Option<f64> {
         far(a, 1.0)
     } else {
         // ln(1 + a + a^2 / (1 + sqrt(1 + a^2))): nothing cancels, so the argument is within
-        // 2^-99 of itself and its logarithm within as much.
+        // 2^-97 of itself and its logarithm within as much.
         let one = (1.0, 0.0);
         let a2 = two_prod(a, a);
         let root = dd::sqrt(dd::add(one, a2));
@@ -385,6 +399,7 @@ fn asinh_phase(x: f64) -> Option<f64> {
 }
 
 /// `acosh(x)`, as [`asinh_rare`].
+#[cold]
 #[inline(never)]
 pub(super) fn acosh_rare(x: f64) -> f64 {
     match acosh_phase(x) {
@@ -418,6 +433,7 @@ fn acosh_phase(x: f64) -> Option<f64> {
 }
 
 /// `atanh(x)`, as [`asinh_rare`].
+#[cold]
 #[inline(never)]
 pub(super) fn atanh_rare(x: f64) -> f64 {
     match atanh_phase(x) {

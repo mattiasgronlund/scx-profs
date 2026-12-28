@@ -1,12 +1,12 @@
--- `add_interval` is the union of two arcs, with two faults. The laws are on the points of the circle.
+-- `add_interval` is the union of two arcs, with one fault, `Leaps`. The laws are on the points of the circle.
 from Prim.Native.Nat use ◌^◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg, ◌-◌
 from Rattle.errors.types use NumError
 from Rattle.periodic_extent1d.specs.Formulas use added_forward, arc, both, disjoint, is_empty, joined, neither, not_le, only_one, slack, whole
 from Rattle.periodic_extent1d.specs.Ranks use lt_chain
 from Rattle.periodic_extent1d.specs.Sets use
-    Holds, Leap, Sliver, Steps, Tight, both_holds, both_tight, held, in_gap, neither_holds, neither_tight, on_arc, only_one_holds, only_one_tight
-from Rattle.periodic_extent1d.specs.Steps use Period, Point, step
+    Holds, Leap, Steps, Tight, both_holds, both_tight, held, in_gap, in_seam_gap, neither_holds, neither_tight, on_arc, only_one_holds, only_one_tight
+from Rattle.periodic_extent1d.specs.Steps use Close, Period, Point, step
 from Rattle.periodic_extent1d.types use PeriodicExtent1d
 from Rattle.ranges.specs.Formulas use big_double, within
 from RattleFloats.Ieee use Float, eq, le, lt
@@ -32,17 +32,15 @@ pub both_ways : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 both_ways true = inl refl
 both_ways false = inr refl
 
--- The ends of the extent are points, or the extent is empty.
+-- The ends of the extent are numbers that `add_interval` accepts, or the extent is empty.
 abbrev pub Ends : PeriodicExtent1d → Type 0
-Ends e = Point e.period e.min × Point e.period e.max
+Ends e = Close e.period e.min × Close e.period e.max
 
 abbrev pub near_gap : (sz a b c d x : Float) → Bool
-near_gap sz a b c d x = in_gap sz a b c d x || in_gap sz c d a b x
+near_gap sz a b c d x = in_gap sz a b c d x || (in_gap sz c d a b x || in_seam_gap sz a b c d x)
 
--- The two faults, for the extent `[a, b]` and the span from `c` to `d`
-abbrev pub Overlaps : (sz a b c d : Float) → Type 0
-Overlaps sz a b c d = (lt b a ≡ true) × (lt d c ≡ true) × Sliver sz a b c d
-
+-- The fault, for the extent `[a, b]` and the span from `c` to `d`: one of the two crosses the seam, and the other is just after
+-- its end and far before its start.
 abbrev pub Leaps : (sz a b c d : Float) → Type 0
 Leaps sz a b c d =
     ((lt b a ≡ false) × (lt d c ≡ true) × Leap sz a b c d) ⊎ ((lt b a ≡ true) × (lt d c ≡ false) × Leap sz c d a b)
@@ -52,10 +50,15 @@ holds_when : (r : Result PeriodicExtent1d NumError) (x : Float) (k known : Bool)
 holds_when (Ok _) _ _ _ first second = λ p. second (first p)
 holds_when (Err _) _ _ _ _ _ = tt
 
-tight_other : (r : Result PeriodicExtent1d NumError) (x : Float) (first second gap other : Bool)
-    → Tight r x second first gap → Tight r x first second (other || gap)
-tight_other (Ok e) x first second gap other law = λ p. grind_qf only (law p)
-tight_other (Err _) x first second gap other law = grind_qf only (law)
+tight_other : (r : Result PeriodicExtent1d NumError) (x : Float) (first second gap other more : Bool)
+    → Tight r x second first gap → Tight r x first second (other || (gap || more))
+tight_other (Ok e) x first second gap other more law = λ p. grind_qf only (law p)
+tight_other (Err _) x first second gap other more law = grind_qf only (law)
+
+tight_seam : (r : Result PeriodicExtent1d NumError) (x : Float) (first second one two gap : Bool)
+    → Tight r x first second gap → Tight r x first second (one || (two || gap))
+tight_seam (Ok e) x first second one two gap law = λ p. grind_qf only (law p)
+tight_seam (Err _) x first second one two gap law = law
 
 tight_wide : (r : Result PeriodicExtent1d NumError) (x : Float) (first second gap other : Bool)
     → Tight r x first second gap → Tight r x first second (gap || other)
@@ -80,10 +83,10 @@ mod _ (sz p a b c d x : Float) (na : NotNan a) (nb : NotNan b) (nc : NotNan c) (
   around : Steps sz c d a b
   around = (steps.2, steps.3, steps.0, steps.1)
 
-  joined_holds : (Overlaps sz a b c d → ⊥) → Holds (joined sz p a b c d) x (on_arc a b x || on_arc c d x)
-  joined_holds clear = elim (both_ways (lt b a)) [
+  joined_holds : Holds (joined sz p a b c d) x (on_arc a b x || on_arc c d x)
+  joined_holds = elim (both_ways (lt b a)) [
       | inl first ↦ elim (both_ways (lt d c)) [
-          | inl second ↦ to true true first second (both_holds sz p a b c d x na nb nc nd nx steps first second (λ s. clear (first, second, s)))
+          | inl second ↦ to true true first second (both_holds sz p a b c d x na nb nc nd nx steps first second)
           | inr second ↦ to true false first second (holds_when _ x (on_arc c d x || on_arc a b x) _ (λ k. grind_qf only (k))
               (only_one_holds sz p c d a b x nc nd na nb nx around (disjoint a b c d) second first)) ]
       | inr first ↦ elim (both_ways (lt d c)) [
@@ -99,8 +102,9 @@ mod _ (sz p a b c d x : Float) (na : NotNan a) (nb : NotNan b) (nc : NotNan c) (
   joined_tight : (Leaps sz a b c d → ⊥) → Tight (joined sz p a b c d) x (on_arc a b x) (on_arc c d x) (near_gap sz a b c d x)
   joined_tight clear = elim (both_ways (lt b a)) [
       | inl first ↦ elim (both_ways (lt d c)) [
-          | inl second ↦ to true true first second (wide (both_tight sz p a b c d x na nb nc nd nx steps first second))
-          | inr second ↦ to true false first second (tight_other _ x (on_arc a b x) (on_arc c d x) (in_gap sz c d a b x) (in_gap sz a b c d x)
+          | inl second ↦ to true true first second (tight_seam _ x (on_arc a b x) (on_arc c d x) (in_gap sz a b c d x) (in_gap sz c d a b x) (in_seam_gap sz a b c d x)
+              (both_tight sz p a b c d x na nb nc nd nx steps first second))
+          | inr second ↦ to true false first second (tight_other _ x (on_arc a b x) (on_arc c d x) (in_gap sz c d a b x) (in_gap sz a b c d x) (in_seam_gap sz a b c d x)
               (only_one_tight sz p c d a b x nc nd na nb nx around (disjoint a b c d) second first (λ s. clear (inr (first, second, s))))) ]
       | inr first ↦ elim (both_ways (lt d c)) [
           | inl second ↦ to false true first second
@@ -110,7 +114,7 @@ mod _ (sz p a b c d x : Float) (na : NotNan a) (nb : NotNan b) (nc : NotNan c) (
     where
       wide : {r : Result PeriodicExtent1d NumError} → Tight r x (on_arc a b x) (on_arc c d x) (in_gap sz a b c d x)
         → Tight r x (on_arc a b x) (on_arc c d x) (near_gap sz a b c d x)
-      wide {r = r} = tight_wide r x (on_arc a b x) (on_arc c d x) (in_gap sz a b c d x) (in_gap sz c d a b x)
+      wide {r = r} = tight_wide r x (on_arc a b x) (on_arc c d x) (in_gap sz a b c d x) (in_gap sz c d a b x || in_seam_gap sz a b c d x)
 
       to : (s t : Bool) (f : lt b a ≡ s) (g : lt d c ≡ t) → Tight (cond s (cond t (both sz p a b c d) (only_one sz p c d a b (disjoint a b c d)))
           (cond t (only_one sz p a b c d (disjoint a b c d)) (neither sz p a b c d))) x (on_arc a b x) (on_arc c d x) (near_gap sz a b c d x)
@@ -145,7 +149,7 @@ none_held e x period X empty part =
     λ i. part i || arc_ i
 
 mod _ (e : PeriodicExtent1d) (c d x : Float) (period : Period e.period) (ends : (is_empty e ≡ true) ⊎ Ends e)
-    (C : Point e.period c) (D : Point e.period d) (X : Point e.period x) where
+    (C : Close e.period c) (D : Close e.period d) (X : Point e.period x) where
   abbrev spans : Bool
   spans = within c (slack e) && within (d - e.period) (slack e)
 
@@ -166,8 +170,8 @@ mod _ (e : PeriodicExtent1d) (c d x : Float) (period : Period e.period) (ends : 
   steps ok = (step e.period period e.min ok.0, step e.period period e.max ok.1, step e.period period c C, step e.period period d D)
 
   -- An `Ok` result holds each point of the extent, and each point from `c` to `d`.
-  pub added_holds : (Overlaps (slack e) e.min e.max c d → ⊥) → Holds (added_forward e c d) x (held e x || on_arc c d x)
-  added_holds clear = elim (both_ways (e.full_period || spans)) [
+  pub added_holds : Holds (added_forward e c d) x (held e x || on_arc c d x)
+  added_holds = elim (both_ways (e.full_period || spans)) [
       | inl all ↦ subst⁻¹ (λ b. Holds (cond b (Ok (whole e.period)) (later (is_empty e))) x (held e x || on_arc c d x)) all (λ _. refl)
       | inr some_ ↦
           let part : e.full_period ≡ false = grind_qf only (some_) in
@@ -182,7 +186,7 @@ mod _ (e : PeriodicExtent1d) (c d x : Float) (period : Period e.period) (ends : 
                     subst⁻¹ (λ r. Holds r x (held e x || on_arc c d x)) (middle_row false part short other)
                       (subst⁻¹ (λ h. Holds two_arcs x (h || on_arc c d x)) (arcs part)
                         (joined_holds (slack e) e.period e.min e.max c d x (number _ ok.0.0) (number _ ok.1.0) (number _ C.0) (number _ D.0)
-                          (number _ X.0) (steps ok) clear)) ] ]
+                          (number _ X.0) (steps ok))) ] ]
     ]
 
   -- An `Ok` result holds no other points, but it can close a gap of one slack. After an error there is no common point.

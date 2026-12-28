@@ -1,33 +1,36 @@
 -- The induction over the links: each frame that `Chain::placements` makes is near the exact one.
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, inl, inr
 mod Nearing ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
 use Prim.Native.Nat as N
 from Rattle.affine.specs use FiniteA, first, second, third
-from Rattle.affine.specs.Contracts use IsTurn
-from Rattle.affine.specs.Formulas use composed, translation
+from Rattle.affine.specs.Formulas use all_finite, composed, translation, vector_of
 from Rattle.affine.types use Affine
 use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
 from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.placement_chain.crate.proofs.Composing use product_near
 from Rattle.placement_chain.crate.proofs.Drift use IsNear, IsNearStep, advance, beside_by, bit, dust
 from Rattle.placement_chain.crate.proofs.Lengths use Beside, sides
-from Rattle.placement_chain.crate.proofs.Rotating use IsOrigin, Unit', angle_finite, fixed_step, shift_step, turn_step
+from Rattle.placement_chain.crate.proofs.Rotating use IsOrigin, Unit', angle_finite, fixed_step, shift_step, turn_fine, turn_step
+from Rattle.placement_chain.specs.Contracts use AllFinite
 from Rattle.placement_chain.specs.Ending use IsAt
 from Rattle.placement_chain.specs.Exact use Link as ExactLink, motion
 from Rattle.placement_chain.specs.Frames use AreNearFrames, AreStepsOf, EachLink, FitsIn, IsNearFrame, IsSize, IsSound, IsStepOf, after, entry_limit, frames, map_of, place_limit
+from Rattle.placement_chain.specs.Placed use AreNext, IsInput, IsMotionOf, NoTurn, SomeBreaks, centre
 from Rattle.placement_chain.specs.Prepared use exact, point_of
 from Rattle.placement_chain.specs.Space use Motion, V, minus
 from Rattle.placement_chain.specs.Statement use Points
 from Rattle.placement_chain.types use Link
-from Rattle.vectors.specs use FiniteV, has_unit, scaled, unit
-from Rattle.vectors.specs.Lemmas.Finite use finite_product, finite_sum, unit_fine
+from Rattle.vectors.specs use FiniteV, finite, has_unit, is_finite, scaled, unit
+from Rattle.vectors.specs.Theorems use unit_exists
+from Rattle.vectors.specs.Lemmas.Finite use finite_of, finite_product, finite_sum, unit_fine
 from Rattle.vectors.specs.Lemmas.Near use sides as unit_sides
 from Rattle.vectors.specs.Lemmas.Size use each_near
 from Rattle.vectors.specs.Lemmas.Steps use own, times_at
-from Rattle.vectors.types use Point3, Vec3
-from RattleFloats.Ieee use Float
+from Rattle.vectors.types use Vec3
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, fin, nan
 from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono, rat_nonneg
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
 use RattleFloats.Solve.Real as R
@@ -41,30 +44,16 @@ from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌//�
 from reals.Rational.RatFacts use nat-suc
 from reals.Rational.RatLaws use //_nonneg, nat_mono, ℚ_algebra
 use reals.Solver.Order as Order
-from std.Bool use false, true
+from std.Bool use Bool, false, true, false≢true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- What the loop makes
 
--- `w` is the input i, or it is not finite.
-abbrev pub Read : List Float → ℕ → Float → Type 0
-Read values i w = IsFinite w → HasAt values i w
-
--- `s` is the motion that the code takes for the link.
-abbrev pub IsMotionOf : Point3 Float → List Float → Link → Affine → Type 0
-IsMotionOf o values (Link.Fixed p) s = s ≡ p
-IsMotionOf o values (Link.Shift v i) s = (has_unit v ≡ true) → (w : Float) × Read values i w × (s ≡ translation (scaled (unit v) w))
-IsMotionOf o values (Link.Turn v i) s = (w : Float) × Read values i w × IsTurn o v w s × FiniteA s
-
--- `r` is the frame after the link, from the frame `f`.
-abbrev pub IsNext : Point3 Float → List Float → Link → Affine → Affine → Type 0
-IsNext o values l f r = FiniteA r × ((s : Affine) × IsMotionOf o values l s × (r ≡ composed f s))
-
-abbrev pub AreNext : Point3 Float → List Float → List Link → Affine → List Affine → Type 0
-AreNext o values [] f [] = Unit
-AreNext o values (l ∷ ls) f (r ∷ rs) = IsNext o values l f r × AreNext o values ls r rs
-AreNext o values _ f _ = ⊥
+-- A finite `w` is the input i.
+pub read_of : {values : List Float} {i : ℕ} {w : Float} → IsInput values i w → IsFinite w → HasAt values i w
+read_of (inl at) W = at
+read_of (inr (_, lost)) W = absurd (lost W)
 
 -- ---- One link
 
@@ -84,30 +73,77 @@ shift_finite v w M some W w1 (M0, M1) =
         (lin tt (reify atom) unfold follows in tt) (lin tt (reify atom) unfold follows in tt) M0 (lin (M0 & M1) (reify atom) unfold follows in tt) (lin M0 (reify atom) unfold follows in tt)).0 in
     ((tt, tt, tt), (tt, tt, tt), (tt, tt, tt), (one _ (kx, kx1), one _ (ky, ky1), one _ (kz, kz1)))
 
-mod _ (o : Point3 Float) (values : List Float) (origin_is : IsOrigin o) (M : ℚ) (sized : IsSize M) (x : Points) (at : IsAt values x) where
+-- What `step_near` needs of a shift: its input is finite.
+abbrev pub ShiftFine : List Float → Link → Affine → Type 0
+ShiftFine values l s = (v : Vec3 Float) (i : ℕ) (w : Float) → l ≡ Link.Shift v i → IsInput values i w → s ≡ translation (scaled (unit v) w) → IsFinite w
 
-  pub step_near : (l : Link) (e : ExactLink) (f s : Affine) → IsMotionOf o values l s → IsSound l → FitsIn M values l → IsStepOf l e → FiniteA (composed f s)
+pub by_product : (values : List Float) (l : Link) (f s : Affine) → FiniteA (composed f s) → ShiftFine values l s
+by_product values l f s fine v i w _ _ is = input_finite f (unit v) w (subst (λ s. FiniteA (composed f s)) is fine)
+
+-- A value stands at the input of the link.
+abbrev pub IsGiven : List Float → Link → Type 0
+IsGiven values (Link.Fixed _) = Unit
+IsGiven values (Link.Shift _ i) = i N.< length values
+IsGiven values (Link.Turn _ i) = i N.< length values
+
+-- The tests of the code are true for finite numbers.
+T_is : (x : Float) → IsFinite x → finite x ≡ true
+T_is (fin _ _ _) _ = refl
+T_is (F.inf _) h = absurd h
+T_is (nan _ _ _) h = absurd h
+
+two : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+two a b p q = grind_qf
+
+all_three : (a b c : Bool) → a ≡ true → b ≡ true → c ≡ true → (a && b && c) ≡ true
+all_three a b c p q r = grind_qf
+
+finite_test : (v : Vec3 Float) → FiniteV v → is_finite v ≡ true
+finite_test v (x, y, z) = all_three _ _ _ (T_is _ x) (T_is _ y) (T_is _ z)
+
+map_test : (m : Affine) → FiniteA m → all_finite m ≡ true
+map_test m (x, y, z, t) = two _ _ (all_three _ _ _ (finite_test _ x) (finite_test _ y) (finite_test _ z)) (finite_test _ t)
+
+split : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+split a b h = (grind_qf, grind_qf)
+
+fine_vector : (v : Vec3 Float) → is_finite v ≡ true → FiniteV v
+fine_vector v h =
+    let (xy, z) = split _ _ h in
+    let (x, y) = split _ _ xy in
+    (finite_of _ x, finite_of _ y, finite_of _ z)
+
+pub all_fine : (m : Affine) → all_finite m ≡ true → FiniteA m
+all_fine m h =
+    let (axes, t) = split _ _ h in
+    let (xy, z) = split _ _ axes in
+    let (x, y) = split _ _ xy in
+    (fine_vector _ x, fine_vector _ y, fine_vector _ z, fine_vector _ t)
+
+mod _ (values : List Float) (origin_is : IsOrigin centre) (M : ℚ) (sized : IsSize M) (x : Points) (at : IsAt values x) where
+
+  pub step_near : (l : Link) (e : ExactLink) (s : Affine) → IsMotionOf values l s → IsSound l → FitsIn M values l → IsStepOf l e → ShiftFine values l s
       → FiniteA s × IsNearStep (rat M) (map_of s) (motion false e x)
-  step_near (Link.Fixed p) (ExactLink.Fixed m) f s is sound fits step fine =
+  step_near (Link.Fixed p) (ExactLink.Fixed m) s is sound fits step fine =
       ( subst FiniteA (sym is) sound.0
       , subst (λ s. IsNearStep (rat M) (map_of s) (motion false (ExactLink.Fixed m) x)) (sym is)
           (subst (λ m. IsNearStep (rat M) (map_of p) (motion false (ExactLink.Fixed m) x)) (sym step) (fixed_step p M sound fits sized.0)) )
-  step_near (Link.Shift v i) (ExactLink.Shift a j) f s moves some fits (axis, same) fine =
-      let (w, read, is) = moves some in
-      let W = input_finite f (unit v) w (subst (λ s. FiniteA (composed f s)) is fine) in
-      let w1 = fits w (read W) in
+  step_near (Link.Shift v i) (ExactLink.Shift a j) s (inr (none_is, _)) some fits step fine = absurd (false≢true (sym none_is ∙ some))
+  step_near (Link.Shift v i) (ExactLink.Shift a j) s (inl (_, w, read, is)) some fits (axis, same) fine =
+      let W = fine v i w refl read is in
+      let w1 = fits w (read_of read W) in
       ( subst FiniteA (sym is) (shift_finite v w M some W w1 sized)
       , subst (λ s. IsNearStep (rat M) (map_of s) (motion false (ExactLink.Shift a j) x)) (sym is)
-          (shift_step v w a M (x j) some axis W w1 sized.0 sized.1 (subst (λ j. x j ≡ exact w) same (at i w (read W)))) )
-  step_near (Link.Turn v i) (ExactLink.Turn a j) f s (w, read, turned, finite_s) some fits (axis, same) fine =
-      (finite_s, turn_step o v w s a (rat M) (x j) origin_is turned axis (subst (λ j. x j ≡ exact w) same (at i w (read (angle_finite o v w s turned)))) (rat_nonneg M sized.0))
+          (shift_step v w a M (x j) some axis W w1 sized.0 sized.1 (subst (λ j. x j ≡ exact w) same (at i w (read_of read W)))) )
+  step_near (Link.Turn v i) (ExactLink.Turn a j) s (w, read, turned, finite_s) some fits (axis, same) fine =
+      (finite_s, turn_step centre v w s a (rat M) (x j) origin_is turned axis (subst (λ j. x j ≡ exact w) same (at i w (read_of read (angle_finite centre v w s turned)))) (rat_nonneg M sized.0))
 
-  step_near (Link.Fixed _) (ExactLink.Shift _ _) f s _ _ _ never _ = absurd never.0
-  step_near (Link.Fixed _) (ExactLink.Turn _ _) f s _ _ _ never _ = absurd never.0
-  step_near (Link.Shift _ _) (ExactLink.Fixed _) f s _ _ _ never _ = absurd never.0
-  step_near (Link.Shift _ _) (ExactLink.Turn _ _) f s _ _ _ never _ = absurd never.0
-  step_near (Link.Turn _ _) (ExactLink.Fixed _) f s _ _ _ never _ = absurd never.0
-  step_near (Link.Turn _ _) (ExactLink.Shift _ _) f s _ _ _ never _ = absurd never.0
+  step_near (Link.Fixed _) (ExactLink.Shift _ _) s _ _ _ never _ = absurd never.0
+  step_near (Link.Fixed _) (ExactLink.Turn _ _) s _ _ _ never _ = absurd never.0
+  step_near (Link.Shift _ _) (ExactLink.Fixed _) s _ _ _ never _ = absurd never.0
+  step_near (Link.Shift _ _) (ExactLink.Turn _ _) s _ _ _ never _ = absurd never.0
+  step_near (Link.Turn _ _) (ExactLink.Fixed _) s _ _ _ never _ = absurd never.0
+  step_near (Link.Turn _ _) (ExactLink.Shift _ _) s _ _ _ never _ = absurd never.0
 
   room : (k n : ℕ) → k N.+ suc n N.≤ 256 → nat k ≤ nat 256
   room k n few = nat_mono k 256 (omega only few)
@@ -121,25 +157,62 @@ mod _ (o : Point3 Float) (values : List Float) (origin_is : IsOrigin o) (M : ℚ
         sym (rat-mul (nat k * nat k) (1 // (2 ^ 44) * M + 1 // (2 ^ 900)) ∙ rw (rat-mul (nat k) (nat k), rat-add (1 // (2 ^ 44) * M) (1 // (2 ^ 900)), rat-mul (1 // (2 ^ 44)) M) refl) in
       record { numbers = fine; X = X; Y = Y; Z = Z; T = subst (λ e. Beside e (point_of r.shift) E.T) place (sides (minus (point_of r.shift) E.T) _ near.place) }
 
+  -- The frame after one more link: it is finite and near the exact one.
+  next_near : (k n : ℕ) (l : Link) (e : ExactLink) (f s : Affine) (E : Motion) → k N.+ suc n N.≤ 256 → IsSound l → FitsIn M values l → IsStepOf l e → FiniteA f
+      → IsNear (rat (nat k)) (rat M) (map_of f) E → IsMotionOf values l s → ShiftFine values l s
+      → FiniteA (composed f s) × IsNear (rat (nat (suc k))) (rat M) (map_of (composed f s)) (after E (motion false e x))
+  next_near k n l e f s E few sound fit step F near moves shifts =
+      let k0 : 𝟘 ≤ nat k = //_nonneg k 1 in
+      let small = room k n few in
+      let (S, near_step) = step_near l e s moves sound fit step shifts in
+      let (R', product) = product_near f s E (motion false e x) (nat k) M (k0, small, sized.0, sized.1) F S near near_step in
+      let more = advance (rat (nat k)) (rat M) (map_of f) E (map_of s) (motion false e x) (map_of (composed f s)) (rat_nonneg (nat k) k0) (rat_mono _ _ small) (rat_nonneg M sized.0) near near_step product in
+      let suc_is : nat (suc k) ≡ nat k + 𝟙 = lin (nat-suc k) (reify atom) unfold follows in tt in
+      let count : C.◌+◌ (rat (nat k)) C.𝟙 ≡ rat (nat (suc k)) = sym (ap (λ q. rat {R = ℝ} q) suc_is ∙ rat-add (nat k) 𝟙 ∙ ap (λ o. C.◌+◌ (rat (nat k)) o) (R.to_≡ (R.lin tt (reify R.atom) unfold R.follows in tt))) in
+      (R', subst (λ K. IsNear K (rat M) (map_of (composed f s)) (after E (motion false e x))) count more)
+
   -- `k` links come before the first link of the list.
   pub all_near : (k : ℕ) (links : List Link) (steps : List ExactLink) (f : Affine) (E : Motion) (out : List Affine) → k N.+ length links N.≤ 256
       → EachLink IsSound links → EachLink (FitsIn M values) links → AreStepsOf links steps → FiniteA f → IsNear (rat (nat k)) (rat M) (map_of f) E
-      → AreNext o values links f out → AreNearFrames M k out (frames E steps x)
+      → AreNext values links f out → AreNearFrames M k out (frames E steps x)
   all_near k [] [] f E [] few sound fits steps_are F near made = tt
   all_near k [] [] f E (_ ∷ _) few sound fits steps_are F near never = absurd never
   all_near k [] (_ ∷ _) f E out few sound fits never F near made = absurd never.0
   all_near k (_ ∷ _) [] f E out few sound fits never F near made = absurd never.0
   all_near k (_ ∷ _) (_ ∷ _) f E [] few sound fits steps_are F near never = absurd never
   all_near k (l ∷ ls) (e ∷ es) f E (r ∷ rs) few (sound, sounds) (fit, fits) (step, steps_are) F near ((fine, (s, moves, is)), made) =
-      let k0 : 𝟘 ≤ nat k = //_nonneg k 1 in
-      let small = room k (length ls) few in
-      let (S, near_step) = step_near l e f s moves sound fit step (subst FiniteA is fine) in
-      let (_, product) = product_near f s E (motion false e x) (nat k) M (k0, small, sized.0, sized.1) F S near near_step in
-      let more = advance (rat (nat k)) (rat M) (map_of f) E (map_of s) (motion false e x) (map_of (composed f s)) (rat_nonneg (nat k) k0) (rat_mono _ _ small) (rat_nonneg M sized.0) near near_step product in
-      let suc_is : nat (suc k) ≡ nat k + 𝟙 = lin (nat-suc k) (reify atom) unfold follows in tt in
-      let count : C.◌+◌ (rat (nat k)) C.𝟙 ≡ rat (nat (suc k)) = sym (ap (λ q. rat {R = ℝ} q) suc_is ∙ rat-add (nat k) 𝟙 ∙ ap (λ o. C.◌+◌ (rat (nat k)) o) (R.to_≡ (R.lin tt (reify R.atom) unfold R.follows in tt))) in
+      let (_, more) = next_near k (length ls) l e f s E few sound fit step F near moves (by_product values l f s (subst FiniteA is fine)) in
       let next : IsNear (rat (nat (suc k))) (rat M) (map_of r) (after E (motion false e x)) =
-        subst (λ r. IsNear (rat (nat (suc k))) (rat M) (map_of r) (after E (motion false e x))) (sym is)
-          (subst (λ K. IsNear K (rat M) (map_of (composed f s)) (after E (motion false e x))) count more) in
+        subst (λ r. IsNear (rat (nat (suc k))) (rat M) (map_of r) (after E (motion false e x))) (sym is) more in
       ( frame_near (suc k) r (after E (motion false e x)) fine next
       , all_near (suc k) ls es r (after E (motion false e x)) rs (omega only few) sounds fits steps_are fine next made )
+
+  -- ---- The room: each link has a finite frame
+
+  mod _ (all : AllFinite values) where
+
+    taken : {i : ℕ} {w : Float} → i N.< length values → IsInput values i w → IsFinite w
+    taken inside (inl at) = all _ _ at
+    taken inside (inr (past, _)) = absurd (omega only (inside, past))
+
+    turns : (l : Link) → IsSound l → IsGiven values l → NoTurn values l → ⊥
+    turns (Link.Fixed _) sound given never = never
+    turns (Link.Shift _ _) sound given never = never
+    turns (Link.Turn v i) some given (w, e, read, inl (_, lost)) =
+        absurd (false≢true (sym lost ∙ all_three _ _ _ (finite_test (vector_of centre) origin_is.0) (finite_test v ((unit_exists v).0 some).0) (T_is _ (taken given read))))
+    turns (Link.Turn v i) some given (w, e, read, inr (inl (_, _, none))) = false≢true (sym none ∙ some)
+    turns (Link.Turn v i) some given (w, e, read, inr (inr (_, (m, turned, lost)))) = false≢true (sym lost ∙ map_test m (turn_fine centre v w m origin_is turned))
+
+    pub no_break : (k : ℕ) (links : List Link) (steps : List ExactLink) (f : Affine) (E : Motion) → k N.+ length links N.≤ 256
+        → EachLink IsSound links → EachLink (FitsIn M values) links → EachLink (IsGiven values) links → AreStepsOf links steps → FiniteA f → IsNear (rat (nat k)) (rat M) (map_of f) E
+        → SomeBreaks values links f → ⊥
+    no_break k [] steps f E few sound fits given steps_are F near never = never
+    no_break k (_ ∷ _) [] f E few sound fits given never F near breaks = never.0
+    no_break k (l ∷ ls) (e ∷ es) f E few (sound, sounds) (fit, fits) (given, givens) (step, steps_are) F near (inl (inl refused)) = turns l sound given refused
+    no_break k (l ∷ ls) (e ∷ es) f E few (sound, sounds) (fit, fits) (given, givens) (step, steps_are) F near (inl (inr (s, moves, lost))) =
+        let (R', _) = next_near k (length ls) l e f s E few sound fit step F near moves (λ v i w l_is read _. taken (subst (IsGiven values) l_is given) read) in
+        false≢true (sym lost ∙ map_test (composed f s) R')
+    no_break k (l ∷ ls) (e ∷ es) f E few (sound, sounds) (fit, fits) (given, givens) (step, steps_are) F near (inr (r, (fine, (s, moves, is)), more)) =
+        let (_, next) = next_near k (length ls) l e f s E few sound fit step F near moves (by_product values l f s (subst FiniteA is fine)) in
+        no_break (suc k) ls es r (after E (motion false e x)) (omega only few) sounds fits givens steps_are fine
+          (subst (λ r. IsNear (rat (nat (suc k))) (rat M) (map_of r) (after E (motion false e x))) (sym is) next) more

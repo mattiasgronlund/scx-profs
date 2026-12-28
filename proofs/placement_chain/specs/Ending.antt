@@ -4,6 +4,8 @@ from Rattle.budget.specs use WORD_MAX
 from Rattle.budget.types use Budget
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌
 from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs use cmax, grown_up, size_of
+from Rattle.vectors.specs use finite
 from Rattle.interval.specs.Holding use AtMost, Holds
 from Rattle.interval.specs.Neighbours use Ordered
 from Rattle.interval.types use Ivl
@@ -12,10 +14,11 @@ from Rattle.placement_chain.specs.Cells use cells
 from Rattle.placement_chain.specs.Contracts use IsBox, Paired, is_kink
 from Rattle.placement_chain.specs.Deriving use AreSlopesAt
 from Rattle.placement_chain.specs.Exact use Link as ExactLink, Look, answer
-from Rattle.placement_chain.specs.Hunts use AsksFor, BoundIs, EndsWith, IsSpent, IsTop, KeptIs, RangeIs, VerdictIs, enough, reached
-from Rattle.placement_chain.specs.Prepared use IsLookOf, Prepares, exact
+from Rattle.placement_chain.specs.Hunts use AsksFor, BoundIs, EndsWith, IsFound, IsSpent, IsTop, KeptIs, RangeIs, VerdictIs, enough, reached
+from Rattle.placement_chain.specs.Prepared use Asks, IsLookOf, Prepares, exact
 from Rattle.placement_chain.specs.Space use V
 from Rattle.placement_chain.specs.Statement use In, IsNumber, Points
+from Rattle.placement_chain.specs.Usual use QuestionSized
 from Rattle.placement_chain.types use Chain, Effects, Extreme, Measure, Range, Undecided, Verdict, search-Ask as Ask, search-Found as Found, search-Hunt as Hunt, search-Part as Part
 from RattleFloats.Ieee use Float, canonicalize, inf, le
 from RattleFloats.Support.Numbers use T
@@ -24,7 +27,7 @@ from native.List use length
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
 use reals.Field.CompleteField as R
-from std.Bool use false
+from std.Bool use cond, false
 from std.List use List, []
 from std.Logic use Lift, ◌⊎◌
 from std.Option use Option, none, some
@@ -42,9 +45,16 @@ IsExactOf c m f = (links : List ExactLink) × (look : Look) × (e : V) × AreLin
 abbrev pub Countable : ℕ → List Ivl → Budget → Type 0
 Countable inputs box budget = (budget.limit < WORD_MAX) ⊎ (IsBox inputs box → cells box ≤ 2 ^ 63)
 
--- The two hunts of a search on the chain with these limits and this gap, in at most `MAX_PARTS` parts
-abbrev pub Searched : Chain → Option Ivl → (gap : Float) → Found → Type 0
-Searched c limits gap it = (ask : Ask) × AsksFor ask it × (ask.chain.now ≡ c) × (ask.limits ≡ limits) × (ask.gap ≡ gap) × (ask.most_parts ≡ 16384)
+-- The two hunts of a search on the chain for the question of the measure, with these limits and this gap, in at most
+-- `MAX_PARTS` parts
+abbrev pub Searched : Chain → Measure → Option Ivl → (gap : Float) → Found → Type 1
+Searched c m limits gap it = (ask : Ask) × AsksFor ask it × (ask.chain.now ≡ c) × Asks m ask.question × QuestionSized m ask.question × (ask.limits ≡ limits) × (ask.gap ≡ gap)
+    × (ask.most_parts ≡ 16384)
+
+-- Where the numbers of the two hunts come from, for the exact result `f`. Each part, each part that could not be divided
+-- and each reached point has a reading of the chain, and its number is not further out than the end of this reading.
+abbrev pub IsTraced : Chain → Measure → (box : List Ivl) → Found → Type 1
+IsTraced c m box it = IsWell c → (f : Points → ℝ) → IsExactOf c m f → IsFound f it.highest.ask.now box it
 
 -- Why a hunt with an open limit divides no more: it has no part, the bound is near enough, no part is above what could
 -- not be divided, or it has too many parts.
@@ -54,10 +64,12 @@ IsStuck h = (h.parts ≡ [])
     ⊎ ((top : Part) × IsTop h.parts top × T (le (canonicalize top.bound) h.settled))
     ⊎ (h.ask.now.most_parts < length h.parts + 2)
 
--- The range is what the two hunts found. The search used up the budget, or each hunt is stuck.
-abbrev pub RangeEnds : Chain → (gap : Float) → Budget → Range → Type 0
-RangeEnds c gap budget it = (found : Found) × Searched c none gap found × RangeIs found it
-    × (IsSpent budget ⊎ (IsStuck found.highest × IsStuck found.lowest))
+-- The range is what the two hunts found. The search used up the budget, or each hunt made a part and is stuck. Thus with a
+-- budget that is not used up, each bound comes from readings: `range_refuses` in `proofs/Refuted.antt` refuses an infinite one.
+abbrev pub RangeEnds : Chain → Measure → (box : List Ivl) → (gap : Float) → Budget → Range → Type 1
+RangeEnds c m box gap budget it = (found : Found) × Searched c m none gap found × RangeIs found it
+    × (IsSpent budget ⊎ (IsStuck found.highest × IsStuck found.lowest × (0 < found.highest.made) × (0 < found.lowest.made)))
+    × IsTraced c m box found
 
 -- The hunt does not keep its limit, and it is stuck.
 abbrev pub IsOpenAt : Hunt → Type 0
@@ -69,9 +81,9 @@ IsLeftOpen found budget (Undecided _) = IsSpent budget ⊎ IsOpenAt found.highes
 IsLeftOpen _ _ _ = Unit {0}
 
 -- The verdict is what the two hunts found, and why they ended. `VerdictIs` says that no limit is broken for `Undecided`.
-abbrev pub VerdictEnds : Chain → Measure → (limits : Ivl) (gap : Float) → Budget → Verdict → Type 1
-VerdictEnds c m limits gap budget it = (found : Found) × Searched c (some limits) gap found × VerdictIs found it × EndsWith found budget
-    × (IsWell c → (f : Points → ℝ) → IsExactOf c m f → IsLeftOpen found budget it)
+abbrev pub VerdictEnds : Chain → Measure → (box : List Ivl) → (limits : Ivl) (gap : Float) → Budget → Verdict → Type 1
+VerdictEnds c m box limits gap budget it = (found : Found) × Searched c m (some limits) gap found × VerdictIs found it × EndsWith found budget
+    × (IsWell c → (f : Points → ℝ) → IsExactOf c m f → IsLeftOpen found budget it) × IsTraced c m box found
 
 -- x is the point of the input values.
 abbrev pub IsAt : List Float → Points → Type 1
@@ -88,6 +100,14 @@ pub record IsEffects (n : ℕ) (m : Measure) (f : Points → ℝ) (values : List
   pub complete : length it.by_input ≡ n
   pub holds : (x : Points) → IsAt values x → Holds it.value (f x)
   pub slopes : (x : Points) → IsAt values x → (D : Points) × In it.by_input D × AreSlopesAt n f x D
+
+-- The number that `gap` gives, bit for bit: the greater distance from the bound to an end of the value at the reached point,
+-- moved up by one step of `round_up`. It is infinite if there is no finite bound or no reached point.
+abbrev pub gap_of : Extreme → Float
+gap_of it = elim it.reached [
+  | none ↦ inf false
+  | some r ↦ cond (finite it.bound) (grown_up (cmax (size_of (it.bound - r.value.lo)) (size_of (it.bound - r.value.hi)))) (inf false)
+]
 
 -- `gap` is at least the distance from the bound to each number that the value at the reached point holds. The exact
 -- result at this point is such a number. Without a finite bound or a reached point, `gap` is infinite.

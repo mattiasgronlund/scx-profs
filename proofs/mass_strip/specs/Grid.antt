@@ -1,0 +1,226 @@
+-- The parts of a box are a grid: `nu` columns, cut at the lines of u, and `nv` rows. `E a b x y` is the way from the formula of the patch `own` to the
+-- formula of the part in the column `a` and the row `b`. The part of `own` is in the column `p` and the row `q`.
+--
+-- `off_grid`: the way is not longer than the sum over all the parts. To come to a part, go along u in the row `q`, and then along v.
+from Prim.Native.Nat use suc, zero, ℕ
+use Prim.Native.Nat as N
+from Rattle.mass_strip.specs.Overrun use Moves, overrun_down, overrun_part, vector_same
+from Rattle.mass_strip.specs.Stray use sum
+from Rattle.mass_strip.specs.Vectors use Size, Vector, less, plus, size_more, size_plus
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, to_≡, ◌&◌, ◌✕◌
+from native.Decide use dec_lt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use In, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Sums
+
+pub sum_same : (f g : ℕ → ℝ) (n : ℕ) → ((i : ℕ) → N.◌<◌ i n → f i ≡ g i) → sum f n ≡ sum g n
+sum_same f g zero _ = refl
+sum_same f g (suc n) h = ap₂ (λ x y. x + y) (sum_same f g n λ i l. h i omega) (h n omega)
+
+pub sum_up : (f g : ℕ → ℝ) (n : ℕ) → ((i : ℕ) → N.◌<◌ i n → f i ≤ g i) → sum f n ≤ sum g n
+sum_up f g zero _ = ≤_refl _
+sum_up f g (suc n) h = lin (sum_up f g n (λ i l. h i omega) & h n omega) (reify atom) unfold follows in tt
+
+pub sum_low : (f : ℕ → ℝ) (n : ℕ) → ((i : ℕ) → N.◌<◌ i n → 𝟘 ≤ f i) → 𝟘 ≤ sum f n
+sum_low f zero _ = ≤_refl _
+sum_low f (suc n) h = lin (sum_low f n (λ i l. h i omega) & h n omega) (reify atom) unfold follows in tt
+
+pub sum_plus : (f g : ℕ → ℝ) (n : ℕ) → sum (λ i. f i + g i) n ≡ sum f n + sum g n
+sum_plus f g zero = ring (reify atom) unfold alike in tt
+sum_plus f g (suc n) = ap (λ x. x + (f n + g n)) (sum_plus f g n) ∙ ring (reify atom) unfold alike in tt
+
+pub sum_cut : (f : ℕ → ℝ) (m n : ℕ) → sum f (N.◌+◌ m n) ≡ sum f m + sum (λ i. f (N.◌+◌ m i)) n
+sum_cut f m zero = ap (sum f) (let is : N.◌+◌ m 0 ≡ m = omega in is) ∙ ring (reify atom) unfold alike in tt
+sum_cut f m (suc n) = ap (sum f) (let is : N.◌+◌ m (suc n) ≡ suc (N.◌+◌ m n) = omega in is) ∙ ap (λ x. x + f (N.◌+◌ m n)) (sum_cut f m n) ∙ ring (reify atom) unfold alike in tt
+
+-- One term, or a run of terms, is not above the sum.
+pub one_term : (f : ℕ → ℝ) (n k : ℕ) → ((i : ℕ) → N.◌<◌ i n → 𝟘 ≤ f i) → N.◌<◌ k n → f k ≤ sum f n
+one_term f zero k _ l = absurd (omega only l)
+one_term f (suc n) k up l = elim (dec_lt k n) [
+    | yes h ↦ lin (one_term f n k (λ i j. up i omega) h & up n omega) (reify atom) unfold follows in tt
+    | no h ↦ subst (λ i. f i ≤ sum f n + f n) (let is : n ≡ k = omega in is) (lin (sum_low f n λ i j. up i omega) (reify atom) unfold follows in tt) ]
+
+pub run_term : (f : ℕ → ℝ) (n a k : ℕ) → ((i : ℕ) → N.◌<◌ i n → 𝟘 ≤ f i) → N.◌≤◌ (N.◌+◌ a k) n → sum (λ i. f (N.◌+◌ a i)) k ≤ sum f n
+run_term f n a k up l =
+    let r = N.◌-◌ n (N.◌+◌ a k) in
+    let is : n ≡ N.◌+◌ (N.◌+◌ a k) r = omega in
+    let parts = ap (sum f) is ∙ sum_cut f (N.◌+◌ a k) r ∙ ap (λ x. x + sum (λ i. f (N.◌+◌ (N.◌+◌ a k) i)) r) (sum_cut f a k) in
+    lin (of_≡ (sym parts) & of_≡ parts & sum_low f a (λ i j. up i omega) & sum_low (λ i. f (N.◌+◌ (N.◌+◌ a k) i)) r (λ i j. up _ omega)) (reify atom) unfold follows in tt
+
+-- ---- One direction
+
+-- A row of pieces from `lo i` to `hi i`, and a function `J i` on each one. It starts with the size `s` on the piece `p`, steps by `gap` at each line, and
+-- changes with the speed `j i` on the piece `i`.
+mod _ (n p : ℕ) (lo hi : ℕ → ℝ) (J J' : ℕ → ℝ → Vector) (j : ℕ → ℝ) (gap s : ℝ) (inside : N.◌<◌ p n) (order : (i : ℕ) → N.◌<◌ i n → lo i ≤ hi i)
+    (next : (i : ℕ) → N.◌<◌ (suc i) n → hi i ≡ lo (suc i)) (moves : (i : ℕ) → N.◌<◌ i n → Moves (lo i) (hi i) (J i) (J' i)) (speed₊ : (i : ℕ) → N.◌<◌ i n → 𝟘 ≤ j i)
+    (gap₊ : 𝟘 ≤ gap) (bound : (i : ℕ) → N.◌<◌ i n → ¬ (i ≡ p) → (x : ℝ) → In (lo i) (hi i) x → Size (J' i x) (j i))
+    (steps : (i : ℕ) → N.◌<◌ (suc i) n → Size (less (J (suc i) (hi i)) (J i (hi i))) gap) (start : (x : ℝ) → In (lo p) (hi p) x → Size (J p x) s) where
+
+  -- What a piece adds: nothing on the first one
+  abbrev pub adds : ℕ → ℝ
+  adds i = j i * (hi i - lo i) + gap
+
+  adds₊ : (i : ℕ) → N.◌<◌ i n → 𝟘 ≤ adds i
+  adds₊ i l = go _ _ _ _ (speed₊ i l) (order i l) gap₊
+    where
+      go : (j a b g : ℝ) → 𝟘 ≤ j → a ≤ b → 𝟘 ≤ g → 𝟘 ≤ j * (b - a) + g
+      go j a b g j₊ h g₊ = lin (j₊ ✕ h & g₊) (reify atom) unfold follows in tt
+
+  low_in : (i : ℕ) → N.◌<◌ i n → In (lo i) (hi i) (lo i)
+  low_in i l = (≤_refl _, order i l)
+
+  high_in : (i : ℕ) → N.◌<◌ i n → In (lo i) (hi i) (hi i)
+  high_in i l = (order i l, ≤_refl _)
+
+  back : (a b : Vector) → plus b (less a b) ≡ a
+  back a b = vector_same _ _ (go a.x b.x) (go a.y b.y) (go a.z b.z)
+    where
+      go : (x y : ℝ) → y + (x - y) ≡ x
+      go x y = ring (reify atom) unfold alike in tt
+
+  front : (a b : Vector) (g : ℝ) → Size (less a b) g → Size (less b a) g
+  front a b g h = record { sign = h.sign; size = subst (λ x. x ≤ g * g) (go a.x a.y a.z b.x b.y b.z) h.size }
+    where
+      go : (a b c d e f : ℝ) → (a - d) * (a - d) + (b - e) * (b - e) + (c - f) * (c - f) ≡ (d - a) * (d - a) + (e - b) * (e - b) + (f - c) * (f - c)
+      go a b c d e f = ring (reify atom) unfold alike in tt
+
+  into : (a b : Vector) (m : ℝ) → Size (plus b (less a b)) m → Size a m
+  into a b m h = subst (λ v. Size v m) (back a b) h
+
+  at_line : (K : ℝ → Vector) (c d m : ℝ) → c ≡ d → Size (K c) m → Size (K d) m
+  at_line K c d m is h = subst (λ c. Size (K c) m) is h
+
+  upward : (k : ℕ) → N.◌<◌ (N.◌+◌ p k) n → (x : ℝ) → In (lo (N.◌+◌ p k)) (hi (N.◌+◌ p k)) x → Size (J (N.◌+◌ p k) x) (s + sum (λ i. adds (N.◌+◌ (suc p) i)) k)
+  upward zero l x m =
+      let is : p ≡ N.◌+◌ p 0 = omega in
+      size_more _ _ _ (subst (λ i. (x : ℝ) → In (lo i) (hi i) x → Size (J i x) s) is start x m) (lin tt (reify atom) unfold follows in tt)
+  upward (suc k) l x m =
+      let i = N.◌+◌ p k in
+      let is : N.◌+◌ p (suc k) ≡ suc i = omega in
+      let li : N.◌<◌ i n = omega in
+      let before = upward k li (hi i) (high_in i li) in
+      let entry = into (J (suc i) (hi i)) (J i (hi i)) _ (size_plus _ _ _ _ before (steps i omega)) in
+      let here = overrun_part (lo (suc i)) (hi (suc i)) (j (suc i)) _ (J (suc i)) (J' (suc i)) (order (suc i) omega) (speed₊ (suc i) omega) (moves (suc i) omega) (bound (suc i) omega omega)
+            (at_line (J (suc i)) _ _ _ (next i omega) entry) in
+      subst (λ i'. (x : ℝ) → In (lo i') (hi i') x → Size (J i' x) (s + sum (λ i. adds (N.◌+◌ (suc p) i)) (suc k))) (sym is)
+        (λ x m. size_more _ _ _ (here x m) (subst (λ i'. s + sum (λ i. adds (N.◌+◌ (suc p) i)) k + gap + j (suc i) * (hi (suc i) - lo (suc i)) ≤ s + (sum (λ i. adds (N.◌+◌ (suc p) i)) k + adds i'))
+          (let eq : suc i ≡ N.◌+◌ (suc p) k = omega in eq) (lin tt (reify atom) unfold follows in tt))) x m
+
+  head : (f : ℕ → ℝ) (k : ℕ) → sum f (suc k) ≡ f 0 + sum (λ i. f (suc i)) k
+  head f zero = ring (reify atom) unfold alike in tt
+  head f (suc k) = ap (λ x. x + f (suc k)) (head f k) ∙ ring (reify atom) unfold alike in tt
+
+  downward : (k i : ℕ) → N.◌+◌ i k ≡ p → (x : ℝ) → In (lo i) (hi i) x → Size (J i x) (s + sum (λ m. adds (N.◌+◌ i m)) k)
+  downward zero i is x m = size_more _ _ _ (subst (λ i. (x : ℝ) → In (lo i) (hi i) x → Size (J i x) s) (let eq : p ≡ i = omega in eq) start x m) (lin tt (reify atom) unfold follows in tt)
+  downward (suc k) i is x m =
+      let li : N.◌<◌ (suc i) n = omega in
+      let before = downward k (suc i) omega (lo (suc i)) (low_in (suc i) li) in
+      let there = at_line (J (suc i)) _ _ _ (sym (next i li)) before in
+      let entry = into (J i (hi i)) (J (suc i) (hi i)) _ (size_plus _ _ _ _ there (front _ _ _ (steps i li))) in
+      let here = overrun_down (lo i) (hi i) (j i) _ (J i) (J' i) (order i omega) (speed₊ i omega) (moves i omega) (bound i omega omega) entry x m in
+      size_more _ _ _ here (close _ _ _ _ _ _ (head (λ m. adds (N.◌+◌ i m)) k) (ap adds (let eq : N.◌+◌ i 0 ≡ i = omega in eq))
+        (sum_same _ _ k λ m _. ap adds (let eq : N.◌+◌ (suc i) m ≡ N.◌+◌ i (suc m) = omega in eq)))
+    where
+      close : (s a b c d e : ℝ) → a ≡ b + c → b ≡ e + gap → d ≡ c → s + d + gap + e ≤ s + a
+      close s a b c d e h h' h'' = lin (of_≡ (sym h) & of_≡ (sym h') & of_≡ h'') (reify atom) unfold follows in tt
+
+  -- The sum over all the pieces but the first one: `own` marks it.
+  mod _ (own : ℕ → Bool) (marks : (i : ℕ) → N.◌<◌ i n → ¬ (i ≡ p) → own i ≡ false) where
+    abbrev pub others : ℕ → ℝ
+    others i = cond (own i) 𝟘 (adds i)
+
+    others₊ : (i : ℕ) → N.◌<◌ i n → 𝟘 ≤ others i
+    others₊ i l = go (own i) (adds i) (adds₊ i l)
+      where
+        go : (b : Bool) (x : ℝ) → 𝟘 ≤ x → 𝟘 ≤ cond b 𝟘 x
+        go true x h = ≤_refl _
+        go false x h = h
+
+    other : (i : ℕ) → N.◌<◌ i n → ¬ (i ≡ p) → adds i ≡ others i
+    other i l not = ap (λ b. cond b 𝟘 (adds i)) (sym (marks i l not))
+
+    pub along_law : (i : ℕ) → N.◌<◌ i n → (x : ℝ) → In (lo i) (hi i) x → Size (J i x) (s + sum others n)
+    along_law i l x m = elim (dec_lt i p) [
+        | yes before ↦
+            let k = N.◌-◌ p i in
+            size_more _ _ _ (downward k i omega x m)
+              (add _ _ _ (subst (λ z. z ≤ sum others n) (sym (sum_same _ _ k λ m h. other (N.◌+◌ i m) omega omega)) (run_term others n i k others₊ omega)))
+        | no not ↦
+            let k = N.◌-◌ i p in
+            subst (λ i. (x : ℝ) → In (lo i) (hi i) x → Size (J i x) (s + sum others n)) (let is : N.◌+◌ p k ≡ i = omega in is)
+              (λ x m. size_more _ _ _ (upward k omega x m)
+                (add _ _ _ (subst (λ z. z ≤ sum others n) (sym (sum_same _ _ k λ m h. other (N.◌+◌ (suc p) m) omega omega)) (run_term others n (suc p) k others₊ omega)))) x m ]
+      where
+        add : (s a b : ℝ) → a ≤ b → s + a ≤ s + b
+        add s a b h = lin h (reify atom) unfold follows in tt
+
+-- ---- Two directions
+
+pub record Grid (nu nv p q : ℕ) (lu hu lv hv : ℕ → ℝ) (E Eu Ev : ℕ → ℕ → ℝ → ℝ → Vector) (ju jv : ℕ → ℕ → ℝ) (gu gv : ℝ) (own_u own_v : ℕ → Bool) : Type 1 where
+  pub p_in : N.◌<◌ p nu
+  pub q_in : N.◌<◌ q nv
+  pub order_u : (a : ℕ) → N.◌<◌ a nu → lu a ≤ hu a
+  pub order_v : (b : ℕ) → N.◌<◌ b nv → lv b ≤ hv b
+  pub next_u : (a : ℕ) → N.◌<◌ (suc a) nu → hu a ≡ lu (suc a)
+  pub next_v : (b : ℕ) → N.◌<◌ (suc b) nv → hv b ≡ lv (suc b)
+  pub marks_u : (a : ℕ) → N.◌<◌ a nu → ¬ (a ≡ p) → own_u a ≡ false
+  pub marks_v : (b : ℕ) → N.◌<◌ b nv → ¬ (b ≡ q) → own_v b ≡ false
+  -- The part of the formula itself
+  pub nothing : (x y : ℝ) → In (lu p) (hu p) x → In (lv q) (hv q) y → Size (E p q x y) 𝟘
+  -- `Eu` and `Ev` are the partials, and `ju` and `jv` bound them.
+  pub moves_u : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → (y : ℝ) → In (lv b) (hv b) y → Moves (lu a) (hu a) (λ x. E a b x y) (λ x. Eu a b x y)
+  pub moves_v : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → (x : ℝ) → In (lu a) (hu a) x → Moves (lv b) (hv b) (λ y. E a b x y) (λ y. Ev a b x y)
+  pub ju₊ : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → 𝟘 ≤ ju a b
+  pub jv₊ : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → 𝟘 ≤ jv a b
+  pub bound_u : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → ¬ (a ≡ p) → (x y : ℝ) → In (lu a) (hu a) x → In (lv b) (hv b) y → Size (Eu a b x y) (ju a b)
+  pub bound_v : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → ¬ (b ≡ q) → (x y : ℝ) → In (lu a) (hu a) x → In (lv b) (hv b) y → Size (Ev a b x y) (jv a b)
+  -- The two sides of a line are `gu` apart at most, or `gv`.
+  pub gu₊ : 𝟘 ≤ gu
+  pub gv₊ : 𝟘 ≤ gv
+  pub line_u : (a b : ℕ) → N.◌<◌ (suc a) nu → N.◌<◌ b nv → (y : ℝ) → In (lv b) (hv b) y → Size (less (E (suc a) b (hu a) y) (E a b (hu a) y)) gu
+  pub line_v : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ (suc b) nv → (x : ℝ) → In (lu a) (hu a) x → Size (less (E a (suc b) x (hv b)) (E a b x (hv b))) gv
+
+mod _ (nu nv p q : ℕ) (lu hu lv hv : ℕ → ℝ) (E Eu Ev : ℕ → ℕ → ℝ → ℝ → Vector) (ju jv : ℕ → ℕ → ℝ) (gu gv : ℝ) (own_u own_v : ℕ → Bool)
+    (g : Grid nu nv p q lu hu lv hv E Eu Ev ju jv gu gv own_u own_v) where
+  -- What the part in the column `a` and the row `b` adds to `off`, with its part of `step`
+  abbrev pub far_u : (a b : ℕ) → ℝ
+  far_u a b = cond (own_u a) 𝟘 (ju a b * (hu a - lu a) + gu)
+
+  abbrev pub far_v : (a b : ℕ) → ℝ
+  far_v a b = cond (own_v b) 𝟘 (jv a b * (hv b - lv b) + gv)
+
+  abbrev pub all : ℝ
+  all = sum (λ a. sum (λ b. far_u a b + far_v a b) nv) nu
+
+  low : (o : Bool) (j a b k : ℝ) → 𝟘 ≤ j → a ≤ b → 𝟘 ≤ k → 𝟘 ≤ cond o 𝟘 (j * (b - a) + k)
+  low true j a b k _ _ _ = ≤_refl _
+  low false j a b k j₊ h k₊ = lin (j₊ ✕ h & k₊) (reify atom) unfold follows in tt
+
+  far_u₊ : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → 𝟘 ≤ far_u a b
+  far_u₊ a b l m = low (own_u a) _ _ _ _ (g.ju₊ a b l m) (g.order_u a l) g.gu₊
+
+  far_v₊ : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → 𝟘 ≤ far_v a b
+  far_v₊ a b l m = low (own_v b) _ _ _ _ (g.jv₊ a b l m) (g.order_v b m) g.gv₊
+
+  -- THE LAW OF THE GRID FOR `off`
+  pub off_grid : (a b : ℕ) → N.◌<◌ a nu → N.◌<◌ b nv → (x y : ℝ) → In (lu a) (hu a) x → In (lv b) (hv b) y → Size (E a b x y) all
+  off_grid a b l m x y X Y =
+      let first : (y : ℝ) → In (lv q) (hv q) y → Size (E a q x y) (𝟘 + sum (λ a. far_u a q) nu)
+            = λ y Y. along_law nu p lu hu (λ a x. E a q x y) (λ a x. Eu a q x y) (λ a. ju a q) gu 𝟘 g.p_in g.order_u g.next_u (λ a l. g.moves_u a q l g.q_in y Y)
+                (λ a l. g.ju₊ a q l g.q_in) g.gu₊ (λ a l not x X. g.bound_u a q l g.q_in not x y X Y) (λ a l. g.line_u a q l g.q_in y Y) (λ x X. g.nothing x y X Y) own_u g.marks_u a l x X in
+      let second = along_law nv q lv hv (λ b y. E a b x y) (λ b y. Ev a b x y) (λ b. jv a b) gv _ g.q_in g.order_v g.next_v (λ b m. g.moves_v a b l m x X)
+                (λ b m. g.jv₊ a b l m) g.gv₊ (λ b m not y Y. g.bound_v a b l m not x y X Y) (λ b m. g.line_v a b l m x X) first own_v g.marks_v b m y Y in
+      size_more _ _ _ second
+        (join _ _ _ _ _ (sum_plus _ _ nu)
+          (sum_up _ _ nu λ a l. one_term (λ b. far_u a b) nv q (λ b m. far_u₊ a b l m) g.q_in)
+          (one_term (λ a. sum (λ b. far_v a b) nv) nu a (λ a l. sum_low _ nv λ b m. far_v₊ a b l m) l)
+          (sum_same _ _ nu λ a _. sum_plus _ _ nv))
+    where
+      join : (s t z u v : ℝ) → z ≡ u + v → s ≤ u → t ≤ v → all ≡ z → 𝟘 + s + t ≤ all
+      join s t z u v is h k eq = lin (h & k & of_≡ is & of_≡ (sym is) & of_≡ eq & of_≡ (sym eq)) (reify atom) unfold follows in tt

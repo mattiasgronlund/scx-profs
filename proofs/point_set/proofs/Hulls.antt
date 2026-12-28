@@ -8,9 +8,10 @@ from Rattle.alloc.specs.Lists use dedup_onto, repeats
 from Rattle.core.specs.Traits.Iterator use Counting, Lifted, Skips, Steps, YieldsLastBy
 from RattleOwnership.References use RefValue
 from Rattle.point_set.crate.proofs.Chains use
-    Back, Cut, First, From, Pt, Ready, back_start, back_step, cut_more, cut_none, every_all, every_append, first_step, hull_made
+    Back, Cut, First, From, Outline, Pt, Ready, back_start, back_step, cut_more, cut_none, every_all, every_append, first_step, hull_made
+from Rattle.point_set.crate.proofs.Passes use Along, Same, along_step, back_along, same_pop, walked
 from Rattle.point_set.crate.proofs.Walks use skips
-from Rattle.point_set.specs use Every, HullOf, origin, turn
+from Rattle.point_set.specs use AllNumbers, Every, HullOf, InOrder, distinct, hull_of, origin, passed, turn
 from RattleFloats.Ieee use Float, lt
 from native.List use drop, from_ℕ-length, get_elem?, length, length-append, take
 from native.Bridge use from_ℕ
@@ -60,9 +61,10 @@ from_all : (all points l : List Pt) → From all points → From points l → Fr
 from_all all points [] _ _ = tt
 from_all all points (x ∷ l) h (m, g) = (mem_every all points h x m, from_all all points l h g)
 
-hull_of_all : (all points r : List Pt) → From all points → length points ≤ length all → HullOf points r → HullOf all r
-hull_of_all all points r h le (among, size, shape) =
-    (from_all all points r h among, elim size [ | inl few ↦ inl (omega only (few, le)) | inr some_more ↦ inr (omega only (some_more, le)) ], shape)
+hull_of_all : (all points r ordered : List Pt) → From all points → length points ≤ length all → Outline points r
+    → Perm all ordered → (AllNumbers all → InOrder ordered) → r ≡ hull_of (distinct ordered) → HullOf all r
+hull_of_all all points r ordered h le (among, size, shape) moved sorted is =
+    (from_all all points r h among, elim size [ | inl few ↦ inl (omega only (few, le)) | inr some_more ↦ inr (omega only (some_more, le)) ], shape, ordered, moved, sorted, is)
 
 -- The last two points of the hull and the test of the turn at them.
 ready_from : (h seen : List Pt) (a b p : Pt) (t : Float) → seen ≡ h → drop (length seen - 2) seen ≡ a ∷ drop (length seen - 1) seen
@@ -82,28 +84,64 @@ back_walk = Skips (Lifted {ℓ} (YieldsLastBy (λ (x : RefValue Pt). x.now)))
 at_result {ℓ} : (before after : Counting (List Pt)) (r s : Option (RefValue Pt)) → back_walk {ℓ} before r after → r ≡ s → back_walk {ℓ} before s after
 at_result before after r s step is = subst (λ q. back_walk before q after) is step
 
+few_stay : (points : List Pt) → length points < 3 → hull_of points ≡ points
+few_stay [] _ = refl
+few_stay (a ∷ []) _ = refl
+few_stay (a ∷ b ∷ []) _ = refl
+few_stay (a ∷ b ∷ c ∷ rest) few = absurd (omega only few)
+
+-- The last two points of `h` from the two parts that the pattern gives, and a turn that is not to the left.
+two_from : (h seen : List Pt) (a b : Pt) → seen ≡ h → drop (length seen - 2) seen ≡ a ∷ drop (length seen - 1) seen
+    → drop (length seen - 1) seen ≡ b ∷ [] → drop (length h - 2) h ≡ a ∷ b ∷ []
+two_from h seen a b is one two = subst (λ l. drop (length l - 2) l ≡ a ∷ b ∷ []) is (one ∙ ap (λ l. a ∷ l) two)
+
+along_start : (points h rest : List Pt) → h ≡ [] → rest ≡ points → Along 0 points h rest
+along_start points h rest none is = ap (λ l. passed (reverse l) rest) none ∙ ap (passed []) is
+
+low_enough : (points low h0 h rest : List Pt) → Back points low h0 rest → Cut (length low) h0 h → length low - 1 ≤ length h
+low_enough points low h0 h rest (init, z, upper, is0, is_low, _, _, _, _, _, _) (_, _, inl is) =
+    omega only (ap length is, ap length is0, ap length is_low, length-append init (z ∷ upper), length-append init [ z ])
+low_enough points low h0 h rest _ (_, _, inr base) = omega only base
+
+-- The order of the slice is the order of the vector.
+in_order : {points old new sorted : List Pt} → old ≡ points → new ≡ sorted → (AllNumbers old → InOrder new) → AllNumbers points → InOrder sorted
+in_order before after sorts numbers = subst InOrder after (sorts (subst AllNumbers (sym before) numbers))
+
 -- ---- The goals
 
 pub convex_hull-returns-then-len-lt3 {𝓁} : needs.convex_hull-returns-then-len-lt3-goal {𝓁}
 convex_hull-returns-then-len-lt3 known =
     let moved = subst (λ l. Perm l known.borrow-deref_mut.new) known.deref_mut.ensures.before
-      (subst (Perm known.deref_mut.result.old) known.deref_mut.ensures.after known.sort_by.ensures.permutes) in
+      (subst (Perm known.deref_mut.result.old) known.deref_mut.ensures.after known.sort_pairs.ensures.permutes) in
+    let sorted = in_order known.deref_mut.ensures.before known.deref_mut.ensures.after known.sort_pairs.ensures.sorts in
     let (among, size) = left_over _ known.args.pts known.borrow-deref_mut.new moved in
+    let few : length (distinct known.borrow-deref_mut.new) < 3 = grind_qf only (known.dedup.ensures.value, known.len.ensures.value, known.if-len-lt3.is) in
     subst (HullOf known.args.pts) (sym known.dedup.ensures.value)
-      (among, inl size, inl (grind_qf only (known.dedup.ensures.value, known.len.ensures.value, known.if-len-lt3.is)))
+      (among, inl size, inl few, known.borrow-deref_mut.new, moved, sorted, sym (few_stay (distinct known.borrow-deref_mut.new) few))
 
 pub convex_hull-loop-p-init {𝓁} : needs.convex_hull-loop-p-init-goal {𝓁}
 convex_hull-loop-p-init known = record { lower =
-    first_start known.borrow-dedup.new known.with_capacity-hull.result known.into_iter-2.result known.with_capacity-hull.ensures.value
-      (grind_qf only (known.into_iter-2.ensures.value)); }
+    (first_start known.borrow-dedup.new known.with_capacity-hull.result known.into_iter-2.result known.with_capacity-hull.ensures.value
+        (grind_qf only (known.into_iter-2.ensures.value)),
+      along_start known.borrow-dedup.new known.with_capacity-hull.result known.into_iter-2.result known.with_capacity-hull.ensures.value
+        (grind_qf only (known.into_iter-2.ensures.value))); }
 
 pub convex_hull-loop-a-init {𝓁} : needs.convex_hull-loop-a-init-goal {𝓁}
-convex_hull-loop-a-init known = record { lower = cut_none 1 known.loop-p.hull; }
+convex_hull-loop-a-init known = record { lower = (cut_none 1 known.loop-p.hull, refl); }
 
 pub convex_hull-loop-a-preserved {𝓁} : needs.convex_hull-loop-a-preserved-goal {𝓁}
-convex_hull-loop-a-preserved known = record { lower =
-    cut_more 1 known.loop-p.hull known.loop-a.hull known.borrow-pop.new known.loop-a.invariant.lower
-      (grind_qf only (known.if-len-ge2.is, known.index.ensures.value, known.deref.ensures.value)) known.pop.ensures.rest; }
+convex_hull-loop-a-preserved known =
+    let p = known.in-Some-next.field-0.now in
+    let (cut, same) = known.loop-a.invariant.lower in
+    let seen : known.index.result.now ≡ known.loop-a.hull = grind_qf only (known.index.ensures.value, known.deref.ensures.value) in
+    let two : 2 ≤ length known.loop-a.hull = subst (λ l. 2 ≤ length l) seen known.if-len-ge2.is in
+    record { lower =
+      (cut_more 1 known.loop-p.hull known.loop-a.hull known.borrow-pop.new cut two known.pop.ensures.rest,
+        same_pop 0 p known.loop-p.hull known.loop-a.hull known.borrow-pop.new known.element-value.value known.element-value-2.value same (omega only two)
+          (two_from known.loop-a.hull known.index.result.now known.element-value.value known.element-value-2.value seen
+            known.element-value.starts known.element-value-2.starts)
+          (grind_qf only (known.if-turn-gt0.is, known.turn.ensures.value, known.ranges-a.a-length, known.ranges-b.b-length, known.ranges-p.p-length))
+          known.pop.ensures.rest); }
 
 pub convex_hull-loop-p-preserved {𝓁} : needs.convex_hull-loop-p-preserved-goal {𝓁}
 convex_hull-loop-p-preserved known =
@@ -114,16 +152,32 @@ convex_hull-loop-p-preserved known =
       | inl way ↦ ready_from known.loop-a.hull known.index.result.now way.element-value.value way.element-value-2.value p way.turn.result seen
           way.element-value.starts way.element-value-2.starts (grind_qf only (way.turn.ensures.value, way.ranges-a.a-length, way.ranges-b.b-length, known.ranges-p.p-length)) way.if-turn-gt0.is
       | inr way ↦ inl (subst (λ l. length l < 2) seen way.if-len-ge2.is) ] in
-    record { lower = first_step known.borrow-dedup.new known.loop-p.hull known.loop-a.hull known.borrow-next-2.new known.borrow-push.new p
-      (subst (First known.borrow-dedup.new known.loop-p.hull) step known.loop-p.invariant.lower) known.loop-a.invariant.lower ready known.push.ensures.value; }
+    let (first, along) = known.loop-p.invariant.lower in
+    let (cut, same) = known.loop-a.invariant.lower in
+    record { lower =
+      (first_step known.borrow-dedup.new known.loop-p.hull known.loop-a.hull known.borrow-next-2.new known.borrow-push.new p
+          (subst (First known.borrow-dedup.new known.loop-p.hull) step first) cut ready known.push.ensures.value,
+        along_step 0 known.borrow-dedup.new known.loop-p.hull known.loop-a.hull known.borrow-push.new known.borrow-next-2.new p
+          (subst (Along 0 known.borrow-dedup.new known.loop-p.hull) step along) (omega) same (inr ready) known.push.ensures.value); }
 
 pub convex_hull-loop-hull-init {𝓁} : needs.convex_hull-loop-hull-init-goal {𝓁}
-convex_hull-loop-hull-init known = record { lower = cut_none (known.lower.result - 1) known.loop-p-2.hull; }
+convex_hull-loop-hull-init known = record { lower = (cut_none (known.lower.result - 1) known.loop-p-2.hull, refl); }
 
 pub convex_hull-loop-hull-preserved {𝓁} : needs.convex_hull-loop-hull-preserved-goal {𝓁}
-convex_hull-loop-hull-preserved known = record { lower =
-    cut_more (known.lower.result - 1) known.loop-p-2.hull known.loop-hull.hull known.borrow-pop-2.new known.loop-hull.invariant.lower
-      (omega only (known.lower.is, known.loop-hull-test.is, known.len-4.ensures.value)) known.pop-2.ensures.rest; }
+convex_hull-loop-hull-preserved known =
+    let p = known.in-Some-next-2.field-0.now in
+    let (cut, same) = known.loop-hull.invariant.lower in
+    let more : known.lower.result - 1 < length known.loop-hull.hull = omega only (known.lower.is, known.loop-hull-test.is, known.len-4.ensures.value) in
+    let seen : known.index-2.result.now ≡ known.loop-hull.hull = grind_qf only (known.index-2.ensures.value, known.deref-3.ensures.value) in
+    let two : 2 ≤ length known.loop-hull.hull = subst (λ l. 2 ≤ length l) seen known.if-len-ge2-2.is in
+    record { lower =
+      (cut_more (known.lower.result - 1) known.loop-p-2.hull known.loop-hull.hull known.borrow-pop-2.new cut more known.pop-2.ensures.rest,
+        same_pop (known.lower.result - 2) p known.loop-p-2.hull known.loop-hull.hull known.borrow-pop-2.new known.element-value.value known.element-value-2.value same
+          (omega only (more, two))
+          (two_from known.loop-hull.hull known.index-2.result.now known.element-value.value known.element-value-2.value seen
+            known.element-value.starts known.element-value-2.starts)
+          (grind_qf only (known.if-turn-gt0-2.is, known.turn-2.ensures.value, known.ranges-a.a-length, known.ranges-b.b-length, known.ranges-p.p-length))
+          known.pop-2.ensures.rest); }
 
 pub convex_hull-loop-p-2-init {𝓁} : needs.convex_hull-loop-p-2-init-goal {𝓁}
 convex_hull-loop-p-2-init known =
@@ -132,18 +186,23 @@ convex_hull-loop-p-2-init known =
       grind_qf only (known.skip.ensures.value, known.rev.ensures.value, known.iter.ensures.value, known.deref-2.ensures.value) in
     let count : known.skip.result.count ≡ 1 = ap (λ it. it.count) known.skip.ensures.value in
     let ended : known.loop-p.p-iterator ≡ [] = grind_qf only (known.next-2.ensures.value, known.in-None-next.is) in
-    let first = subst (First points known.loop-p.hull) ended known.loop-p.invariant.lower in
+    let first = subst (First points known.loop-p.hull) ended known.loop-p.invariant.lower.0 in
+    let along = subst (Along 0 points known.loop-p.hull) ended known.loop-p.invariant.lower.1 in
+    let large : 3 ≤ length points = omega only (known.if-len-lt3.is, known.len.ensures.value) in
     record { lower = (drop known.skip.result.count (reverse known.skip.result.source), (skips {𝓁} known.skip.result).starts,
       subst (λ n. Back points known.loop-p.hull known.loop-p.hull (drop n (reverse known.skip.result.source))) (sym count)
         (subst (λ l. Back points known.loop-p.hull known.loop-p.hull (drop 1 (reverse l))) (sym source)
-          (back_start points known.loop-p.hull first (omega only (known.if-len-lt3.is, known.len.ensures.value))))); }
+          (back_start points known.loop-p.hull first large)),
+      subst (λ n. Along (length known.loop-p.hull - 1) (reverse points) known.loop-p.hull (drop n (reverse known.skip.result.source))) (sym count)
+        (subst (λ l. Along (length known.loop-p.hull - 1) (reverse points) known.loop-p.hull (drop 1 (reverse l))) (sym source)
+          (back_along points known.loop-p.hull (omega only large) along))); }
 
 pub convex_hull-loop-p-2-preserved {𝓁} : needs.convex_hull-loop-p-2-preserved-goal {𝓁}
 convex_hull-loop-p-2-preserved known =
     let points = known.borrow-dedup.new in
     let low = known.loop-p.hull in
     let p = known.in-Some-next-2.field-0.now in
-    let (rest, has, back) = known.loop-p-2.invariant.lower in
+    let (rest, has, back, along) = known.loop-p-2.invariant.lower in
     let (more, has_more, parts) = (skips {𝓁} known.skip.result).gives known.loop-p-2.p-iterator rest known.in-Some-next-2.field-0 known.borrow-next-3.new has
       (at_result {𝓁} known.loop-p-2.p-iterator known.borrow-next-3.new _ _ known.next-3.ensures.value known.in-Some-next-2.is) in
     let size : known.lower.result - 1 ≡ length low = omega only (known.lower.is, known.len-3.ensures.value) in
@@ -154,22 +213,38 @@ convex_hull-loop-p-2-preserved known =
             (grind_qf only (way.index-2.ensures.value, way.deref-3.ensures.value)) way.element-value.starts way.element-value-2.starts
             (grind_qf only (way.turn-2.ensures.value, way.ranges-a.a-length, way.ranges-b.b-length, known.ranges-p.p-length)) way.if-turn-gt0-2.is)
       | inr (inr way) ↦ inl (omega only (way.loop-hull-test.is, known.len-4.ensures.value, size)) ] in
+    let (cut0, same) = known.loop-hull.invariant.lower in
+    let cut = subst (λ n. Cut n known.loop-p-2.hull known.loop-hull.hull) size cut0 in
+    let here = subst (Back points low known.loop-p-2.hull) parts back in
+    let k = length low - 1 in
+    let place : known.lower.result - 2 ≡ k = omega only size in
+    let stops : (length known.loop-hull.hull < k + 2) ⊎ Ready known.loop-hull.hull p = elim ready [
+      | inl short ↦ inl (omega only short)
+      | inr is ↦ inr is ] in
     record { lower = (more, has_more,
-      back_step points low known.loop-p-2.hull known.loop-hull.hull more known.borrow-push-2.new p (subst (Back points low known.loop-p-2.hull) parts back)
-        (subst (λ n. Cut n known.loop-p-2.hull known.loop-hull.hull) size known.loop-hull.invariant.lower) ready known.push-2.ensures.value); }
+      back_step points low known.loop-p-2.hull known.loop-hull.hull more known.borrow-push-2.new p here cut ready known.push-2.ensures.value,
+      along_step k (reverse points) known.loop-p-2.hull known.loop-hull.hull known.borrow-push-2.new more p
+        (subst (Along k (reverse points) known.loop-p-2.hull) parts along)
+        (low_enough points low known.loop-p-2.hull known.loop-hull.hull (p ∷ more) here cut)
+        (subst (λ n. Same n p known.loop-p-2.hull known.loop-hull.hull) place same) stops known.push-2.ensures.value); }
 
 pub convex_hull-returns {𝓁} : needs.convex_hull-returns-goal {𝓁}
 convex_hull-returns known =
     let points = known.borrow-dedup.new in
     let ended : known.loop-p.p-iterator ≡ [] = grind_qf only (known.next-2.ensures.value, known.in-None-next.is) in
-    let first = subst (First points known.loop-p.hull) ended known.loop-p.invariant.lower in
-    let (rest, has, back) = known.loop-p-2.invariant.lower in
+    let first = subst (First points known.loop-p.hull) ended known.loop-p.invariant.lower.0 in
+    let there = subst (Along 0 points known.loop-p.hull) ended known.loop-p.invariant.lower.1 in
+    let large : 3 ≤ length points = omega only (known.if-len-lt3.is, known.len.ensures.value) in
+    let (rest, has, back, along) = known.loop-p-2.invariant.lower in
     let none = (skips {𝓁} known.skip.result).ends known.loop-p-2.p-iterator rest known.borrow-next-3.new has
       (at_result {𝓁} known.loop-p-2.p-iterator known.borrow-next-3.new _ _ known.next-3.ensures.value known.in-None-next-2.is) in
-    let made = hull_made points known.loop-p.hull known.loop-p-2.hull known.borrow-pop-3.new first
-      (subst (Back points known.loop-p.hull known.loop-p-2.hull) none back) known.pop-3.ensures.rest (omega only (known.if-len-lt3.is, known.len.ensures.value)) in
+    let ends = subst (Back points known.loop-p.hull known.loop-p-2.hull) none back in
+    let made = hull_made points known.loop-p.hull known.loop-p-2.hull known.borrow-pop-3.new first ends known.pop-3.ensures.rest large in
+    let exact = walked points known.loop-p.hull known.loop-p-2.hull known.borrow-pop-3.new large there
+      (subst (Along (length known.loop-p.hull - 1) (reverse points) known.loop-p-2.hull) none along) ends known.pop-3.ensures.rest in
     let moved = subst (λ l. Perm l known.borrow-deref_mut.new) known.deref_mut.ensures.before
-      (subst (Perm known.deref_mut.result.old) known.deref_mut.ensures.after known.sort_by.ensures.permutes) in
+      (subst (Perm known.deref_mut.result.old) known.deref_mut.ensures.after known.sort_pairs.ensures.permutes) in
+    let sorted = in_order known.deref_mut.ensures.before known.deref_mut.ensures.after known.sort_pairs.ensures.sorts in
     let (among, size) = left_over _ known.args.pts known.borrow-deref_mut.new moved in
-    hull_of_all known.args.pts points known.borrow-pop-3.new (subst (From known.args.pts) (sym known.dedup.ensures.value) among)
-      (subst (λ l. length l ≤ length known.args.pts) (sym known.dedup.ensures.value) size) made
+    hull_of_all known.args.pts points known.borrow-pop-3.new known.borrow-deref_mut.new (subst (From known.args.pts) (sym known.dedup.ensures.value) among)
+      (subst (λ l. length l ≤ length known.args.pts) (sym known.dedup.ensures.value) size) made moved sorted (exact ∙ ap hull_of known.dedup.ensures.value)

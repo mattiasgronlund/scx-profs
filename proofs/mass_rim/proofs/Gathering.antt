@@ -1,0 +1,153 @@
+-- The hull of the ranges of the parts, one part after the other.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use Holds
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.specs.Rounded use cmax, cmin
+from Rattle.interval.specs.Shapes use hull_first, hull_second
+from Rattle.interval.types use Ivl
+from Rattle.mass_rim.crate.proofs.Moved use Gathered
+from Rattle.mass_rim.specs.Contracts use HoldsFormula, Tame, near_of
+from Rattle.mass_rim.types use Patch
+from Rattle.vectors.types use Point2
+from RattleFloats.Ieee use Float, fin, inf, is_nan, nan
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite
+from native.List use get_elem?
+from reals.Dedekind use ℝ
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An end that no hull makes finite again
+abbrev pub OpenUp : Float → Type 0
+OpenUp f = (f ≡ inf false) ⊎ T (is_nan f)
+
+abbrev pub OpenDown : Float → Type 0
+OpenDown f = (f ≡ inf true) ⊎ T (is_nan f)
+
+abbrev pub Open : Ivl → Type 0
+Open i = OpenDown i.lo ⊎ OpenUp i.hi
+
+abbrev pub InHull : (formula : Point2 Float → ℝ → ℝ → ℝ) (q : Patch) → Option Ivl → Type 1
+InHull formula q none = (A : Type 0) → A
+InHull formula q (some g) = (x y : ℝ) → Holds q.u x → Holds q.v y → Holds g (formula (near_of q) x y) ⊎ Open g
+
+abbrev pub Gathering : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (g : Option Ivl) (rest : List Patch) → Type 1
+Gathering formula parts g rest = (i : ℕ) (q : Patch) → get_elem? parts i ≡ some q → InHull formula q g ⊎ ((k : ℕ) × (get_elem? rest k ≡ some q))
+
+up_stays : (a b : Float) → OpenUp a → OpenUp (cmax a b)
+up_stays a b (inl is) = subst (λ a. OpenUp (cmax a b)) (sym is) (go b)
+  where
+    go : (b : Float) → OpenUp (cmax (inf false) b)
+    go (fin _ _ _) = inl refl
+    go (inf true) = inl refl
+    go (inf false) = inl refl
+    go (nan _ _ _) = inl refl
+up_stays (nan _ _ _) b (inr is) = inr tt
+up_stays (fin _ _ _) b (inr is) = absurd is
+up_stays (inf _) b (inr is) = absurd is
+
+down_stays : (a b : Float) → OpenDown a → OpenDown (cmin a b)
+down_stays a b (inl is) = subst (λ a. OpenDown (cmin a b)) (sym is) (go b)
+  where
+    go : (b : Float) → OpenDown (cmin (inf true) b)
+    go (fin _ _ _) = inl refl
+    go (inf true) = inl refl
+    go (inf false) = inl refl
+    go (nan _ _ _) = inl refl
+down_stays (nan _ _ _) (fin _ _ _) (inr is) = inr tt
+down_stays (nan _ _ _) (inf _) (inr is) = inr tt
+down_stays (nan _ _ _) (nan _ _ _) (inr is) = inr tt
+down_stays (fin _ _ _) b (inr is) = absurd is
+down_stays (inf _) b (inr is) = absurd is
+
+up_new : (a : Float) → OpenUp (cmax a (inf false))
+up_new (fin _ _ _) = inl refl
+up_new (inf true) = inl refl
+up_new (inf false) = inl refl
+up_new (nan _ _ _) = inr tt
+
+down_new : (a : Float) → OpenDown (cmin a (inf true))
+down_new (fin _ _ _) = inl refl
+down_new (inf true) = inl refl
+down_new (inf false) = inl refl
+down_new (nan _ _ _) = inr tt
+
+pub open_stays : (g r z : Ivl) → Joins g r z → Open g → Open z
+open_stays g r z joins (inl low) = inl (subst OpenDown (sym joins.0) (down_stays _ _ low))
+open_stays g r z joins (inr high) = inr (subst OpenUp (sym joins.1) (up_stays _ _ high))
+
+nan? : (f : Float) → T (is_nan f) ⊎ (T (is_nan f) → ⊥)
+nan? (nan _ _ _) = inl tt
+nan? (fin _ _ _) = inr λ h. h
+nan? (inf _) = inr λ h. h
+
+pub open_new : (g r z : Ivl) → Joins g r z → Tame r → (x : ℝ) → Holds r x → Holds z x ⊎ Open z
+open_new g r z joins (low_, high_) x on = elim (nan? r.lo) [
+    | inl is ↦ inr (inr (subst OpenUp (sym (joins.1 ∙ ap (cmax g.hi) (low_ is))) (up_new g.hi)))
+    | inr number ↦ elim (nan? r.hi) [
+        | inl is ↦ inr (inl (subst OpenDown (sym (joins.0 ∙ ap (cmin g.lo) (high_ is))) (down_new g.lo)))
+        | inr number' ↦ inl (hull_second g r z joins number number' x on)
+      ]
+  ]
+
+not_open : (g : Ivl) → Ordered g.lo g.hi → Open g → ⊥
+not_open g (l, h, _) (inl (inl is)) = subst IsFinite is l
+not_open g (l, h, _) (inl (inr is)) = number g.lo l is
+  where
+    number : (f : Float) → IsFinite f → T (is_nan f) → ⊥
+    number (fin _ _ _) _ h = h
+    number (inf _) h _ = h
+    number (nan _ _ _) h _ = h
+not_open g (l, h, _) (inr (inl is)) = subst IsFinite is h
+not_open g (l, h, _) (inr (inr is)) = number g.hi h is
+  where
+    number : (f : Float) → IsFinite f → T (is_nan f) → ⊥
+    number (fin _ _ _) _ h = h
+    number (inf _) h _ = h
+    number (nan _ _ _) h _ = h
+
+pub gather_start : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (g : Option Ivl) → Gathering formula parts g parts
+gather_start formula parts g i q at = inr (i, at)
+
+-- What `g.map_or(r, |x| x.hull(r))` gives
+abbrev pub Joined : (g : Option Ivl) (r z : Ivl) → Type 0
+Joined none r z = z ≡ r
+Joined (some x) r z = Joins x r z
+
+pub gather_next : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (g : Option Ivl) (now : Patch) (rest : List Patch) (r z : Ivl)
+    → Gathering formula parts g (now ∷ rest) → HoldsFormula (formula (near_of now)) now.u now.v r → Joined g r z
+    → Gathering formula parts (some z) rest
+gather_next formula parts g now rest r z before holds joined i q at = elim (before i q at) [
+    | inl on ↦ inl (keep g joined on)
+    | inr (k, there) ↦ turn k there
+  ]
+  where
+    keep : (g : Option Ivl) → Joined g r z → InHull formula q g → InHull formula q (some z)
+    keep none _ never = λ x y _ _. absurd (never ⊥)
+    keep (some g) joins on = λ x y X Y. elim (on x y X Y) [
+        | inl h ↦ inl (hull_first g r z joins _ h)
+        | inr o ↦ inr (open_stays g r z joins o)
+      ]
+    fresh : (g : Option Ivl) → Joined g r z → InHull formula now (some z)
+    fresh none is = λ x y X Y. inl (subst (λ i. Holds i (formula (near_of now) x y)) (sym is) (holds x y X Y).1)
+    fresh (some g) joins = λ x y X Y. open_new g r z joins (holds x y X Y).0 _ (holds x y X Y).1
+    turn : (k : ℕ) → get_elem? (now ∷ rest) k ≡ some q → InHull formula q (some z) ⊎ ((k : ℕ) × (get_elem? rest k ≡ some q))
+    turn zero there = inl (subst (λ q. InHull formula q (some z)) (some_same there) (fresh g joined))
+      where
+        some_same : some now ≡ some q → now ≡ q
+        some_same is = ap (elim [ some x ↦ x | none ↦ now ]) is
+    turn (suc k) there = inr (k, there)
+
+pub gather_end : (formula : Point2 Float → ℝ → ℝ → ℝ) (parts : List Patch) (g : Ivl) → Gathering formula parts (some g) [] → Ordered g.lo g.hi
+    → Gathered formula parts g
+gather_end formula parts g all fine i q at x y X Y = elim (all i q at) [
+    | inl on ↦ elim (on x y X Y) [ inl h ↦ h | inr o ↦ absurd (not_open g fine o) ]
+    | inr (k, there) ↦ absurd (nothing k there)
+  ]
+  where
+    nothing : (k : ℕ) → get_elem? [] k ≡ some q → ⊥
+    nothing k is = absurd (grind only is)

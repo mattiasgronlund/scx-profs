@@ -1,0 +1,467 @@
+-- How wide the intervals of a reading are.
+--
+-- `Slim i a w`: the ends are in order and from -a to a, and the width is at most w.
+-- `Thin i b e`: the interval holds a number y from -b to b, and both ends are within e of y. Thus the width is at most e + e.
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.interval.specs.Holding use Holds
+from Rattle.affine.specs use first, second, third
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs.Neighbours use Ordered
+from Rattle.interval.types use Ivl
+from Rattle.placement_chain.specs.Contracts use enclosed
+from Rattle.placement_chain.specs.Exact use IsLink, IsLook, Link as ExactLink, Look, answer, size
+from Rattle.placement_chain.specs.Fits use Sized, SizedV, reach
+from Rattle.placement_chain.specs.Holding use HoldsColumns, HoldsLink, HoldsLook, HoldsTurned, Within
+from Rattle.placement_chain.specs.Reading use Modest
+from Rattle.placement_chain.specs.Usual use IsOnAxis, IsUsual, MeasureFits
+from Rattle.placement_chain.specs.Space use Motion, Rigid, V, cross, dot, minus
+from Rattle.placement_chain.specs.Statement use In, Points
+from Rattle.placement_chain.specs.Whole use all_whole
+from Rattle.placement_chain.types use Base, Chain, Link, Measure, Moved, Question, Reading, Ready, Seen, Sight, Step, Turned
+from Rattle.trig.specs.Limits use sine_error
+from Rattle.triangle.specs.Lemmas.WidthVectors use Near
+from Rattle.vectors.specs use FiniteV
+from Rattle.vectors.specs.Lemmas.Near use Small, exact, whole
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use IsFinite, val
+from reals.Analysis.Trig use sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, 𝟘 as 𝟘ᵣ, 𝟙 as one, ◌+◌ as ◌+ᵣ◌, ◌*◌ as ◌*ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from Prim.Native.Nat use ◌+◌ as ◌+ₙ◌
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from native.List use length
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none as None, some as Some
+from std.Path use ◌≡◌
+
+abbrev pub Slim : Ivl → ℚ → ℚ → Type 0
+Slim i a w = Sized i a × (val i.hi - val i.lo ≤ w)
+
+abbrev pub SlimV : Vec3 Ivl → ℚ → ℚ → Type 0
+SlimV v a w = Slim v.x a w × Slim v.y a w × Slim v.z a w
+
+abbrev pub SlimT : Turned → ℚ → ℚ → Type 0
+SlimT t a w = SlimV t.x a w × SlimV t.y a w × SlimV t.z a w
+
+abbrev pub Thin : Ivl → ℚ → ℚ → Type 0
+Thin i b e = (y : ℚ) × (abs y ≤ b) × Near i y e
+
+abbrev pub ThinV : Vec3 Ivl → ℚ → ℚ → Type 0
+ThinV v b e = Thin v.x b e × Thin v.y b e × Thin v.z b e
+
+-- ---- An axis
+
+-- The width of each entry of an axis that is not along x, y or z
+abbrev pub axis_width : ℚ
+axis_width = 8 // (10 ^ 15)
+
+-- The axis along x, y or z has the exact entries 0, 1 and -1. Each other axis with coordinates of at most 2^497 has narrow entries.
+abbrev pub AxisSlim : Vec3 Float → Vec3 Ivl → Type 0
+AxisSlim v r = FiniteV v → (IsOnAxis v → SlimV r 𝟙 𝟘) × (IsUsual v → SlimV r 𝟙 axis_width)
+
+-- ---- A fixed placement
+
+-- The images of the axes are unit vectors and square to each other within ε.
+abbrev pub IsRigidWithin : ℚ → (x y z : Vec3 Float) → Type 0
+IsRigidWithin ε x y z =
+    (Small (whole x - 𝟙) ε × Small (whole y - 𝟙) ε × Small (whole z - 𝟙) ε)
+    × (Small (exact x y) ε × Small (exact y z) ε × Small (exact z x) ε)
+
+-- Half the width of the entries of the prepared matrix. Each entry gets the sum of three of the six errors, and the part of
+-- the rounding is at most 2^-46 = 1.4e-14.
+abbrev pub fixed_part : ℚ → ℚ
+fixed_part ε = 1 // (2 ^ 46) + nat 3 * ε
+
+abbrev pub NearestNarrow : (x y z : Vec3 Float) → Turned → Type 0
+NearestNarrow x y z t = FiniteV x → FiniteV y → FiniteV z → (ε : ℚ) → ε ≤ 1 // 1000 → IsRigidWithin ε x y z
+    → SlimT t 𝟙 (fixed_part ε + fixed_part ε)
+
+-- ---- The prepared links of `Chain::new`
+
+-- The width of each entry of a prepared link. A matrix with only 0, 1 and -1, and an axis along x, y or z, stay exact.
+-- The translation has no change.
+abbrev pub LinkSlim : Link → Ready → Type 0
+LinkSlim (Link.Fixed p) (Ready.Fixed t b) =
+    (all_whole (first p) (second p) (third p) ≡ true → SlimT t 𝟙 𝟘)
+    × ((ε : ℚ) → ε ≤ 1 // 1000 → IsRigidWithin ε (first p) (second p) (third p) → SlimT t 𝟙 (fixed_part ε + fixed_part ε))
+    × (b ≡ enclosed p.shift)
+LinkSlim (Link.Shift v i) (Ready.Shift k j) = (IsOnAxis v → SlimV k 𝟙 𝟘) × (IsUsual v → SlimV k 𝟙 axis_width) × (j ≡ i)
+LinkSlim (Link.Turn v i) (Ready.Turn k j) = (IsOnAxis v → SlimV k 𝟙 𝟘) × (IsUsual v → SlimV k 𝟙 axis_width) × (j ≡ i)
+LinkSlim _ _ = ⊥
+
+-- ---- One link
+
+-- `τ` limits half the width of each entry of a turn and of an axis.
+abbrev pub Fine : ℚ → Type 0
+Fine τ = (1 // (2 ^ 45) ≤ τ) × (τ ≤ 1 // 400)
+
+-- Half the width of the entries of a turn, for an axis of the width δ, and a sine and a cosine of the width s
+abbrev pub turn_part : ℚ → ℚ → ℚ
+turn_part δ s = 1 // (2 ^ 45) + nat 3 * δ + nat 2 * s
+
+abbrev pub TurnNarrow : (k : Vec3 Ivl) (sin cos : Ivl) → Turned → Type 1
+TurnNarrow k sin cos t = (δ w : ℚ) → 𝟘 ≤ δ → 𝟘 ≤ w → δ ≤ 𝟙 → w ≤ 𝟙 → SlimV k 𝟙 δ → Slim sin 𝟙 w → Slim cos 𝟙 w
+    → (a : V) (s c : ℝ) → dot a a ≡ one → s *ᵣ s +ᵣ c *ᵣ c ≡ one → Within k a → Holds sin s → Holds cos c
+    → SlimT t 𝟙 (turn_part δ w + turn_part δ w)
+
+-- The rows of a rigid motion have the length 1. Thus the sizes of the three numbers of a row have a sum of at most 7/4, and a
+-- turn makes an error at most 7/4 times as large.
+abbrev pub row_part : (τ b e : ℚ) → ℚ
+row_part τ b e = 703 // 400 * e + nat 3 * (τ * b) + 12 // (10 ^ 15) * b
+
+abbrev pub SpinNarrow : Turned → (v r : Vec3 Ivl) → Type 1
+SpinNarrow t v r = (m : Motion) (τ b e : ℚ) → Rigid m → HoldsColumns t m → Fine τ → 𝟙 ≤ b → b ≤ nat (2 ^ 900) → 𝟘 ≤ e → e ≤ b
+    → SlimT t 𝟙 (τ + τ) → ThinV v b e → ThinV r (7 // 4 * b) (row_part τ b e)
+
+-- The numbers of a prepared link. W limits the translations and the inputs of the shifts. An angle has no common limit: M limits
+-- the angle of this link, δ is the width of its axis, and ω is the width of the angle. For the values of `effects`, ω is 0.
+abbrev pub LinkFine : (τ W : ℚ) → List Ivl → Ready → Type 0
+LinkFine τ W inputs (Ready.Fixed t b) = SlimT t 𝟙 (τ + τ) × SlimV b W (τ * W)
+LinkFine τ W inputs (Ready.Shift k i) = SlimV k 𝟙 (τ + τ) × ((r : Ivl) × HasAt inputs i r × Slim r W (τ * W))
+LinkFine τ W inputs (Ready.Turn k i) = (M : ℚ) × (δ : ℚ) × (ω : ℚ) × (𝟘 ≤ M) × (𝟘 ≤ δ) × (𝟘 ≤ ω) × (turn_part δ (ω + sine_error M) ≤ τ)
+    × SlimV k 𝟙 δ × ((r : Ivl) × HasAt inputs i r × Slim r M ω)
+
+abbrev pub AllFine : (τ W : ℚ) → List Ivl → List Ready → Type 0
+AllFine τ W inputs [] = Unit
+AllFine τ W inputs (r ∷ rs) = LinkFine τ W inputs r × AllFine τ W inputs rs
+
+abbrev pub TurnFine : ℚ → Option Turned → Type 0
+TurnFine τ None = Unit
+TurnFine τ (Some t) = SlimT t 𝟙 (τ + τ)
+
+abbrev pub ShiftFine : (τ W : ℚ) → Option (Vec3 Ivl) → Type 0
+ShiftFine τ W None = Unit
+ShiftFine τ W (Some s) = ThinV s W (nat 2 * (τ * W))
+
+abbrev pub AxisFine : ℚ → Moved → Type 0
+AxisFine τ Moved.Not = Unit
+AxisFine τ (Moved.Along k _) = SlimV k 𝟙 (τ + τ)
+AxisFine τ (Moved.About k _) = SlimV k 𝟙 (τ + τ)
+
+-- A link makes the limit b of the point at most 2 times as large, and the error e at most 2 e + 4 τ b.
+abbrev pub step_part : (τ b e : ℚ) → ℚ
+step_part τ b e = nat 2 * e + nat 4 * (τ * b)
+
+abbrev pub StepNarrow : Ready → List Ivl → (after : Vec3 Ivl) → Step → Type 1
+StepNarrow ready inputs after r = (n : ℕ) (l : ExactLink) (x : Points) (τ W b e : ℚ) → HoldsLink ready l → IsLink n l → In inputs x
+    → Fine τ → 𝟙 ≤ W → nat 4 * W ≤ b → b ≤ nat (2 ^ 900) → 𝟘 ≤ e → e ≤ b → LinkFine τ W inputs ready → ThinV after b e
+    → ThinV r.before (nat 2 * b) (step_part τ b e) × TurnFine τ r.turn × ShiftFine τ W r.shift × AxisFine τ r.moved
+
+-- ---- An angle
+
+-- `w` limits the sum of the widths of the sine and of the cosine. No box of a point (cosine, sine) of the unit circle is nearer to the
+-- origin than 1 - w. For a small w, the angle is then at most w / (1 - w) wide, plus the roundings. For a large w, the clip to
+-- [0, PI] gives the limit. There is no condition for an angle near 0 or near pi: for a cosine below 0, the program turns the box by a half
+-- turn, and `atan2` gets a cosine above 0. The low end of the sine is not below 0, as for a length.
+abbrev pub AngleNarrow : (sin cos : Ivl) → Ivl → Type 1
+AngleNarrow sin cos r = (s c : ℝ) → s *ᵣ s +ᵣ c *ᵣ c ≡ one → Holds sin s → Holds cos c → Ordered sin.lo sin.hi → Ordered cos.lo cos.hi → 𝟘 ≤ val sin.lo
+    → (w : ℚ) → (val cos.hi - val cos.lo) + (val sin.hi - val sin.lo) ≤ w → val r.hi - val r.lo ≤ 17 // 4 * w + 1 // (2 ^ 45)
+
+-- ---- What a measure sees
+
+-- The measures `Along` and `Distance` start at the origin, which is exact. The point of `AxisOffset` is also exact. The two directions
+-- of `Angle` are unit vectors.
+abbrev pub SightFine : (τ W : ℚ) → Sight → Type 0
+SightFine τ W (Sight.Along s d) = ThinV s 𝟘 𝟘 × SlimV d 𝟙 (τ + τ)
+SightFine τ W (Sight.Distance s) = ThinV s 𝟘 𝟘
+SightFine τ W (Sight.AxisOffset o d) = ThinV o W 𝟘 × SlimV d 𝟙 (τ + τ)
+SightFine τ W (Sight.Angle s) = SlimV s 𝟙 (τ + τ)
+
+-- The width of the value, for a point with the limit b and the error e. For `Angle`, the point is the second direction, and the limit is
+-- in radians.
+abbrev pub value_width : Sight → (τ b e : ℚ) → ℚ
+value_width (Sight.Along _ _) τ b e = nat 4 * e + nat 8 * (τ * b)
+value_width (Sight.Distance _) τ b e = nat 12 * e + nat 2 * (τ * b)
+value_width (Sight.AxisOffset _ _) τ b e = nat 18 * e + nat 54 * (τ * b)
+value_width (Sight.Angle _) τ b e = nat 90 * e + nat 180 * (τ * b)
+
+-- The same limits by the measure
+abbrev pub measure_width : Measure → (τ b e : ℚ) → ℚ
+measure_width (Measure.Along _) τ b e = nat 4 * e + nat 8 * (τ * b)
+measure_width Measure.Distance τ b e = nat 12 * e + nat 2 * (τ * b)
+measure_width (Measure.AxisOffset _ _ _) τ b e = nat 18 * e + nat 54 * (τ * b)
+measure_width (Measure.Angle _ _) τ b e = nat 90 * e + nat 180 * (τ * b)
+
+-- What `Angle` sees is a direction: the box holds a unit vector. The other measures see a point, and have no such condition.
+abbrev pub HasUnitEnd : Sight → Vec3 Ivl → Type 1
+HasUnitEnd (Sight.Angle _) end = (x : V) × Within end x × (dot x x ≡ one)
+HasUnitEnd _ _ = Unit {1}
+
+abbrev pub SeenNarrow : Sight → (end : Vec3 Ivl) → Seen → Type 1
+SeenNarrow sight end seen = (look : Look) (τ W b e : ℚ) → HoldsLook sight look → IsLook look → Fine τ → 𝟙 ≤ W → nat 4 * W ≤ b
+    → b ≤ nat (2 ^ 482) → 𝟘 ≤ e → e ≤ b → SightFine τ W sight → ThinV end b e → HasUnitEnd sight end
+    → IsFinite seen.value.lo × IsFinite seen.value.hi × (val seen.value.hi - val seen.value.lo ≤ value_width sight τ b e)
+
+-- The question of a usual measure is narrow for each W from three times the numbers of the measure. `Along`, `Distance` and `Angle`
+-- have no place, thus no such numbers.
+abbrev pub QuestionFine : (τ W : ℚ) → Measure → Question → Type 0
+QuestionFine τ W m q = SightFine τ W q.sight × ThinV q.followed (nat 4 * W) (nat 8 * (τ * W))
+    × ((τ b e : ℚ) → value_width q.sight τ b e ≡ measure_width m τ b e)
+
+abbrev pub QuestionNarrow : Measure → Question → Type 0
+QuestionNarrow (Measure.Along v) q = (τ W : ℚ) → Fine τ → 𝟙 ≤ W → IsUsual v → QuestionFine τ W (Measure.Along v) q
+QuestionNarrow Measure.Distance q = (τ W : ℚ) → Fine τ → 𝟙 ≤ W → QuestionFine τ W Measure.Distance q
+QuestionNarrow (Measure.Angle end start) q = (τ W : ℚ) → Fine τ → 𝟙 ≤ W → IsUsual end → IsUsual start → QuestionFine τ W (Measure.Angle end start) q
+QuestionNarrow (Measure.AxisOffset end station start) q = (τ W M : ℚ) → Fine τ → 𝟙 ≤ W → W ≤ nat (2 ^ 900) → nat 3 * M ≤ W
+    → MeasureFits M (Measure.AxisOffset end station start) → QuestionFine τ W (Measure.AxisOffset end station start) q
+
+-- ---- The chain
+
+abbrev pub doubled : ℕ → ℚ
+doubled zero = nat 4
+doubled (suc n) = nat 2 * doubled n
+
+abbrev pub count : ℕ → ℚ
+count zero = 𝟙
+count (suc n) = count n + 𝟙
+
+-- The limit of the point after k links, and its error
+abbrev pub size_at : (W : ℚ) → ℕ → ℚ
+size_at W k = doubled k * W
+
+abbrev pub error_at : (τ W : ℚ) → ℕ → ℚ
+error_at τ W k = nat 2 * (count k * (τ * size_at W k))
+
+-- The numbers of the box, of the chain and of the question are narrow.
+pub record Slender (c : Chain) (q : Question) (box : List Ivl) : Type 1 where
+  pub modest : Modest c q box
+  pub W : ℚ
+  pub τ : ℚ
+  pub fine : Fine τ
+  pub some : 𝟙 ≤ W
+  pub small : size_at W (length c.ready) ≤ nat (2 ^ 482)
+  pub short : nat 2 * (count (length c.ready) * τ) ≤ 𝟙
+  pub links_fine : AllFine τ W box c.ready
+  pub sight_fine : SightFine τ W q.sight
+  pub end_fine : ThinV q.followed (size_at W 0) (error_at τ W 0)
+
+-- The end of each step, from the last link of the chain
+abbrev pub StepsFine : (τ W : ℚ) → List Step → Vec3 Ivl → Type 0
+StepsFine τ W [] end = ThinV end (size_at W 0) (error_at τ W 0)
+StepsFine τ W (s ∷ ss) end = ThinV end (size_at W (suc (length ss))) (error_at τ W (suc (length ss)))
+    × (end ≡ s.before) × (TurnFine τ s.turn × ShiftFine τ W s.shift × AxisFine τ s.moved) × StepsFine τ W ss s.after
+
+-- The first loop. `left` are the links that have no step yet.
+abbrev pub Thinning : Chain → Question → List Ivl → (left : List Ready) → List Step → Vec3 Ivl → Type 1
+Thinning c q box left steps end = (p : Slender c q box) → (length steps +ₙ length left ≡ length c.ready) × StepsFine p.τ p.W steps end
+
+-- The second loop only makes the value narrower.
+abbrev pub width_at : (c : Chain) (q : Question) (τ W : ℚ) → ℚ
+width_at c q τ W = value_width q.sight τ (size_at W (length c.ready)) (error_at τ W (length c.ready))
+
+abbrev pub ReadingNarrow : Chain → Question → List Ivl → Reading → Type 1
+ReadingNarrow c q box r = (p : Slender c q box) → val r.value.hi - val r.value.lo ≤ width_at c q p.τ p.W
+
+-- ---- The effects, for the measure `Along`
+
+-- Half the width of `triple`, for a gradient with the limit p and the error h, and a point with the limit b and the error e
+abbrev pub triple_part : (τ p h b e : ℚ) → ℚ
+triple_part τ p h b e = nat 13 * (p * e + h * b) + nat 15 * (τ * (p * b))
+
+abbrev pub TripleNarrow : (g axis v : Vec3 Ivl) → Ivl → Type 0
+TripleNarrow g axis v r = (τ p h b e : ℚ) → Fine τ → 𝟙 ≤ p → 𝟙 ≤ b → p * b ≤ nat (2 ^ 900) → 𝟘 ≤ h → h ≤ p → 𝟘 ≤ e → e ≤ b
+    → ThinV g p h → SlimV axis 𝟙 (τ + τ) → ThinV v b e → Slim r (nat 28 * (p * b)) (triple_part τ p h b e + triple_part τ p h b e)
+
+abbrev pub RateNarrow : Seen → (axis end : Vec3 Ivl) → Ivl → Type 0
+RateNarrow seen axis end r = seen.hinge ≡ None → seen.base ≡ None → TripleNarrow seen.gradient axis end r
+
+-- The unit vector of a box, with the centre (X, Y, Z), the size b and the error e. `M` is a lower limit of the square of the
+-- length of the centre. Half the width of each entry is at most h = 10 b e / M: a short vector has a wide unit vector.
+-- The error is not below the rounding errors, and h is at most 1/10.
+abbrev pub UnitNarrow : (v r : Vec3 Ivl) → Type 0
+UnitNarrow v r = (X Y Z b e M h q : ℚ) → SizedV v q → 1 // (2 ^ 10) ≤ b → b ≤ nat (2 ^ 486) → 1 // (2 ^ 46) * b ≤ e → e ≤ b
+    → (abs X ≤ b) × Near v.x X e → (abs Y ≤ b) × Near v.y Y e → (abs Z ≤ b) × Near v.z Z e
+    → 𝟘 ≤ M → M ≤ X * X + Y * Y + Z * Z → nat 10 * (b * e) ≤ h * M → 𝟘 ≤ h → h ≤ 1 // 10 → SlimV r 𝟙 (h + h)
+
+-- What `Distance` sees. The gradient is the unit vector from the start to the end. L is a lower limit of the exact length: half the
+-- width of each entry is at most h = 69 e / L.
+-- What `AxisOffset` sees. The gradient is the unit vector from the axis to the end. L is a lower limit of the exact offset, and f is the
+-- error of the direction: half the width of each entry is at most 2 h, for h = (149 e + 198 f b) / L.
+-- What `Angle` sees. The hinge n is the unit vector along start x end. L is a lower limit of the exact sine, and f is the error of the
+-- start: half the width of each entry is at most h = (57 e + 110 f b) / L. Near 0 and near pi, the box of n is wide.
+abbrev pub SeenStraight : Sight → (end : Vec3 Ivl) → Seen → Type 1
+SeenStraight (Sight.Distance start) end seen = (seen.hinge ≡ None) × (seen.base ≡ Some (record { place = start; pull = seen.gradient }))
+    × ((w s : V) (L b e h : ℚ) → Within end w → Within start s → 1 // (2 ^ 10) ≤ L → rat L ≤ᵣ size (minus w s) → 𝟙 ≤ b → b ≤ nat (2 ^ 483) → 3 // (2 ^ 46) * b ≤ e → nat 2 * e ≤ b
+      → ThinV end b e → ThinV start b e → nat 69 * e ≤ h * L → 𝟘 ≤ h → h ≤ 1 // 10 → SlimV seen.gradient 𝟙 (h + h))
+SeenStraight (Sight.AxisOffset start direction) end seen = (seen.hinge ≡ None) × ((place : Vec3 Ivl) × (seen.base ≡ Some (record { place = place; pull = seen.gradient })))
+    × ((w s d : V) (L b e p f h : ℚ) → Within end w → Within start s → Within direction d → dot d d ≡ one → 1 // (2 ^ 10) ≤ L → rat L ≤ᵣ size (cross (minus w s) d)
+      → 𝟙 ≤ b → b ≤ nat (2 ^ 482) → 3 // (2 ^ 46) * b ≤ e → nat 2 * e ≤ b → Fine f
+      → ThinV end b e → ThinV start b e → ThinV direction p f → nat 149 * e + nat 198 * (f * b) ≤ h * L → 𝟘 ≤ h → h ≤ 1 // 10 → ThinV seen.gradient (nat 2) (nat 2 * h))
+SeenStraight (Sight.Angle start) end seen = (n : Vec3 Ivl) × (seen.hinge ≡ Some n)
+    × ((w s : V) (L b e p f h : ℚ) → Within end w → Within start s → dot s s ≡ one → 1 // (2 ^ 10) ≤ L → rat L ≤ᵣ size (cross s w)
+      → 𝟙 ≤ b → b ≤ nat (2 ^ 482) → 𝟘 ≤ e → e ≤ b → Fine f
+      → ThinV end b e → ThinV start p f → nat 57 * e + nat 110 * (f * b) ≤ h * L → 𝟘 ≤ h → h ≤ 1 // 10 → SlimV n 𝟙 (h + h))
+SeenStraight (Sight.Along _ _) _ _ = Unit
+
+-- The effect of a turn, for a measure with a normal vector: the effect is a part of the product of the normal and the axis. This product
+-- has no point, thus its width does not depend on the size of the point.
+abbrev pub HingeNarrow : Seen → (axis : Vec3 Ivl) → Ivl → Type 0
+HingeNarrow seen axis r = (n : Vec3 Ivl) → seen.hinge ≡ Some n → Ordered r.lo r.hi → (τ h : ℚ) → Fine τ → 𝟘 ≤ h → h ≤ 𝟙 → SlimV n 𝟙 (h + h) → SlimV axis 𝟙 (τ + τ)
+    → Slim r (nat 28) (nat 26 * h + nat 30 * τ)
+
+-- The effect of a turn, for a measure with a second point: the effect is a part of the first triple product.
+abbrev pub BaseNarrow : Seen → (axis end : Vec3 Ivl) → Ivl → Type 0
+BaseNarrow seen axis end r = (B : Base) → seen.hinge ≡ None → seen.base ≡ Some B → Ordered r.lo r.hi → (τ p h b e : ℚ) → Fine τ → 𝟙 ≤ p → 𝟙 ≤ b
+    → p * b ≤ nat (2 ^ 900) → 𝟘 ≤ h → h ≤ p → 𝟘 ≤ e → e ≤ b → ThinV seen.gradient p h → SlimV axis 𝟙 (τ + τ) → ThinV end b e
+    → Slim r (nat 28 * (p * b)) (triple_part τ p h b e + triple_part τ p h b e)
+
+-- Each column of a turn holds a unit vector. Thus the limit of `row_part` is also correct for the way back.
+abbrev pub UndoNarrow : Turned → (v r : Vec3 Ivl) → Type 1
+UndoNarrow t v r = SpinNarrow t v r
+
+-- A step back makes the limit p of a direction at most 2 times as large, and the error h at most 2 h + 4 τ p.
+abbrev pub DirectionBack : Step → (direction r : Vec3 Ivl) → Type 1
+DirectionBack step direction r = (m : Motion) (τ p h : ℚ) → Rigid m → HoldsTurned step.turn m → TurnFine τ step.turn → Fine τ → 𝟙 ≤ p → p ≤ nat (2 ^ 900) → 𝟘 ≤ h → h ≤ p
+      → ThinV direction p h → ThinV r (nat 2 * p) (step_part τ p h)
+
+abbrev pub PlaceBack : Step → (start r : Vec3 Ivl) → Type 1
+PlaceBack step start r = (m : Motion) (τ W b e : ℚ) → Rigid m → HoldsTurned step.turn m → TurnFine τ step.turn → ShiftFine τ W step.shift → Fine τ → 𝟙 ≤ W → nat 8 * W ≤ b
+      → b ≤ nat (2 ^ 890) → 𝟘 ≤ e → e ≤ b → ThinV start b e → ThinV r (nat 2 * b) (nat 2 * e + nat 6 * (τ * b))
+
+abbrev pub ThroughNarrow : Sight → Step → Sight → Type 1
+ThroughNarrow (Sight.Along start direction) step r = (s d : Vec3 Ivl) × (r ≡ Sight.Along s d) × DirectionBack step direction d
+ThroughNarrow (Sight.Distance start) step r = (s : Vec3 Ivl) × (r ≡ Sight.Distance s) × PlaceBack step start s
+ThroughNarrow (Sight.AxisOffset start direction) step r = (s d : Vec3 Ivl) × (r ≡ Sight.AxisOffset s d) × PlaceBack step start s × DirectionBack step direction d
+ThroughNarrow (Sight.Angle start) step r = (s : Vec3 Ivl) × (r ≡ Sight.Angle s) × DirectionBack step start s
+
+abbrev pub bend : ℕ → ℚ
+bend zero = 𝟙
+bend (suc n) = nat 2 * bend n
+
+-- The error of the direction after j links
+abbrev pub bend_error : (τ : ℚ) → ℕ → ℚ
+bend_error τ j = nat 2 * (count j * (τ * bend j))
+
+-- The limit of the size and of the width of the part of one link, for n links: N is n + 1, and b is the limit of the point.
+abbrev pub share_width : (τ : ℚ) (N b : ℚ) → ℚ
+share_width τ N b = nat 135 * (N * (τ * b))
+
+-- Each sum after j links
+abbrev pub SumsSlim : (τ N b : ℚ) → ℕ → List Ivl → Type 0
+SumsSlim τ N b j sums = (i : ℕ) (r : Ivl) → HasAt sums i r → Slim r (count j * (nat 29 * b)) (count j * share_width τ N b)
+
+-- The second loop, for the measure `Along`: `left` are the steps that are not passed, and j links are passed.
+abbrev pub Gathering : Chain → Question → List Ivl → (left : List Step) → Sight → Seen → List Ivl → Type 1
+Gathering c q box left sight seen sums = (p : Slender c q box) → (start direction : Vec3 Ivl) → q.sight ≡ Sight.Along start direction
+    → (s d end : Vec3 Ivl) × (j : ℕ) × (sight ≡ Sight.Along s d) × (seen.gradient ≡ d) × (seen.hinge ≡ None) × (seen.base ≡ None)
+      × (j +ₙ length left ≡ length c.ready) × ThinV d (bend j) (bend_error p.τ j) × StepsFine p.τ p.W left end
+      × SumsSlim p.τ (count (length c.ready)) (size_at p.W (length c.ready)) j sums
+
+-- For n links, each effect of `Along` has at most the width 135 (n + 1)^2 τ b, with b = 2^(n + 2) W.
+abbrev pub effect_width : (τ W : ℚ) → ℕ → ℚ
+effect_width τ W n = nat 135 * (count n * (count n * (τ * size_at W n)))
+
+abbrev pub ReadingGathers : Chain → Question → List Ivl → Reading → Type 1
+ReadingGathers c q box r = (p : Slender c q box) → (start direction : Vec3 Ivl) → q.sight ≡ Sight.Along start direction
+    → (i : ℕ) (e : Ivl) → HasAt r.by_input i e → val e.hi - val e.lo ≤ effect_width p.τ p.W (length c.ready)
+
+-- ---- The effects, for the measure `Distance`
+
+-- The error of the start after j links
+abbrev pub start_error : (τ W : ℚ) → ℕ → ℚ
+start_error τ W j = nat 3 * (count j * (τ * size_at W (suc j)))
+
+-- An exact point in the box, with a length of at most c
+abbrev pub HasPoint : Vec3 Ivl → ℚ → Type 1
+HasPoint v c = (w : V) × Within v w × ((𝟘ᵣ {R = ℝ} ≤ᵣ rat c) × (dot w w ≤ᵣ rat c *ᵣ rat c))
+
+-- b limits each coordinate of each point, for a chain of n links. There are two such limits:
+--   B = 2^(n + 2) W. Each link makes the limit of the box 2 times as large.
+--   2 (n + 4) W, if 48 (n + 1) τ 2^n is at most 1. A turn keeps the length of an exact point, and a shift adds at most 2 W to it. The
+--   box is as large as this length and its error.
+abbrev pub IsRoom : (τ W : ℚ) (n : ℕ) (b : ℚ) → Type 0
+IsRoom τ W n b = (b ≤ nat (2 ^ 482)) × ((size_at W n ≤ b) ⊎ ((nat 48 * (count n * (τ * bend n)) ≤ 𝟙) × (nat 2 * ((count n + nat 3) * W) ≤ b)))
+
+-- L is a lower limit of the exact length of a chain of n links with the size B, and it is at least 2^-10. Then h is a limit of half the
+-- width of each entry of the gradient. The conditions: 6 (n + 1) τ is at most 1, h is at least 414 (n + 1) τ B / L, and h is at most 1/10.
+abbrev pub LongEnough : (τ : ℚ) (n : ℕ) (B L h : ℚ) → Type 0
+LongEnough τ n B L h = (1 // (2 ^ 10) ≤ L) × (nat 6 * (count n * τ) ≤ 𝟙) × (nat 414 * (count n * (τ * B)) ≤ h * L) × (𝟘 ≤ h) × (h ≤ 1 // 10)
+
+-- Each sum after j links, for the measure `Angle`
+abbrev pub span_width : (τ N b h : ℚ) → ℚ
+span_width τ N b h = share_width τ N b + nat 27 * (h * b)
+
+abbrev pub SumsSpan : (τ N b h : ℚ) → ℕ → List Ivl → Type 0
+SumsSpan τ N b h j sums = (i : ℕ) (r : Ivl) → HasAt sums i r → Slim r (count j * (nat 29 * b)) (count j * span_width τ N b h)
+
+-- The limit of the width of the part of one link: b is the limit of the points, and the error of each point is at most 2 N τ B.
+abbrev pub room_width : (τ N B b h : ℚ) → ℚ
+room_width τ N B b h = nat 31 * (N * (τ * b)) + nat 52 * (N * (τ * B)) + nat 26 * (h * b)
+
+abbrev pub SumsRoom : (τ N B b h : ℚ) → ℕ → List Ivl → Type 0
+SumsRoom τ N B b h j sums = (i : ℕ) (r : Ivl) → HasAt sums i r → Slim r (count j * (nat 29 * b)) (count j * room_width τ N B b h)
+
+-- The exact result at the point of the condition
+abbrev pub exact_at : {c : Chain} {q : Question} {box : List Ivl} → Modest c q box → ℝ
+exact_at m = answer m.look m.links m.e m.point
+
+-- The second loop, for the measure `Distance`: `left` are the steps that are not passed, and j links are passed.
+abbrev pub Spanning : Chain → Question → List Ivl → (left : List Step) → Sight → Seen → List Ivl → Type 1
+Spanning c q box left sight seen sums = (p : Slender c q box) → (start : Vec3 Ivl) → q.sight ≡ Sight.Distance start
+    → (b L h : ℚ) → IsRoom p.τ p.W (length c.ready) b → rat L ≤ᵣ exact_at p.modest → LongEnough p.τ (length c.ready) (size_at p.W (length c.ready)) L h
+    → (s end : Vec3 Ivl) × (j : ℕ) × (sight ≡ Sight.Distance s) × (seen.hinge ≡ None) × (seen.base ≡ Some (record { place = s; pull = seen.gradient }))
+      × (j +ₙ length left ≡ length c.ready) × ThinV s (size_at p.W (suc j)) (start_error p.τ p.W j) × SlimV seen.gradient 𝟙 (h + h) × StepsFine p.τ p.W left end
+      × SumsRoom p.τ (count (length c.ready)) (size_at p.W (length c.ready)) b h j sums
+
+-- For n links, each effect of `Distance` has at most the width (n + 1)^2 τ (31 b + 52 B) + 26 (n + 1) h b, with B = 2^(n + 2) W.
+abbrev pub far_effect_width : (τ W b h : ℚ) → ℕ → ℚ
+far_effect_width τ W b h n = count n * room_width τ (count n) (size_at W n) b h
+
+abbrev pub ReadingSpans : Chain → Question → List Ivl → Reading → Type 1
+ReadingSpans c q box r = (p : Slender c q box) → (start : Vec3 Ivl) → q.sight ≡ Sight.Distance start
+    → (b L h : ℚ) → IsRoom p.τ p.W (length c.ready) b → rat L ≤ᵣ exact_at p.modest → LongEnough p.τ (length c.ready) (size_at p.W (length c.ready)) L h
+    → (i : ℕ) (e : Ivl) → HasAt r.by_input i e → val e.hi - val e.lo ≤ far_effect_width p.τ p.W b h (length c.ready)
+
+-- ---- The effects, for the measure `AxisOffset`
+
+-- L is a lower limit of the exact offset of a chain of n links, and it is at least 2^-10. b is the limit of the points. Half the width of
+-- each entry of the gradient is at most 2 h. The conditions: h is at least 1600 (n + 1) τ 2^n b / L and at most 1/10, and
+-- 800 (n + 1) τ 2^n is at most 1. The factor 2^n is the limit of the errors: each link can make a box 2 times as wide.
+abbrev pub OffsetEnough : (τ : ℚ) (n : ℕ) (b L h : ℚ) → Type 0
+OffsetEnough τ n b L h = (1 // (2 ^ 10) ≤ L) × (nat 800 * (count n * (τ * bend n)) ≤ 𝟙) × (nat 1600 * (count n * (τ * (bend n * b))) ≤ h * L) × (𝟘 ≤ h) × (h ≤ 1 // 10)
+
+-- The second loop, for the measure `AxisOffset`: `left` are the steps that are not passed, and j links are passed.
+abbrev pub Offsetting : Chain → Question → List Ivl → (left : List Step) → Sight → Seen → List Ivl → Type 1
+Offsetting c q box left sight seen sums = (p : Slender c q box) → (start direction : Vec3 Ivl) → q.sight ≡ Sight.AxisOffset start direction
+    → (b L h : ℚ) → IsRoom p.τ p.W (length c.ready) b → rat L ≤ᵣ exact_at p.modest → OffsetEnough p.τ (length c.ready) b L h
+    → (s d end place : Vec3 Ivl) × (j : ℕ) × (sight ≡ Sight.AxisOffset s d) × (seen.hinge ≡ None) × (seen.base ≡ Some (record { place = place; pull = seen.gradient }))
+      × (j +ₙ length left ≡ length c.ready) × ThinV s (size_at p.W (suc j)) (start_error p.τ p.W j) × HasPoint s (nat 2 * (count j * p.W)) × ThinV d (bend j) (bend_error p.τ j)
+      × ThinV seen.gradient (nat 2) (nat 2 * h) × StepsFine p.τ p.W left end
+      × SumsRoom p.τ (count (length c.ready)) (nat 2 * size_at p.W (length c.ready)) (nat 2 * b) h j sums
+
+-- For n links, each effect of `AxisOffset` has at most 2 times the limit of `Distance` for the same h.
+abbrev pub offset_effect_width : (τ W b h : ℚ) → ℕ → ℚ
+offset_effect_width τ W b h n = nat 2 * far_effect_width τ W b h n
+
+abbrev pub ReadingOffsets : Chain → Question → List Ivl → Reading → Type 1
+ReadingOffsets c q box r = (p : Slender c q box) → (start direction : Vec3 Ivl) → q.sight ≡ Sight.AxisOffset start direction
+    → (b L h : ℚ) → IsRoom p.τ p.W (length c.ready) b → rat L ≤ᵣ exact_at p.modest → OffsetEnough p.τ (length c.ready) b L h
+    → (i : ℕ) (e : Ivl) → HasAt r.by_input i e → val e.hi - val e.lo ≤ offset_effect_width p.τ p.W b h (length c.ready)
+
+-- ---- The effects, for the measure `Angle`
+
+-- L is a lower limit of the sine of the exact angle, and it is at least 2^-10. Half the width of each entry of the normal vector is at most h.
+-- The conditions: h is at least 340 (n + 1) τ B / L and at most 1/10. A sine is at most 1, thus `L ≤ 1` excludes no angle.
+abbrev pub AngleEnough : (τ : ℚ) (n : ℕ) (B L h : ℚ) → Type 0
+AngleEnough τ n B L h = (1 // (2 ^ 10) ≤ L) × (L ≤ 𝟙) × (nat 340 * (count n * (τ * B)) ≤ h * L) × (𝟘 ≤ h) × (h ≤ 1 // 10)
+
+-- The second loop, for the measure `Angle`: `left` are the steps that are not passed, and j links are passed. The effects have no point, thus
+-- the limit of each sum is that of `Distance` for the size 1.
+abbrev pub Turning : Chain → Question → List Ivl → (left : List Step) → Sight → Seen → List Ivl → Type 1
+Turning c q box left sight seen sums = (p : Slender c q box) → (start : Vec3 Ivl) → q.sight ≡ Sight.Angle start
+    → (L h : ℚ) → rat L ≤ᵣ sin (exact_at p.modest) → AngleEnough p.τ (length c.ready) (size_at p.W (length c.ready)) L h
+    → (s n end : Vec3 Ivl) × (j : ℕ) × (sight ≡ Sight.Angle s) × (seen.hinge ≡ Some n) × (j +ₙ length left ≡ length c.ready)
+      × ThinV s (bend j) (bend_error p.τ j) × SlimV n 𝟙 (h + h) × StepsFine p.τ p.W left end × SumsSpan p.τ (count (length c.ready)) 𝟙 h j sums
+
+-- For n links, each effect of `Angle` has at most the width 135 (n + 1)^2 τ + 27 (n + 1) h.
+abbrev pub angle_effect_width : (τ h : ℚ) → ℕ → ℚ
+angle_effect_width τ h n = nat 135 * (count n * (count n * τ)) + nat 27 * (count n * h)
+
+abbrev pub ReadingAngles : Chain → Question → List Ivl → Reading → Type 1
+ReadingAngles c q box r = (p : Slender c q box) → (start : Vec3 Ivl) → q.sight ≡ Sight.Angle start
+    → (L h : ℚ) → rat L ≤ᵣ sin (exact_at p.modest) → AngleEnough p.τ (length c.ready) (size_at p.W (length c.ready)) L h
+    → (i : ℕ) (e : Ivl) → HasAt r.by_input i e → val e.hi - val e.lo ≤ angle_effect_width p.τ h (length c.ready)

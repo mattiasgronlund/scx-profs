@@ -1,0 +1,187 @@
+-- The curve as a `NurbsCurve`, and what a hull box of its spans must hold.
+--
+-- `CurveWell` is what `NurbsCurve::new` makes sure of. `curve_at` is the exact curve: the coefficient `e` (the derivative of the order `e`, divided by e!) of the formula
+-- of the span `i`. At a knot two spans have a formula, and the derivatives of the two can be different.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.curve_eval.specs.Boxes use Boxed, Numbers, Paired
+from Rattle.curve_eval.specs.Lists use at_every, climbs_at, item
+from Rattle.curve_eval.specs.Slopes use slope_hull, step_point, value_hull
+from Rattle.curve_eval.specs.Taylor use formula
+from Rattle.curve_eval.types use Box2, Hull, NurbsCurve, Point2
+from Rattle.interval.specs.Bits use IsNumber
+from Rattle.interval.specs.Holding use Holds, HoldsQ
+from Rattle.interval.types use Ivl
+from Rattle.mass_cuts.specs.Missed use Rising
+from Rattle.mass_joins.specs.Joins use KnotsWell
+from Rattle.mass_joins.types use knots-KnotVector as KnotVector
+from Rattle.mass_patch.specs.Basis use knot
+from Rattle.mass_patch.specs.Partition use On, on_span
+from Rattle.mass_series.specs.Cells use entry_is
+from Rattle.mass_series.specs.Made use zero_float
+from Rattle.mass_slivers.specs.Slivers use at_
+from Rattle.mass_slivers.specs.Spans use IsSpan
+from RattleFloats.Ieee use Float, inf, lt
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?, get_or, length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use In, rat, whole, ◌*◌, ◌-◌, ◌≤◌ as ◌≤ʳ◌
+from reals.Rational.Rat use ℚ, inv, ◌*◌ as ◌*ᵠ◌, ◌-◌ as ◌-ᵠ◌, ◌<◌ as ◌<ᵠ◌, ◌≤◌ as ◌≤ᵠ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Axis : Type 0 where
+  along_x : Axis
+  along_y : Axis
+
+abbrev pub coordinate : Axis → Point2 → Float
+coordinate along_x q = q.x
+coordinate along_y q = q.y
+
+abbrev pub side : Axis → Box2 → Ivl
+side along_x b = b.x
+side along_y b = b.y
+
+abbrev pub no_point : Point2
+no_point = record { x = zero_float; y = zero_float }
+
+abbrev pub CurveWell : NurbsCurve → Type 0
+CurveWell c =
+    KnotsWell c.knots × (1 ≤ℕ c.knots.degree) × (c.knots.degree ≤ℕ 31) × (length c.points +ℕ suc c.knots.degree ≡ length c.knots.knots)
+    × ((n : ℕ) (q : Point2) → get_elem? c.points n ≡ some q → (g : Axis) → IsFinite (coordinate g q))
+
+-- The control point `n`, and the control points of the span `i`
+abbrev pub control : Axis → NurbsCurve → ℕ → ℝ
+control g c n = rat (val (coordinate g (get_or c.points n no_point)))
+
+abbrev pub of_span : Axis → NurbsCurve → (i : ℕ) → ℕ → ℝ
+of_span g c i a = control g c ((i -ℕ c.knots.degree) +ℕ a)
+
+abbrev pub curve_at : (g : Axis) (c : NurbsCurve) (i : ℕ) (x : ℝ) (e : ℕ) → ℝ
+curve_at g c i x e = formula (knot c.knots.knots) i x c.knots.degree (of_span g c i) e
+
+-- What `step` gives: it holds the control point of the derivative.
+abbrev pub IsStep : (c0 c1 : Float) (k gap r : Ivl) → Type 0
+IsStep c0 c1 k gap r =
+    IsFinite c0 → IsFinite c1 → lt (lit 0) gap.lo ≡ true
+    → Paired r × ((n w z : ℚ) → HoldsQ k n → HoldsQ gap w → z *ᵠ w ≡ (val c1 -ᵠ val c0) *ᵠ n → HoldsQ r z)
+
+-- The control point `n` of the derivative
+abbrev pub step_at : (g : Axis) (c : NurbsCurve) (n : ℕ) → ℝ
+step_at g c n =
+    (control g c (suc n) - control g c n) * whole c.knots.degree * rat (inv (knot c.knots.knots (n +ℕ c.knots.degree +ℕ 1) -ᵠ knot c.knots.knots (n +ℕ 1)))
+
+-- The control points from `first` to `n - 1` are in the boxes, and the steps between them up to the point `s1`.
+abbrev pub Gathered : (c : NurbsCurve) (first s1 n : ℕ) (point d : Box2) → Type 0
+Gathered c first s1 n point d =
+    (g : Axis) → Numbers (side g point) × Numbers (side g d)
+      × ((m : ℕ) → first ≤ℕ m → m <ℕ n → Boxed (side g point) (control g c m))
+      × ((m : ℕ) → first ≤ℕ m → m <ℕ n → m <ℕ s1 → Boxed (side g d) (step_at g c m))
+
+-- The boxes of the whole spans `s0` to `s1`, by their control points. `run_law` gives the curve.
+abbrev pub HullOfRun : (c : NurbsCurve) (s0 s1 : ℕ) (h : Hull) → Type 0
+HullOfRun c s0 s1 h = Gathered c (s0 -ℕ c.knots.degree) s1 (suc s1) h.point h.d
+
+-- ---- The knots of a span
+
+pub knot_is : (l : List Float) (n : ℕ) (f : Float) → get_elem? l n ≡ some f → knot l n ≡ val f
+knot_is l n f at = ap val (entry_is l n f zero_float at)
+
+pub rises : (kv : KnotVector) → KnotsWell kv → (a b : ℕ) → a ≤ℕ b → b <ℕ length kv.knots → knot kv.knots a ≤ᵠ knot kv.knots b
+rises kv well a b low few =
+    let (x, at_x) = item kv.knots a (omega only (low, few)) in
+    let (y, at_y) = item kv.knots b few in
+    subst (λ z. z ≤ᵠ knot kv.knots b) (sym (knot_is _ a x at_x)) (subst (λ z. val x ≤ᵠ z) (sym (knot_is _ b y at_y)) (climbs_at kv.knots well.0.1 a b x y low at_x at_y))
+
+pub steps_are : (c : NurbsCurve) (g : Axis) (n : ℕ) (q r : Point2) (hi lo : Float) → get_elem? c.points n ≡ some q → get_elem? c.points (suc n) ≡ some r
+    → get_elem? c.knots.knots (n +ℕ c.knots.degree +ℕ 1) ≡ some hi → get_elem? c.knots.knots (n +ℕ 1) ≡ some lo → (b : Ivl)
+    → Boxed b ((rat (val (coordinate g r)) - rat (val (coordinate g q))) * whole c.knots.degree * rat (inv (val hi -ᵠ val lo))) → Boxed b (step_at g c n)
+steps_are c g n q r hi lo at_q at_r at_hi at_lo b h =
+    subst (λ z. Boxed b ((rat (val (coordinate g (get_or c.points (suc n) no_point))) - rat (val (coordinate g z))) * whole c.knots.degree * rat (inv (knot c.knots.knots (n +ℕ c.knots.degree +ℕ 1) -ᵠ knot c.knots.knots (n +ℕ 1)))))
+        (sym (entry_is c.points n q no_point at_q))
+      (subst (λ z. Boxed b ((rat (val (coordinate g z)) - rat (val (coordinate g q))) * whole c.knots.degree * rat (inv (knot c.knots.knots (n +ℕ c.knots.degree +ℕ 1) -ᵠ knot c.knots.knots (n +ℕ 1)))))
+          (sym (entry_is c.points (suc n) r no_point at_r))
+        (subst (λ z. Boxed b ((rat (val (coordinate g r)) - rat (val (coordinate g q))) * whole c.knots.degree * rat (inv (z -ᵠ knot c.knots.knots (n +ℕ 1))))) (sym (knot_is c.knots.knots (n +ℕ c.knots.degree +ℕ 1) hi at_hi))
+          (subst (λ z. Boxed b ((rat (val (coordinate g r)) - rat (val (coordinate g q))) * whole c.knots.degree * rat (inv (val hi -ᵠ z)))) (sym (knot_is c.knots.knots (n +ℕ 1) lo at_lo)) h)))
+
+-- On a span that is not empty, the knots that its formula needs are in order, and the place is between them.
+pub on : (kv : KnotVector) → KnotsWell kv → (i : ℕ) (a b : Float) → IsSpan kv i a b → (x : ℝ) → In (at_ a) (at_ b) x → On (knot kv.knots) i x kv.degree
+on kv well i a b (deep, room, at_a, at_b, apart) x (l, h) =
+    let low = knot_is kv.knots i a at_a in
+    let high = knot_is kv.knots (suc i) b at_b in
+    on_span (knot kv.knots) kv.degree i x omega (λ m n _ order top. rises kv well m n order (omega only (top, room)))
+      (λ m n _ below above top. between _ _ _ _ (rises kv well m i below (omega only (deep, room))) (subst (λ z. z <ᵠ knot kv.knots (suc i)) (sym low) (subst (λ z. val a <ᵠ z) (sym high) apart))
+        (rises kv well (suc i) n (omega only above) (omega only (top, room))))
+      (subst (λ z. rat z ≤ʳ x) (sym low) l) (subst (λ n. x ≤ʳ rat (knot kv.knots n)) {x = suc i} {y = i +ℕ 1} omega (subst (λ z. x ≤ʳ rat z) (sym high) h))
+  where
+    between : (p q r s : reals.Rational.Rat.ℚ) → p ≤ᵠ q → q <ᵠ r → r ≤ᵠ s → p <ᵠ s
+    between p q r s h k l = lin (h & k & l) (reify atom) unfold follows in tt
+
+-- ---- From the control points to the curve
+
+abbrev pub Infinite : Ivl → Type 0
+Infinite b = (b.lo ≡ inf true) ⊎ (b.hi ≡ inf false)
+
+pub infinite_boxed : (b : Ivl) (y : ℝ) → Infinite b → Boxed b y
+infinite_boxed b y (inl h) = inl h
+infinite_boxed b y (inr h) = inr (inl h)
+
+pub all_or : (b : Ivl) (w : ℕ → ℝ) (n : ℕ) → ((a : ℕ) → a ≤ℕ n → Boxed b (w a)) → Infinite b ⊎ (Numbers b × ((a : ℕ) → a ≤ℕ n → Holds b (w a)))
+all_or b w n each = go n each
+  where
+    one : (y : ℝ) → Boxed b y → ((b.lo ≡ inf true) ⊎ (b.hi ≡ inf false)) ⊎ (Numbers b × Holds b y)
+    one y (inl h) = inl (inl h)
+    one y (inr (inl h)) = inl (inr h)
+    one y (inr (inr (l, h, k))) = inr ((l, h), k)
+    go : (n : ℕ) → ((a : ℕ) → a ≤ℕ n → Boxed b (w a)) → ((b.lo ≡ inf true) ⊎ (b.hi ≡ inf false)) ⊎ (Numbers b × ((a : ℕ) → a ≤ℕ n → Holds b (w a)))
+    go zero each = elim (one (w 0) (each 0 omega)) [ | inl h ↦ inl h | inr (n, k) ↦ inr (n, λ a low. subst (λ a. Holds b (w a)) {x = 0} {y = a} (omega only low) k) ]
+    go (suc n) each = elim (go n (λ a low. each a (omega only low))) [
+        | inl h ↦ inl h
+        | inr (_, before) ↦ elim (one (w (suc n)) (each (suc n) omega)) [
+            | inl h ↦ inl h
+            | inr (m, k) ↦ inr (m, λ a low. elim (last a low) [ | inl less ↦ before a less | inr same ↦ subst (λ a. Holds b (w a)) (sym same) k ]) ] ]
+      where
+        last : (a : ℕ) → a ≤ℕ suc n → (a ≤ℕ n) ⊎ (a ≡ suc n)
+        last a low = omega
+
+pub value_boxed : (c : NurbsCurve) → KnotsWell c.knots → (g : Axis) (i : ℕ) (a b : Float) → IsSpan c.knots i a b → (x : ℝ) → In (at_ a) (at_ b) x → (box : Ivl)
+    → ((n : ℕ) → n ≤ℕ c.knots.degree → Boxed box (of_span g c i n)) → Boxed box (curve_at g c i x 0)
+value_boxed c well g i a b span x T' box each = elim (all_or box (of_span g c i) c.knots.degree each) [
+    | inl h ↦ infinite_boxed box _ h
+    | inr ((l, h), all_) ↦ inr (inr (l, h, value_hull (knot c.knots.knots) i c.knots.degree x (on c.knots well i a b span x T') (of_span g c i) box all_)) ]
+
+pub slope_boxed : (c : NurbsCurve) → KnotsWell c.knots → (g : Axis) (i : ℕ) (a b : Float) → IsSpan c.knots i a b → (x : ℝ) → In (at_ a) (at_ b) x → (box : Ivl) (j : ℕ) → c.knots.degree ≡ suc j
+    → ((n : ℕ) → n ≤ℕ j → Boxed box (step_point (knot c.knots.knots) i x j (of_span g c i) n)) → Boxed box (curve_at g c i x 1)
+slope_boxed c well g i a b span x T' box j is each = elim (all_or box (step_point (knot c.knots.knots) i x j (of_span g c i)) j each) [
+    | inl h ↦ infinite_boxed box _ h
+    | inr ((l, h), all_) ↦ inr (inr (l, h, subst (λ p. Holds box (formula (knot c.knots.knots) i x p (of_span g c i) 1)) (sym is)
+        (slope_hull (knot c.knots.knots) i j x (subst (On (knot c.knots.knots) i x) is (on c.knots well i a b span x T')) (of_span g c i) box all_))) ]
+
+-- THE HULL OF WHOLE SPANS: the boxes hold the curve and its derivative on each span of the run, also at the two ends of the span.
+pub run_law : (c : NurbsCurve) → CurveWell c → (s0 s1 : ℕ) (h : Hull) → HullOfRun c s0 s1 h → (g : Axis) (i : ℕ) (a b : Float) → s0 ≤ℕ i → i ≤ℕ s1 → IsSpan c.knots i a b
+    → (x : ℝ) → In (at_ a) (at_ b) x → Boxed (side g h.point) (curve_at g c i x 0) × Boxed (side g h.d) (curve_at g c i x 1)
+run_law c (well, one_, _, _, _) s0 s1 h all_ g i a b from_ to span x T' =
+    let (_, _, points, steps) = all_ g in
+    let (j, is) = before c.knots.degree one_ in
+    ( value_boxed c well g i a b span x T' (side g h.point) (λ n low. points ((i -ℕ c.knots.degree) +ℕ n) (omega only from_) (omega only (to, low, span.0)))
+    , slope_boxed c well g i a b span x T' (side g h.d) j is (λ n low.
+        subst (Boxed (side g h.d)) (same j is n low) (steps ((i -ℕ c.knots.degree) +ℕ n) (omega only from_) (omega only (to, low, is, span.0)) (omega only (to, low, is, span.0)))) )
+  where
+    before : (p : ℕ) → 1 ≤ℕ p → (j : ℕ) × (p ≡ suc j)
+    before zero h = absurd (omega only h)
+    before (suc j) _ = (j, refl)
+    same : (j : ℕ) → c.knots.degree ≡ suc j → (n : ℕ) → n ≤ℕ j → step_at g c ((i -ℕ c.knots.degree) +ℕ n) ≡ step_point (knot c.knots.knots) i x j (of_span g c i) n
+    same j is n low =
+        ap (λ m. (control g c m - control g c ((i -ℕ c.knots.degree) +ℕ n)) * whole c.knots.degree * rat (inv (knot c.knots.knots ((i -ℕ c.knots.degree) +ℕ n +ℕ c.knots.degree +ℕ 1) -ᵠ knot c.knots.knots ((i -ℕ c.knots.degree) +ℕ n +ℕ 1))))
+            {x = suc ((i -ℕ c.knots.degree) +ℕ n)} {y = (i -ℕ c.knots.degree) +ℕ suc n} omega
+          ∙ ap (λ p. (of_span g c i (suc n) - of_span g c i n) * whole p * rat (inv (knot c.knots.knots ((i -ℕ c.knots.degree) +ℕ n +ℕ c.knots.degree +ℕ 1) -ᵠ knot c.knots.knots ((i -ℕ c.knots.degree) +ℕ n +ℕ 1)))) is
+          ∙ ap (λ m. (of_span g c i (suc n) - of_span g c i n) * whole (suc j) * rat (inv (knot c.knots.knots m -ᵠ knot c.knots.knots ((i -ℕ c.knots.degree) +ℕ n +ℕ 1))))
+              {x = (i -ℕ c.knots.degree) +ℕ n +ℕ c.knots.degree +ℕ 1} {y = i +ℕ n +ℕ 1} (omega only span.0)
+          ∙ ap (λ m. (of_span g c i (suc n) - of_span g c i n) * whole (suc j) * rat (inv (knot c.knots.knots (i +ℕ n +ℕ 1) -ᵠ knot c.knots.knots m)))
+              {x = (i -ℕ c.knots.degree) +ℕ n +ℕ 1} {y = i +ℕ 1 -ℕ (suc j -ℕ n)} (omega only (span.0, is, low))

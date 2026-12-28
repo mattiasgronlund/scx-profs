@@ -274,6 +274,8 @@ UNIT = Unit(
     ),
     complete=("extent3d", "extent2d"),
     not_proved=(
+        "`Extent3d::can_meet_ray`: only the safe direction is proved: `false` means that the ray misses the points. The contract accepts the answer `true` for each input",
+        "`Extent3d::separation_lower`: only the safe direction is proved: the result is not above the exact distance. The contract accepts the result 0 for each input",
         "`Extent3d::sphere_bound`: that the sphere holds the box is false by the rounding; `specs/Spheres.antt` has the true form, with a larger radius and for a radius that does not overflow",
         "`Extent3d::cone_bound_to`: that the cone holds each direction is false: the rounding can make the angle too small by"
         " about 1e-16, and an axis whose squared length overflows gives the angle 0 or a NaN. The contract gives the formulas."

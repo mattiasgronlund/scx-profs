@@ -45,7 +45,7 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] use core::marker::Unconditional; use core::cmp::Ordering; use'
-        " core::num::MaybeNan; use core::num::casts::FloatCast; use std::collections::VecDeque; use union_find; use vectors::{"
+        " core::num::MaybeNan; use core::num::casts::FloatCast; use std::collections::VecDeque; use geom::sort_floats; use union_find; use vectors::{"
         " FloatTests, Point3, UnitVec3, Vec3 }; type Real = MaybeNan<f64>; impl Step {} impl Fit<'_> {} impl"
         " Chain {}"},
     structs={
@@ -80,12 +80,11 @@ UNIT = Unit(
         ("lib", "LEAST_SHARE"): "chain",
     },
     not_proved=(
-        "`Chain::of`: that the path it gives is the closest one. The contract says that the path goes one time through each piece, and that no gap is"
-        " above the reach. It does not say that each other path through all the pieces has a larger sum of gaps",
-        "`Chain::of`: why the ways are `Ambiguous` where at most six pieces are short. The contract says that one path goes through all the pieces."
-        " It does not say that a second path is as close",
-        "`total`: that it takes the least number first, thus that the sum is the same for each order of its terms. The contract gives the sum in some"
-        " order, for the length of a chain and for the sum of the gaps. `sort_by` needs one order for all pairs, and `total_cmp` promises none for a NaN",
+        "`Chain::of`: which path is the closest one, for a reach whose square is not a finite number, for a reach below 0, and for 2^32 pieces or"
+        " more. For the first the promise is false: with gaps of 1e200 the totals are infinite, and `Chain::of` gives the first path that it finds."
+        " Thus `each_order` and `same_answer` in `proofs/` have the premise `IsUsual`: where one order of the pieces gives a chain, each order gives one,"
+        " and the two chains are the same path, but for the direction and for the start of a loop. `joined_paths` and `nearest_drawn` have the premise"
+        " that the square of the reach is finite: for a reach of 2e200, a chain can have a gap of 3e200",
     ),
     complete=("chain",),
 )

@@ -1,0 +1,737 @@
+-- The float sum of distances is near their exact sum, and `gap` less its rounding is not above the total of a path that goes on.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, suc, zero as nothing, ◌^◌
+from Rattle.chain.specs.Contracts use sum_of
+from Rattle.chain.specs.Totals use AreTerms, IsBeside, IsNearSum, IsTerm, IsTooMuch, SumsNear, exact_sum, out_by
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.chain.specs.Places use infinity
+from Rattle.chain.specs.Ways use is_as_close, rounding
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌, ◌+◌, ◌-◌
+from Rattle.geom.specs.Lemmas.FloatSigns use holds, is_true, le_trans
+from RattleFloats.Ieee use Float, binary64, finite, fits, le
+from RattleFloats.Proofs.ErrorFree use Good, add-fits, mul_good, sub_good
+from RattleFloats.Proofs.FloatOps use InRange, add_val, le_iff, val-zero
+from RattleFloats.Proofs.Whole use of_int_exact
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, fl-val, fl_error_units, val_units
+from RattleFloats.Proofs.Rounding use fl_error, fl_error_normal, fl_mono, fl_nonneg
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, largest, val
+from RattleIeee.Convert use of_int
+from RattleIntegers.Integer use pos
+from native.Bool use ltb, ltb-eq-true_iff
+from native.List use length
+use Rattle.geom.specs.Lemmas.FloatSigns as FloatSigns
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌//◌
+from reals.Rational.RatLaws use //_nonneg, nat-add, nat_mono, ℚ_algebra, ≤_dec, ≤_prop
+use reals.Solver.Order as Order
+from std.Bool use Bool-set, cond, false, false≢true, true
+from std.List use List, Perm, Permᴰ, [], foldl, ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Logic use inl, inr, ∥∥₁_elim, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- 2^-53, the error of one rounding
+abbrev pub ulp : ℚ
+ulp = 1 // (2 ^ 53)
+
+pub ulp_up : 𝟘 Q.≤ ulp
+ulp_up = //_nonneg 1 (2 ^ 53)
+
+pub one_more : (k : ℕ) → nat (suc k) ≡ 𝟙 Q.+ nat k
+one_more k =
+    let same : N.◌+◌ 1 k ≡ suc k = omega in
+    lin (nat-add 1 k & ap nat same) (reify atom) unfold follows in tt
+
+pub out_up : (n : ℕ) → 𝟘 Q.≤ out_by n
+out_up n = lin (//_nonneg n 1 ✕ ulp_up) (reify atom) unfold follows in tt
+
+pub out_more : (k : ℕ) → out_by (suc k) ≡ out_by k Q.+ ulp
+out_more k = lin (multiple ulp (one_more k)) (reify atom) unfold follows in tt
+
+pub out_mono : (k n : ℕ) → N.◌≤◌ k n → out_by k Q.≤ out_by n
+out_mono k n below = lin (nat_mono k n below ✕ ulp_up) (reify atom) unfold follows in tt
+
+-- For fewer than 2^32 roundings the error is at most 2^-21.
+pub out_small : (n : ℕ) → N.◌≤◌ n (2 ^ 32) → out_by n Q.≤ 1 // (2 ^ 21)
+out_small n few = lin (nat_mono n (2 ^ 32) few ✕ ulp_up) (reify atom) unfold follows in tt
+
+-- ---- One step of the sum
+
+-- `most c` is the factor of an error that n roundings give, where c is `out_by n`.
+abbrev pub most : ℚ → ℚ
+most c = 𝟙 Q.+ nat 2 Q.* c
+
+-- One more rounding above.
+step_up : (a c u : ℚ) → 𝟘 Q.≤ a → a Q.≤ c → c Q.≤ 1 // 2 → 𝟘 Q.≤ u
+    → (𝟙 Q.+ a Q.* most c) Q.* (𝟙 Q.+ u) Q.≤ 𝟙 Q.+ (a Q.+ u) Q.* most c
+step_up a c u a0 ac c1 u0 =
+    let c0 : 𝟘 Q.≤ c = lin (a0 & ac) (reify atom) unfold follows in tt in
+    let one : a Q.* most c Q.≤ nat 2 Q.* c = lin (ac ✕ c0 & ac & c0 ✕ c1) (reify atom) unfold follows in tt in
+    lin (one ✕ u0) (reify atom) unfold follows in tt
+
+-- One more rounding below.
+step_down : (a u : ℚ) → 𝟘 Q.≤ a → 𝟘 Q.≤ u → 𝟙 Q.- (a Q.+ u) Q.≤ (𝟙 Q.- a) Q.* (𝟙 Q.- u)
+step_down a u a0 u0 = lin (a0 ✕ u0) (reify atom) unfold follows in tt
+
+pub term_good : (x : Float) → IsTerm x → Good x
+term_good x is = (is.0, is.1)
+
+-- The sum of two terms is a term, and only one relative rounding is between it and the exact sum.
+pub one_sum_in : (x y : Float) → IsTerm x → IsTerm y → val x Q.+ val y Q.≤ largest binary64
+    → IsTerm (x + y) × (val (x + y) ≡ fl binary64 (val x Q.+ val y))
+        × ((𝟙 Q.- ulp) Q.* (val x Q.+ val y) Q.≤ val (x + y)) × (val (x + y) Q.≤ (𝟙 Q.+ ulp) Q.* (val x Q.+ val y))
+one_sum_in x y X Y below =
+    let e = val x Q.+ val y in
+    let e0 : 𝟘 Q.≤ e = lin (X.2 & Y.2) (reify atom) unfold follows in tt in
+    let size = Order.abs_of_nonneg ℚ_algebra e e0 in
+    let range : InRange binary64 e = lin (e0 & below) (reify atom) unfold follows in tt in
+    let (fine, is) = add_val binary64 x y X.0 Y.0 range in
+    let held = add-fits binary64 x y in
+    let (low, high) = fl_error_units binary64 e
+      (Multiple-add binary64 0 _ _ (val_units binary64 x X.1 X.0) (val_units binary64 y Y.1 Y.0)) in
+    ((fine, held, subst (λ q. 𝟘 Q.≤ q) (sym is) (fl_nonneg binary64 e e0)), is
+      , lin (is & low & high & size) (reify atom) unfold follows in tt
+      , lin (is & low & high & size) (reify atom) unfold follows in tt)
+
+pub one_sum : (x y : Float) → IsTerm x → IsTerm y → val x Q.+ val y Q.≤ nat (2 ^ 1020)
+    → IsTerm (x + y) × (val (x + y) ≡ fl binary64 (val x Q.+ val y))
+        × ((𝟙 Q.- ulp) Q.* (val x Q.+ val y) Q.≤ val (x + y)) × (val (x + y) Q.≤ (𝟙 Q.+ ulp) Q.* (val x Q.+ val y))
+one_sum x y X Y below = one_sum_in x y X Y (lin below (reify atom) unfold follows in tt)
+
+pub terms_up : (terms : List Float) → AreTerms terms → 𝟘 Q.≤ exact_sum terms
+terms_up [] _ = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+terms_up (x ∷ rest) (one, more) = lin (one.2 & terms_up rest more) (reify atom) unfold follows in tt
+
+-- A factor and one more rounding, above and below.
+over : (A B u L S : ℚ) → 𝟘 Q.≤ A → 𝟘 Q.≤ S → L Q.≤ (𝟙 Q.+ u) Q.* S → A Q.* (𝟙 Q.+ u) Q.≤ B → A Q.* L Q.≤ B Q.* S
+over A B u L S A0 S0 near factor = lin (A0 ✕ near & factor ✕ S0) (reify atom) unfold follows in tt
+
+under : (A B u L S : ℚ) → 𝟘 Q.≤ A → 𝟘 Q.≤ S → (𝟙 Q.- u) Q.* S Q.≤ L → B Q.≤ A Q.* (𝟙 Q.- u) → B Q.* S Q.≤ A Q.* L
+under A B u L S A0 S0 near factor = lin (A0 ✕ near & factor ✕ S0) (reify atom) unfold follows in tt
+
+-- The factor is not less than 1.
+factor_up : (a c : ℚ) → 𝟘 Q.≤ a → 𝟘 Q.≤ c → 𝟙 Q.≤ 𝟙 Q.+ a Q.* most c
+factor_up a c a0 c0 = lin (a0 & a0 ✕ c0) (reify atom) unfold follows in tt
+
+-- The float sum from a run on. `c` is a limit for the error of all the roundings.
+pub near_from : (c : ℚ) → c Q.≤ 1 // 2 → (run : Float) (terms : List Float) → IsTerm run → AreTerms terms
+    → out_by (length terms) Q.≤ c
+    → (𝟙 Q.+ out_by (length terms) Q.* most c) Q.* (val run Q.+ exact_sum terms) Q.≤ largest binary64
+    → let r = foldl ◌+◌ run terms in
+      IsTerm r × ((𝟙 Q.- out_by (length terms)) Q.* (val run Q.+ exact_sum terms) Q.≤ val r)
+        × (val r Q.≤ (𝟙 Q.+ out_by (length terms) Q.* most c) Q.* (val run Q.+ exact_sum terms))
+near_from c c1 run [] is _ _ _ =
+    let none : out_by 0 ≡ 𝟘 = lin (//_nonneg 1 1) (reify atom) unfold follows in tt in
+    (is, lin (multiple (val run) none) (reify atom) unfold follows in tt, lin (multiple (val run Q.* most c) none) (reify atom) unfold follows in tt)
+near_from c c1 run (x ∷ rest) is (one, more) few below =
+    let k = length rest in let a = out_by k in let E = exact_sum rest in
+    let S = val run Q.+ (val x Q.+ E) in
+    let a0 = out_up k in
+    let next = out_more k in
+    let ac : a Q.≤ c = lin (few & next & ulp_up) (reify atom) unfold follows in tt in
+    let c0 : 𝟘 Q.≤ c = lin (a0 & ac) (reify atom) unfold follows in tt in
+    let E0 = terms_up rest more in
+    let S0 : 𝟘 Q.≤ S = lin (is.2 & one.2 & E0) (reify atom) unfold follows in tt in
+    let whole : S Q.≤ largest binary64 =
+      lin (factor_up (out_by (suc k)) c (out_up (suc k)) c0 ✕ S0 & below) (reify atom) unfold follows in tt in
+    let (z, _, low, high) = one_sum_in run x is one (lin (whole & E0) (reify atom) unfold follows in tt) in
+    let L = val (run + x) Q.+ E in
+    let L_high : L Q.≤ (𝟙 Q.+ ulp) Q.* S = lin (high & E0 ✕ ulp_up) (reify atom) unfold follows in tt in
+    let L_low : (𝟙 Q.- ulp) Q.* S Q.≤ L = lin (low & E0 ✕ ulp_up) (reify atom) unfold follows in tt in
+    let A = 𝟙 Q.+ a Q.* most c in
+    let A0 : 𝟘 Q.≤ A = lin (factor_up a c a0 c0) (reify atom) unfold follows in tt in
+    let B = 𝟙 Q.+ out_by (suc k) Q.* most c in
+    let up : A Q.* L Q.≤ B Q.* S =
+      over A B ulp L S A0 S0 L_high (lin (step_up a c ulp a0 ac c1 ulp_up & multiple (most c) next) (reify atom) unfold follows in tt) in
+    let down : (𝟙 Q.- out_by (suc k)) Q.* S Q.≤ (𝟙 Q.- a) Q.* L =
+      under (𝟙 Q.- a) (𝟙 Q.- out_by (suc k)) ulp L S (lin (ac & c1) (reify atom) unfold follows in tt) S0 L_low
+        (lin (step_down a ulp a0 ulp_up & next) (reify atom) unfold follows in tt) in
+    let (r, r_low, r_high) = near_from c c1 (run + x) rest z more ac (lin (up & below) (reify atom) unfold follows in tt) in
+    (r, lin (down & r_low) (reify atom) unfold follows in tt, lin (up & r_high) (reify atom) unfold follows in tt)
+
+-- The start of a float sum: -0
+abbrev pub low_zero : Float
+low_zero = lit 9223372036854775808
+
+low_zero_val : val low_zero ≡ 𝟘
+low_zero_val = val-zero true (pos 0)
+
+pub low_zero_is : IsTerm low_zero × (val low_zero ≡ 𝟘)
+unfolding fits
+low_zero_is = ((tt, tt, lin low_zero_val (reify atom) unfold follows in tt), low_zero_val)
+
+-- The float sum of terms is finite where their exact sum, with the error of all the roundings, is not above the largest double.
+pub sum_is_finite : (terms : List Float) → length terms N.< 2 ^ 32 → AreTerms terms → (𝟙 Q.+ out_by (length terms) Q.* most (out_by (length terms))) Q.* exact_sum terms Q.≤ largest binary64
+    → IsFinite (sum_of terms)
+sum_is_finite terms few all below =
+    let c = out_by (length terms) in
+    let small = out_small (length terms) (omega only (few)) in
+    let sum : val low_zero Q.+ exact_sum terms ≡ exact_sum terms = lin low_zero_is.1 (reify atom) unfold follows in tt in
+    (near_from c (lin small (reify atom) unfold follows in tt) low_zero terms low_zero_is.0 all (lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+      (subst⁻¹ (λ s. (𝟙 Q.+ c Q.* most c) Q.* s Q.≤ largest binary64) sum below)).0.0
+
+-- ---- The order of the terms
+
+pub exact_moves : {xs ys : List Float} → Permᴰ xs ys → exact_sum xs ≡ exact_sum ys
+exact_moves Permᴰ.nil = refl
+exact_moves (Permᴰ.cons same moves) = lin (ap val same & exact_moves moves) (reify atom) unfold follows in tt
+exact_moves (Permᴰ.swap down up) = lin (ap val down & ap val up) (reify atom) unfold follows in tt
+exact_moves (Permᴰ.trans first second) = exact_moves first ∙ exact_moves second
+
+pub terms_move : {xs ys : List Float} → Permᴰ xs ys → AreTerms xs → AreTerms ys
+terms_move Permᴰ.nil _ = tt
+terms_move (Permᴰ.cons same moves) (one, more) = (subst IsTerm same one, terms_move moves more)
+terms_move (Permᴰ.swap down up) (one, (two, more)) = (subst IsTerm up two, (subst IsTerm down one, more))
+terms_move (Permᴰ.trans first second) all = terms_move second (terms_move first all)
+
+pub moved_length : {xs ys : List Float} → Permᴰ xs ys → length xs ≡ length ys
+moved_length Permᴰ.nil = refl
+moved_length (Permᴰ.cons _ moves) = ap suc (moved_length moves)
+moved_length (Permᴰ.swap _ _) = refl
+moved_length (Permᴰ.trans first second) = moved_length first ∙ moved_length second
+
+pub exact_both : (xs ys : List Float) → exact_sum (xs ++ ys) ≡ exact_sum xs Q.+ exact_sum ys
+exact_both [] ys = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+exact_both (x ∷ rest) ys = lin (exact_both rest ys) (reify atom) unfold follows in tt
+
+pub terms_first : (xs ys : List Float) → AreTerms (xs ++ ys) → AreTerms xs × AreTerms ys
+terms_first [] _ all = (tt, all)
+terms_first (x ∷ rest) ys (one, more) = let (a, b) = terms_first rest ys more in ((one, a), b)
+
+-- ---- What `total` gives
+
+zero_val : val (lit 0) ≡ 𝟘
+zero_val = val-zero false (pos 0)
+
+pub zero_is : IsTerm (lit 0) × (val (lit 0) ≡ 𝟘)
+unfolding fits
+zero_is = ((tt, tt, lin zero_val (reify atom) unfold follows in tt), zero_val)
+
+-- The factor of the error is less than 2.
+factor_low : (a c : ℚ) → 𝟘 Q.≤ a → a Q.≤ c → c Q.≤ 1 // (2 ^ 21) → 𝟙 Q.+ a Q.* most c Q.≤ nat 2
+factor_low a c a0 ac c1 =
+    let c0 : 𝟘 Q.≤ c = lin (a0 & ac) (reify atom) unfold follows in tt in
+    lin (ac ✕ c0 & ac & c1 & c0 ✕ c1) (reify atom) unfold follows in tt
+
+-- The float sum from a zero on.
+pub near_zero : (n : ℕ) (z : Float) (terms : List Float) → IsTerm z → val z ≡ 𝟘 → N.◌≤◌ n (2 ^ 32) → N.◌≤◌ (length terms) n
+    → AreTerms terms → exact_sum terms Q.≤ nat (2 ^ 1000)
+    → let r = foldl ◌+◌ z terms in
+      IsTerm r × ((𝟙 Q.- out_by (length terms)) Q.* exact_sum terms Q.≤ val r)
+        × (val r Q.≤ (𝟙 Q.+ out_by (length terms) Q.* most (out_by n)) Q.* exact_sum terms)
+near_zero n z terms z_is z0 few fewer all low =
+    let k = length terms in let a = out_by k in let c = out_by n in let S = exact_sum terms in
+    let c1 = out_small n few in
+    let ac = out_mono k n fewer in
+    let S0 = terms_up terms all in
+    let A = 𝟙 Q.+ a Q.* most c in
+    let sum : val z Q.+ S ≡ S = lin z0 (reify atom) unfold follows in tt in
+    let below : A Q.* S Q.≤ nat (2 ^ 1010) =
+      lin (factor_low a c (out_up k) ac c1 ✕ S0 & low & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt in
+    subst (λ s. IsTerm (foldl ◌+◌ z terms) × ((𝟙 Q.- a) Q.* s Q.≤ val (foldl ◌+◌ z terms)) × (val (foldl ◌+◌ z terms) Q.≤ A Q.* s)) sum
+      (near_from c (lin c1 (reify atom) unfold follows in tt) z terms z_is all ac (subst⁻¹ (λ s. A Q.* s Q.≤ largest binary64) sum (lin below (reify atom) unfold follows in tt)))
+
+pub sums_near : (terms : List Float) → SumsNear terms (sum_of terms)
+sums_near terms few all low =
+    let (is, down, up) = near_zero (length terms) low_zero terms low_zero_is.0 low_zero_is.1 (omega only (few)) omega all low in
+    (is.0, down, up)
+
+-- The order of the terms does not change the exact sum, so it does not change the limit.
+pub near_moved : (xs ys : List Float) (t : Float) → Permᴰ xs ys → SumsNear ys t → SumsNear xs t
+near_moved xs ys t moves near few all low =
+    let count = moved_length moves in
+    let same = exact_moves moves in
+    let is = near (subst (λ k. N.◌<◌ k (2 ^ 32)) count few) (terms_move moves all) (subst (λ s. s Q.≤ nat (2 ^ 1000)) same low) in
+    subst₂ (λ k s. IsNearSum k t s) (sym count) (sym same) is
+
+pub near_any : (xs ys : List Float) (t : Float) → Perm xs ys → SumsNear ys t → SumsNear xs t
+near_any xs ys t moves near few all low =
+    ( holds _ (∥∥₁_elim moves (Bool-set (finite t) true) (λ m. is_true _ (near_moved xs ys t m near few all low).0))
+    , ∥∥₁_elim moves (hlevel ≤_prop) (λ m. (near_moved xs ys t m near few all low).1)
+    , ∥∥₁_elim moves (hlevel ≤_prop) (λ m. (near_moved xs ys t m near few all low).2))
+
+-- The float sum in any order is finite where the exact sum, with the error of all the roundings, is not above the largest double.
+pub never_too_much : (xs terms : List Float) → Perm xs terms → AreTerms xs → finite (sum_of terms) ≡ false → IsTooMuch xs
+never_too_much xs terms moves all over few below = false≢true (sym over ∙ ∥∥₁_elim moves (Bool-set (finite (sum_of terms)) true) λ m.
+    let count = moved_length m in
+    is_true _ (sum_is_finite terms (subst (λ k. N.◌<◌ k (2 ^ 32)) count few) (terms_move m all)
+      (subst₂ (λ k s. (𝟙 Q.+ out_by k Q.* most (out_by k)) Q.* s Q.≤ largest binary64) count (exact_moves m) below)))
+
+-- ---- A path that is dropped
+
+-- A distance that the search adds: a term of at most 2^600 that is 0 or at least 2^-600.
+abbrev pub IsGap : Float → Type 0
+IsGap x = IsTerm x × (val x Q.≤ nat (2 ^ 600)) × ((val x ≡ 𝟘) ⊎ (1 // (2 ^ 600) Q.≤ val x))
+
+abbrev pub AreGaps : List Float → Type 0
+AreGaps [] = Unit {0}
+AreGaps (x ∷ rest) = IsGap x × AreGaps rest
+
+pub gap_terms : (xs : List Float) → AreGaps xs → AreTerms xs
+gap_terms [] _ = tt
+gap_terms (x ∷ rest) (one, more) = (one.0, gap_terms rest more)
+
+-- A term of at most 2^600. The reach can be such a number that is above 0 and below 2^-600.
+abbrev pub IsLow : Float → Type 0
+IsLow x = IsTerm x × (val x Q.≤ nat (2 ^ 600))
+
+abbrev pub AreLow : List Float → Type 0
+AreLow [] = Unit {0}
+AreLow (x ∷ rest) = IsLow x × AreLow rest
+
+pub gaps_are_low : (xs : List Float) → AreGaps xs → AreLow xs
+gaps_are_low [] _ = tt
+gaps_are_low (x ∷ rest) (one, more) = ((one.0, one.1), gaps_are_low rest more)
+
+pub low_terms : (xs : List Float) → AreLow xs → AreTerms xs
+low_terms [] _ = tt
+low_terms (x ∷ rest) (one, more) = (one.0, low_terms rest more)
+
+pub low_sum : (xs : List Float) → AreLow xs → exact_sum xs Q.≤ nat (length xs) Q.* nat (2 ^ 600)
+low_sum [] _ = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+low_sum (x ∷ rest) (one, more) =
+    lin (one.1 & low_sum rest more & multiple (nat (2 ^ 600)) (one_more (length rest))) (reify atom) unfold follows in tt
+
+pub low_both : (xs ys : List Float) → AreLow xs → AreLow ys → AreLow (xs ++ ys)
+low_both [] ys _ all = all
+low_both (x ∷ rest) ys (one, more) all = (one, low_both rest ys more all)
+
+-- The sum of such distances is 0 or at least 2^-600.
+pub gaps_some : (xs : List Float) → AreGaps xs → (exact_sum xs ≡ 𝟘) ⊎ (1 // (2 ^ 600) Q.≤ exact_sum xs)
+gaps_some [] _ = inl refl
+gaps_some (x ∷ rest) (one, more) =
+    let R = terms_up rest (gap_terms rest more) in
+    elim one.2 [
+      | inr big ↦ inr (lin (big & R) (reify atom) unfold follows in tt)
+      | inl none ↦ elim (gaps_some rest more) [
+        | inr big ↦ inr (lin (big & one.0.2) (reify atom) unfold follows in tt)
+        | inl nothing_more ↦ inl (lin (none & nothing_more) (reify atom) unfold follows in tt)
+      ]
+    ]
+
+-- The numbers: `s` is the sum so far, `S` the exact one, `r` the rounding that comes off, and `t` the total. `c` is the error of
+-- n roundings and `u` that of one.
+less_rounding : (c u s S r t : ℚ) → 𝟘 Q.≤ u → u Q.≤ c → c Q.≤ 1 // 16 → 𝟘 Q.≤ S
+    → s Q.≤ (𝟙 Q.+ (c Q.- u) Q.* most c) Q.* S → nat 2 Q.* c Q.* (𝟙 Q.- nat 2 Q.* u) Q.* s Q.≤ r → (𝟙 Q.- c) Q.* S Q.≤ t
+    → s Q.- r Q.≤ t
+less_rounding c u s S r t u0 uc c1 S0 high off low =
+    let c0 : 𝟘 Q.≤ c = lin (u0 & uc) (reify atom) unfold follows in tt in
+    let p = nat 2 Q.* c Q.* (𝟙 Q.- nat 2 Q.* u) in
+    let cc0 : 𝟘 Q.≤ c Q.* c = lin (c0 ✕ c0) (reify atom) unfold follows in tt in
+    let cc : c Q.* c Q.≤ 1 // 256 = lin (c0 ✕ c1 & c1) (reify atom) unfold follows in tt in
+    let ccc0 : 𝟘 Q.≤ c Q.* c Q.* c = lin (cc0 ✕ c0) (reify atom) unfold follows in tt in
+    let ccc : c Q.* c Q.* c Q.≤ 1 // 256 = lin (cc0 ✕ c1 & cc) (reify atom) unfold follows in tt in
+    let uu0 : 𝟘 Q.≤ u Q.* u = lin (u0 ✕ u0) (reify atom) unfold follows in tt in
+    let p1 : p Q.≤ 𝟙 = lin (c1 & c0 ✕ u0) (reify atom) unfold follows in tt in
+    let factor : (𝟙 Q.+ (c Q.- u) Q.* most c) Q.* (𝟙 Q.- p) Q.≤ 𝟙 Q.- c =
+      lin (u0 ✕ c1 & u0 ✕ cc & u0 ✕ ccc & u0 & ccc0 & c0 ✕ uu0 & cc0 ✕ uu0) (reify atom) unfold follows in tt in
+    lin (high ✕ p1 & factor ✕ S0 & off & low) (reify atom) unfold follows in tt
+
+-- 2^-52
+abbrev epsilon : Float
+epsilon = lit 4372995238176751616
+
+epsilon_val : val epsilon ≡ nat 2 Q.* ulp
+unfolding val
+epsilon_val = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+epsilon_good : Good epsilon
+unfolding fits
+epsilon_good = (tt, tt)
+
+-- A product that is far above the least normal number has one relative rounding.
+one_product : (x y : Float) → Good x → Good y → 𝟘 Q.≤ val x Q.* val y → 1 // (2 ^ 1000) Q.≤ val x Q.* val y → val x Q.* val y Q.≤ nat (2 ^ 1000)
+    → Good (x * y) × ((𝟙 Q.- ulp) Q.* (val x Q.* val y) Q.≤ val (x * y)) × (val (x * y) Q.≤ (𝟙 Q.+ ulp) Q.* (val x Q.* val y))
+one_product x y X Y e0 some much =
+    let e = val x Q.* val y in
+    let size = Order.abs_of_nonneg ℚ_algebra e e0 in
+    let (fine, is) = mul_good x y X Y (lin (size & much & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt) in
+    let (low, high) = fl_error_normal binary64 e (lin (size & some) (reify atom) unfold follows in tt) in
+    (fine, lin (is & low & high & size) (reify atom) unfold follows in tt, lin (is & low & high & size) (reify atom) unfold follows in tt)
+
+-- The rounding of a sum `g` of n gaps, for fewer than 2^32 pieces.
+rounding_is : (n : ℕ) (g : Float) → N.◌<◌ n (2 ^ 32) → N.◌≤◌ 1 n → Good g → 𝟘 Q.≤ val g → val g Q.≤ nat (2 ^ 640)
+    → (val g ≡ 𝟘) ⊎ (1 // (2 ^ 601) Q.≤ val g)
+    → Good (rounding n g) × (𝟘 Q.≤ val (rounding n g)) × (val (rounding n g) Q.≤ nat (2 ^ 650))
+        × (nat 2 Q.* out_by n Q.* (𝟙 Q.- nat 2 Q.* ulp) Q.* val g Q.≤ val (rounding n g))
+rounding_is n g few some g_good g0 g_low g_some =
+    subst (λ m. let r = epsilon * m * g in
+        Good r × (𝟘 Q.≤ val r) × (val r Q.≤ nat (2 ^ 650)) × (nat 2 Q.* out_by n Q.* (𝟙 Q.- nat 2 Q.* ulp) Q.* val g Q.≤ val r))
+      (sym (ap (λ b. cond b (of_int binary64 (pos n)) infinity) ((ltb-eq-true_iff n (2 ^ 32)).1 few))) (
+      let (count_good, count_is) = of_int_exact (pos n) (omega only (few)) in
+      let count = of_int binary64 (pos n) in
+      let c = out_by n in
+      let c1 = out_small n (omega only (few)) in
+      let c0 : ulp Q.≤ c = lin (nat_mono 1 n some ✕ ulp_up) (reify atom) unfold follows in tt in
+      let both : val epsilon Q.* val count ≡ nat 2 Q.* c =
+        lin (ap₂ Q.◌*◌ epsilon_val count_is) (reify atom) unfold follows in tt in
+      let (p_good, p_low, p_high) = one_product epsilon count epsilon_good count_good
+        (lin (both & c0 & ulp_up) (reify atom) unfold follows in tt) (lin (both & c0) (reify atom) unfold follows in tt)
+        (lin (both & c1 & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt) in
+      let p = val (epsilon * count) in
+      let p_up : ulp Q.≤ p = lin (p_low & both & c0) (reify atom) unfold follows in tt in
+      let p_down : p Q.≤ 𝟙 = lin (p_high & both & c1) (reify atom) unfold follows in tt in
+      let p_near : nat 2 Q.* c Q.* (𝟙 Q.- ulp) Q.≤ p = lin (p_low & multiple (𝟙 Q.- ulp) both) (reify atom) unfold follows in tt in
+      let e0 : 𝟘 Q.≤ p Q.* val g = lin (p_up ✕ g0 & g0) (reify atom) unfold follows in tt in
+      let e_low : p Q.* val g Q.≤ nat (2 ^ 640) = lin (p_down ✕ g0 & g_low) (reify atom) unfold follows in tt in
+      elim g_some [
+        | inl none ↦
+            let e = p Q.* val g in
+            let e_is : e ≡ 𝟘 = lin (multiple p none) (reify atom) unfold follows in tt in
+            let size = Order.abs_of_nonneg ℚ_algebra e e0 in
+            let (fine, is) = mul_good (epsilon * count) g p_good g_good (lin (size & e_is) (reify atom) unfold follows in tt) in
+            let (low, high) = fl_error binary64 e in
+            let up : 𝟘 Q.≤ val (epsilon * count * g) = subst (λ q. 𝟘 Q.≤ q) (sym is) (fl_nonneg binary64 e e0) in
+            (fine, up, lin (is & high & low & size & e_is) (reify atom) unfold follows in tt
+              , lin (up & multiple (nat 2 Q.* c Q.* (𝟙 Q.- nat 2 Q.* ulp)) none) (reify atom) unfold follows in tt)
+        | inr big ↦
+            let (fine, low, high) = one_product (epsilon * count) g p_good g_good e0
+              (lin (p_up ✕ big & big & p_up) (reify atom) unfold follows in tt) (lin (e_low & //_nonneg (2 ^ 640) 1) (reify atom) unfold follows in tt) in
+            let kept : (𝟙 Q.- ulp) Q.* (p Q.* val g) Q.≤ val (epsilon * count * g) = low in
+            let first : nat 2 Q.* c Q.* (𝟙 Q.- ulp) Q.* val g Q.≤ p Q.* val g = lin (p_near ✕ g0) (reify atom) unfold follows in tt in
+            let cg0 : 𝟘 Q.≤ c Q.* val g = lin (c0 ✕ g0 & ulp_up ✕ g0) (reify atom) unfold follows in tt in
+            let uu0 : 𝟘 Q.≤ ulp Q.* ulp = lin (ulp_up ✕ ulp_up) (reify atom) unfold follows in tt in
+            let square : 𝟘 Q.≤ c Q.* val g Q.* (ulp Q.* ulp) =
+              lin (cg0 ✕ uu0) (reify atom) unfold follows in tt in
+            (fine, lin (kept & e0) (reify atom) unfold follows in tt, lin (high & e_low & e0) (reify atom) unfold follows in tt
+              , lin (kept & first & square) (reify atom) unfold follows in tt)
+      ])
+
+pub gaps_both : (xs ys : List Float) → AreGaps xs → AreGaps ys → AreGaps (xs ++ ys)
+gaps_both [] ys _ all = all
+gaps_both (x ∷ rest) ys (one, more) all = (one, gaps_both rest ys more all)
+
+pub gaps_move : {xs ys : List Float} → Permᴰ xs ys → AreGaps xs → AreGaps ys
+gaps_move Permᴰ.nil _ = tt
+gaps_move (Permᴰ.cons e rest) (one, more) = (subst IsGap e one, gaps_move rest more)
+gaps_move (Permᴰ.swap down up) (one, (two, more)) = (subst IsGap up two, (subst IsGap down one, more))
+gaps_move (Permᴰ.trans one other) all = gaps_move other (gaps_move one all)
+
+-- `gap` less its rounding is not above the total of a path that goes on with these gaps.
+pub least_low : (n : ℕ) (gaps more terms : List Float) → N.◌<◌ n (2 ^ 32) → N.◌<◌ (length gaps) n → length terms ≡ n
+    → AreGaps gaps → AreLow more → Permᴰ (gaps ++ more) terms
+    → let g = foldl ◌+◌ (lit 0) gaps in le (g - rounding n g) (sum_of terms) ≡ true
+least_low n gaps more terms few fewer count firsts others moves =
+    let c = out_by n in let S = exact_sum gaps in let W = exact_sum terms in
+    let k = length gaps in let a = out_by k in
+    let g = foldl ◌+◌ (lit 0) gaps in let t = sum_of terms in let r = rounding n g in
+    let all = low_both gaps more (gaps_are_low gaps firsts) others in
+    let S0 = terms_up gaps (gap_terms gaps firsts) in
+    let M0 = terms_up more (low_terms more others) in
+    let W_is : W ≡ S Q.+ exact_sum more = sym (exact_moves moves) ∙ exact_both gaps more in
+    let size : length (gaps ++ more) ≡ n = moved_length moves ∙ count in
+    let W_low : W Q.≤ nat (2 ^ 632) =
+      lin (exact_moves moves & low_sum (gaps ++ more) all & nat_mono (length (gaps ++ more)) (2 ^ 32) (omega only (size, few)) ✕ //_nonneg (2 ^ 600) 1) (reify atom) unfold follows in tt in
+    let W_far : W Q.≤ nat (2 ^ 1000) = lin (W_low & //_nonneg (2 ^ 632) 1) (reify atom) unfold follows in tt in
+    let S_low : S Q.≤ nat (2 ^ 632) = lin (W_low & W_is & M0) (reify atom) unfold follows in tt in
+    let (g_is, g_low, g_high) = near_zero n (lit 0) gaps zero_is.0 zero_is.1 (omega only (few)) (omega only (fewer)) (gap_terms gaps firsts)
+      (lin (S_low & //_nonneg (2 ^ 632) 1) (reify atom) unfold follows in tt) in
+    let (t_is, t_low, _) = near_zero n low_zero terms low_zero_is.0 low_zero_is.1 (omega only (few)) (omega only (count))
+      (terms_move moves (low_terms (gaps ++ more) all)) W_far in
+    let c1 = out_small n (omega only (few)) in
+    let a0 = out_up k in
+    let ac : a Q.≤ c Q.- ulp = lin (out_mono (suc k) n fewer & out_more k) (reify atom) unfold follows in tt in
+    let c0 : ulp Q.≤ c = lin (a0 & ac) (reify atom) unfold follows in tt in
+    let most0 : 𝟘 Q.≤ most c = lin (c0 & ulp_up) (reify atom) unfold follows in tt in
+    let less : (𝟙 Q.+ a Q.* most c) Q.* S Q.≤ (𝟙 Q.+ (c Q.- ulp) Q.* most c) Q.* S =
+      let f : a Q.* most c Q.≤ (c Q.- ulp) Q.* most c = lin (ac ✕ most0) (reify atom) unfold follows in tt in
+      lin (f ✕ S0) (reify atom) unfold follows in tt in
+    let two : (𝟙 Q.+ a Q.* most c) Q.* S Q.≤ nat 2 Q.* S =
+      lin (factor_low a c a0 (lin (ac & ulp_up) (reify atom) unfold follows in tt) c1 ✕ S0) (reify atom) unfold follows in tt in
+    let g_far : val g Q.≤ nat (2 ^ 640) = lin (g_high & two & S_low) (reify atom) unfold follows in tt in
+    let some : (val g ≡ 𝟘) ⊎ (1 // (2 ^ 601) Q.≤ val g) = elim (gaps_some gaps firsts) [
+      | inl none ↦ inl (lin (g_high & two & none & g_is.2) (reify atom) unfold follows in tt)
+      | inr big ↦
+          let half : 1 // 2 Q.≤ 𝟙 Q.- a = lin (ac & c1 & ulp_up) (reify atom) unfold follows in tt in
+          inr (lin (g_low & half ✕ S0 & big) (reify atom) unfold follows in tt)
+    ] in
+    let (r_good, r0, r_far, r_off) = rounding_is n g few (omega only (fewer)) (term_good g g_is) g_is.2 g_far some in
+    let t_from : (𝟙 Q.- c) Q.* W Q.≤ val t = subst (λ m. (𝟙 Q.- out_by m) Q.* W Q.≤ val t) count t_low in
+    let rest_up : 𝟘 Q.≤ 𝟙 Q.- c = lin c1 (reify atom) unfold follows in tt in
+    let below : val g Q.- val r Q.≤ val t =
+      less_rounding c ulp (val g) S (val r) (val t) ulp_up c0 (lin c1 (reify atom) unfold follows in tt) S0 (lin (g_high & less) (reify atom) unfold follows in tt) r_off
+        (lin (t_from & multiple (𝟙 Q.- c) W_is & rest_up ✕ M0) (reify atom) unfold follows in tt) in
+    let (d_good, d_is) = sub_good g r (term_good g g_is) r_good
+      (Order.abs-≤ ℚ_algebra _ _ (lin (g_far & r0) (reify atom) unfold follows in tt) (lin (r_far & g_is.2) (reify atom) unfold follows in tt)) in
+    let order : val (g - r) Q.≤ val t =
+      lin (d_is & fl_mono binary64 _ _ below & fl-val binary64 t t_is.1 t_is.0) (reify atom) unfold follows in tt in
+    is_true _ ((le_iff (g - r) t d_good.0 t_is.0).1 order)
+
+-- What is not as close as the best one stays so where a higher number is in its place.
+pub not_as_close : (n : ℕ) (low t best : Float) → le low t ≡ true → is_as_close n low best ≡ false → is_as_close n t best ≡ false
+not_as_close n low t best below far =
+    FloatSigns.is_false _ λ close. false≢true (sym far ∙ is_true _ (le_trans low t _ (holds _ below) (holds _ close)))
+
+-- The sum of numbers is a double, also where it is the start.
+sum_fits : (run : Float) (terms : List Float) → FloatSigns.Held run → FloatSigns.Held (foldl ◌+◌ run terms)
+sum_fits run [] held = held
+sum_fits run (x ∷ rest) _ = sum_fits (run + x) rest (FloatSigns.sum_held run x)
+
+-- The sum of fewer than 2^32 such terms is a double that is not below 0 and at most 2^640.
+pub total_modest : (xs terms : List Float) → length xs N.< 2 ^ 32 → AreLow xs → Perm xs terms
+    → IsTerm (sum_of terms) × (val (sum_of terms) Q.≤ nat (2 ^ 640))
+total_modest xs terms few all moves =
+    let S = exact_sum xs in let n = length xs in
+    let S0 = terms_up xs (low_terms xs all) in
+    let S_low : S Q.≤ nat (2 ^ 632) =
+      lin (low_sum xs all & nat_mono n (2 ^ 32) (omega only (few)) ✕ //_nonneg (2 ^ 600) 1) (reify atom) unfold follows in tt in
+    let (number, low, high) = near_any xs terms (sum_of terms) moves (sums_near terms) few (low_terms xs all)
+      (lin (S_low & //_nonneg (2 ^ 632) 1) (reify atom) unfold follows in tt) in
+    let c = out_by n in
+    let c1 = out_small n (omega only (few)) in
+    let c0 = out_up n in
+    let factor : 𝟙 Q.+ c Q.* most c Q.≤ nat 2 = lin (c0 ✕ c1 & c1) (reify atom) unfold follows in tt in
+    let rest_up : 𝟘 Q.≤ 𝟙 Q.- c = lin c1 (reify atom) unfold follows in tt in
+    ((number, sum_fits low_zero terms (λ _. low_zero_is.0.1) number, lin (rest_up ✕ S0 & low) (reify atom) unfold follows in tt),
+      lin (high & factor ✕ S0 & S_low) (reify atom) unfold follows in tt)
+
+pub gaps_after : (xs ys : List Float) → AreGaps (xs ++ ys) → AreGaps ys
+gaps_after [] _ all = all
+gaps_after (x ∷ rest) ys (_, more) = gaps_after rest ys more
+
+-- A product of two numbers that are not below 0 is not below 0, also where it is very small.
+low_product : (x y : Float) → Good x → 𝟘 Q.≤ val x → Good y → 𝟘 Q.≤ val y → val x Q.* val y Q.≤ nat (2 ^ 1000)
+    → Good (x * y) × (𝟘 Q.≤ val (x * y)) × (val (x * y) Q.≤ nat 2 Q.* (val x Q.* val y) Q.+ 𝟙)
+low_product x y X x0 Y y0 much =
+    let e = val x Q.* val y in
+    let e0 : 𝟘 Q.≤ e = lin (x0 ✕ y0) (reify atom) unfold follows in tt in
+    let size = Order.abs_of_nonneg ℚ_algebra e e0 in
+    let (fine, is) = mul_good x y X Y (lin (size & much & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt) in
+    let (low, high) = fl_error binary64 e in
+    let up : 𝟘 Q.≤ val (x * y) = subst (λ q. 𝟘 Q.≤ q) (sym is) (fl_nonneg binary64 e e0) in
+    (fine, up, lin (is & high & low & size & e0) (reify atom) unfold follows in tt)
+
+-- 8
+abbrev eight : Float
+eight = lit 4620693217682128896
+
+eight_val : val eight ≡ nat 8
+unfolding val
+eight_val = lin (//_nonneg 1 1) (reify atom) unfold follows in tt
+
+eight_good : Good eight
+unfolding fits
+eight_good = (tt, tt)
+
+-- A number that is not above the best one is as close.
+pub close_below : (n : ℕ) (t best : Float) → n N.< 2 ^ 32 → IsTerm t → IsTerm best → val best Q.≤ nat (2 ^ 640) → val t Q.≤ val best → is_as_close n t best ≡ true
+close_below n t best few t_is best_is low under = is_true _ close
+  where
+    close : T (is_as_close n t best)
+    close =
+      let g_good = term_good best best_is in
+      let (r_good, r0, r_low) : Good (rounding n best) × (𝟘 Q.≤ val (rounding n best)) × (val (rounding n best) Q.≤ nat (2 ^ 643)) =
+        subst (λ m. let r = epsilon * m * best in Good r × (𝟘 Q.≤ val r) × (val r Q.≤ nat (2 ^ 643)))
+          (sym (ap (λ b. cond b (of_int binary64 (pos n)) infinity) ((ltb-eq-true_iff n (2 ^ 32)).1 few))) (
+          let (count_good, count_is) = of_int_exact (pos n) (omega only (few)) in
+          let count = of_int binary64 (pos n) in
+          let c1 = out_small n (omega only (few)) in
+          let both : val epsilon Q.* val count ≡ nat 2 Q.* out_by n = lin (ap₂ Q.◌*◌ epsilon_val count_is) (reify atom) unfold follows in tt in
+          let (p_good, p0, p_low) = low_product epsilon count epsilon_good (lin (epsilon_val & ulp_up) (reify atom) unfold follows in tt)
+            count_good (lin (count_is & //_nonneg n 1) (reify atom) unfold follows in tt) (lin (both & c1 & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt) in
+          let p_down : val (epsilon * count) Q.≤ nat 2 = lin (p_low & both & c1) (reify atom) unfold follows in tt in
+          let e_low : val (epsilon * count) Q.* val best Q.≤ nat (2 ^ 641) = lin (p_down ✕ best_is.2 & low) (reify atom) unfold follows in tt in
+          let (fine, up, top) = low_product (epsilon * count) best p_good p0 g_good best_is.2 (lin (e_low & //_nonneg (2 ^ 641) 1) (reify atom) unfold follows in tt) in
+          (fine, up, lin (top & e_low & //_nonneg (2 ^ 641) 1) (reify atom) unfold follows in tt)) in
+      let much : val eight Q.* val (rounding n best) Q.≤ nat (2 ^ 646) = lin (r_low & multiple (val (rounding n best)) eight_val) (reify atom) unfold follows in tt in
+      let (y_good, y0, y_low) = low_product eight (rounding n best) eight_good (lin (eight_val & //_nonneg 8 1) (reify atom) unfold follows in tt) r_good r0
+        (lin (much & //_nonneg (2 ^ 646) 1) (reify atom) unfold follows in tt) in
+      let y = eight * rounding n best in
+      let (sum, is, _, _) = one_sum best y best_is (y_good.0, y_good.1, y0) (lin (low & y_low & much & //_nonneg (2 ^ 646) 1) (reify atom) unfold follows in tt) in
+      let raised : val best Q.≤ val (best + y) =
+        lin (is & fl_mono binary64 (val best) (val best Q.+ val y) (lin y0 (reify atom) unfold follows in tt) & fl-val binary64 best best_is.1 best_is.0) (reify atom) unfold follows in tt in
+      (le_iff t (best + y) t_is.0 sum.0).1 (lin (under & raised) (reify atom) unfold follows in tt)
+
+-- A number that is not as close as the best one is not below it.
+pub far_above : (n : ℕ) (t best : Float) → n N.< 2 ^ 32 → IsTerm t → IsTerm best → val best Q.≤ nat (2 ^ 640) → is_as_close n t best ≡ false → le best t ≡ true
+far_above n t best few t_is best_is low far =
+    elim (≤_dec (val best) (val t)) [
+      | inl over ↦ is_true _ ((le_iff best t best_is.0 t_is.0).1 over)
+      | inr under ↦ absurd (false≢true (sym far ∙ close_below n t best few t_is best_is low (lin under (reify atom) unfold follows in tt))) ]
+
+-- A product of two numbers that are not below 0 is above the exact one by at most one relative rounding and half the least number above 0.
+product_over : (x y : Float) → Good x → 𝟘 Q.≤ val x → Good y → 𝟘 Q.≤ val y → val x Q.* val y Q.≤ nat (2 ^ 1000)
+    → val (x * y) Q.≤ (𝟙 Q.+ ulp) Q.* (val x Q.* val y) Q.+ 1 // (2 ^ 1074)
+product_over x y X x0 Y y0 much =
+    let e = val x Q.* val y in
+    let e0 : 𝟘 Q.≤ e = lin (x0 ✕ y0) (reify atom) unfold follows in tt in
+    let size = Order.abs_of_nonneg ℚ_algebra e e0 in
+    let (fine, is) = mul_good x y X Y (lin (size & much & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt) in
+    let (low, high) = fl_error binary64 e in
+    lin (is & high & low & size & e0) (reify atom) unfold follows in tt
+
+-- The numbers: `t` is the total of the best path, `a` the factor of `rounding`, `r` the rounding, `y` the margin, and `h` the sum of `t` and the margin.
+-- `z` is what a product that is very small can lose.
+close_by : (c t a r y h z : ℚ) → ulp Q.≤ c → 𝟘 Q.≤ t → 𝟘 Q.≤ z → a Q.≤ (𝟙 Q.+ ulp) Q.* (nat 2 Q.* c)
+    → r Q.≤ (𝟙 Q.+ ulp) Q.* (a Q.* t) Q.+ z → y Q.≤ (𝟙 Q.+ ulp) Q.* (nat 8 Q.* r) Q.+ z → h Q.≤ (𝟙 Q.+ ulp) Q.* (t Q.+ y)
+    → h Q.≤ (𝟙 Q.+ (35 // 2) Q.* c) Q.* t Q.+ nat 10 Q.* z
+close_by c t a r y h z c0 t0 z0 a_high r_high y_high h_high =
+    let ct : ulp Q.* t Q.≤ c Q.* t = lin (c0 ✕ t0) (reify atom) unfold follows in tt in
+    let ct0 : 𝟘 Q.≤ c Q.* t = lin (ct & ulp_up ✕ t0) (reify atom) unfold follows in tt in
+    let at : a Q.* t Q.≤ (𝟙 Q.+ ulp) Q.* (nat 2 Q.* (c Q.* t)) = lin (a_high ✕ t0) (reify atom) unfold follows in tt in
+    lin (r_high & y_high & h_high & at & ct & ct0 & z0) (reify atom) unfold follows in tt
+
+-- A total that is as close as the best one is above it by at most 18 roundings for each piece.
+pub close_above : (n : ℕ) (u t : Float) → n N.< 2 ^ 32 → N.◌≤◌ 1 n → IsTerm u → IsTerm t → val t Q.≤ nat (2 ^ 640) → is_as_close n u t ≡ true
+    → val u Q.≤ (𝟙 Q.+ (35 // 2) Q.* out_by n) Q.* val t Q.+ 1 // (2 ^ 1070)
+close_above n u t few some u_is t_is low close =
+    let c = out_by n in let T = val t in let tiny = 1 // (2 ^ 1074) in
+    let t_good = term_good t t_is in
+    let c1 = out_small n (omega only (few)) in
+    let c0 : ulp Q.≤ c = lin (nat_mono 1 n some ✕ ulp_up) (reify atom) unfold follows in tt in
+    let (count_good, count_is) = of_int_exact (pos n) (omega only (few)) in
+    let count = of_int binary64 (pos n) in
+    let both : val epsilon Q.* val count ≡ nat 2 Q.* c = lin (ap₂ Q.◌*◌ epsilon_val count_is) (reify atom) unfold follows in tt in
+    let (a_good, a_low, a_top) = one_product epsilon count epsilon_good count_good
+      (lin (both & c0 & ulp_up) (reify atom) unfold follows in tt) (lin (both & c0) (reify atom) unfold follows in tt)
+      (lin (both & c1 & //_nonneg (2 ^ 1000) 1) (reify atom) unfold follows in tt) in
+    let a = val (epsilon * count) in
+    let a0 : 𝟘 Q.≤ a = lin (a_low & both & c0 & ulp_up) (reify atom) unfold follows in tt in
+    let a_high : a Q.≤ (𝟙 Q.+ ulp) Q.* (nat 2 Q.* c) = lin (a_top & multiple (𝟙 Q.+ ulp) both) (reify atom) unfold follows in tt in
+    let a_one : a Q.≤ 𝟙 = lin (a_high & c1) (reify atom) unfold follows in tt in
+    let e_low : a Q.* T Q.≤ nat (2 ^ 640) = lin (a_one ✕ t_is.2 & low) (reify atom) unfold follows in tt in
+    let e_far : a Q.* T Q.≤ nat (2 ^ 1000) = lin (e_low & //_nonneg (2 ^ 640) 1) (reify atom) unfold follows in tt in
+    let r = epsilon * count * t in
+    let same : rounding n t ≡ r = ap (λ b. epsilon * cond b (of_int binary64 (pos n)) infinity * t) ((ltb-eq-true_iff n (2 ^ 32)).1 few) in
+    let (r_good, r0, r_low) = low_product (epsilon * count) t a_good a0 t_good t_is.2 e_far in
+    let r_high = product_over (epsilon * count) t a_good a0 t_good t_is.2 e_far in
+    let much : val eight Q.* val r Q.≤ nat (2 ^ 646) = lin (r_low & e_low & //_nonneg (2 ^ 640) 1 & multiple (val r) eight_val) (reify atom) unfold follows in tt in
+    let much_far : val eight Q.* val r Q.≤ nat (2 ^ 1000) = lin (much & //_nonneg (2 ^ 646) 1) (reify atom) unfold follows in tt in
+    let eight0 : 𝟘 Q.≤ val eight = lin (eight_val & //_nonneg 8 1) (reify atom) unfold follows in tt in
+    let (y_good, y0, y_low) = low_product eight r eight_good eight0 r_good r0 much_far in
+    let y = eight * r in
+    let y_high : val y Q.≤ (𝟙 Q.+ ulp) Q.* (nat 8 Q.* val r) Q.+ tiny =
+      lin (product_over eight r eight_good eight0 r_good r0 much_far & multiple ((𝟙 Q.+ ulp) Q.* val r) eight_val) (reify atom) unfold follows in tt in
+    let (sum, _, _, h_high) = one_sum t y t_is (y_good.0, y_good.1, y0) (lin (low & y_low & much & //_nonneg (2 ^ 646) 1) (reify atom) unfold follows in tt) in
+    let as_said : le u (t + y) ≡ true = subst (λ x. le u (t + eight * x) ≡ true) same close in
+    let under : val u Q.≤ val (t + y) = (le_iff u (t + y) u_is.0 sum.0).0 (holds _ as_said) in
+    let top = close_by c T a (val r) (val y) (val (t + y)) tiny c0 t_is.2 (//_nonneg 1 (2 ^ 1074)) a_high r_high y_high h_high in
+    lin (under & top) (reify atom) unfold follows in tt
+
+-- The numbers: `t` and `u` are the totals of the best path and of the other one, and `p` and `w` are the exact sums.
+beside_by : (c p w t u : ℚ) → ulp Q.≤ c → c Q.≤ 1 // (2 ^ 21) → 𝟘 Q.≤ p → t Q.≤ (𝟙 Q.+ c Q.* most c) Q.* p → u Q.≤ (𝟙 Q.+ (35 // 2) Q.* c) Q.* t Q.+ 1 // (2 ^ 1070)
+    → (𝟙 Q.- c) Q.* w Q.≤ u → w Q.≤ (𝟙 Q.+ nat 20 Q.* c) Q.* p Q.+ 1 // (2 ^ 1000)
+beside_by c p w t u c_some c1 p0 t_high u_high w_low =
+    let c0 : 𝟘 Q.≤ c = lin (ulp_up & c_some) (reify atom) unfold follows in tt in
+    let cp0 : 𝟘 Q.≤ c Q.* p = lin (c0 ✕ p0) (reify atom) unfold follows in tt in
+    let ccp0 : 𝟘 Q.≤ c Q.* (c Q.* p) = lin (c0 ✕ cp0) (reify atom) unfold follows in tt in
+    let ccp : c Q.* (c Q.* p) Q.≤ (1 // (2 ^ 21)) Q.* (c Q.* p) = lin (c1 ✕ cp0) (reify atom) unfold follows in tt in
+    let cccp : c Q.* (c Q.* (c Q.* p)) Q.≤ (1 // (2 ^ 21)) Q.* (c Q.* (c Q.* p)) = lin (c1 ✕ ccp0) (reify atom) unfold follows in tt in
+    let ct : c Q.* t Q.≤ c Q.* p Q.+ c Q.* (c Q.* p) Q.+ nat 2 Q.* (c Q.* (c Q.* (c Q.* p))) = lin (c0 ✕ t_high) (reify atom) unfold follows in tt in
+    let high : (𝟙 Q.- c) Q.* w Q.≤ p Q.+ (75 // 4) Q.* (c Q.* p) Q.+ 1 // (2 ^ 1070) = lin (w_low & u_high & t_high & ct & ccp & cccp & cp0 & ccp0) (reify atom) unfold follows in tt in
+    let D = (𝟙 Q.+ nat 20 Q.* c) Q.* p Q.+ 1 // (2 ^ 1000) in
+    elim (≤_dec w D) [
+      | inl is ↦ is
+      | inr over ↦
+          let above : D Q.≤ w = lin over (reify atom) unfold follows in tt in
+          let rest_up : 𝟘 Q.≤ 𝟙 Q.- c = lin c1 (reify atom) unfold follows in tt in
+          let low : (𝟙 Q.- c) Q.* D Q.≤ (𝟙 Q.- c) Q.* w = lin (rest_up ✕ above) (reify atom) unfold follows in tt in
+          absurd (lin (high & low & ccp & cp0 & c1) (reify atom) unfold follows in tt) ]
+
+-- Then its exact sum is not above the limit `IsBeside`.
+pub exact_beside : (n : ℕ) (u t : Float) (p w : ℚ) → n N.< 2 ^ 32 → N.◌≤◌ 1 n → IsTerm u → IsTerm t → val t Q.≤ nat (2 ^ 640) → 𝟘 Q.≤ p → is_as_close n u t ≡ true
+    → val t Q.≤ (𝟙 Q.+ out_by n Q.* most (out_by n)) Q.* p → (𝟙 Q.- out_by n) Q.* w Q.≤ val u → IsBeside n p w
+exact_beside n u t p w few some u_is t_is low p0 close t_high u_low =
+    let c = out_by n in
+    let c1 = out_small n (omega only (few)) in
+    let c0 : ulp Q.≤ c = lin (nat_mono 1 n some ✕ ulp_up) (reify atom) unfold follows in tt in
+    let top = close_above n u t few some u_is t_is low close in
+    beside_by c p w (val t) (val u) c0 c1 p0 t_high top u_low
+
+-- ---- What the float totals tell of the exact sums
+
+-- The float sum of fewer than 2^32 such terms is near their exact sum.
+pub total_near : (xs terms : List Float) → length xs N.< 2 ^ 32 → AreLow xs → Perm xs terms → IsNearSum (length xs) (sum_of terms) (exact_sum xs)
+total_near xs terms few all moves =
+    let n = length xs in
+    let S_low : exact_sum xs Q.≤ nat (2 ^ 632) =
+      lin (low_sum xs all & nat_mono n (2 ^ 32) (omega only (few)) ✕ //_nonneg (2 ^ 600) 1) (reify atom) unfold follows in tt in
+    near_any xs terms (sum_of terms) moves (sums_near terms) few (low_terms xs all) (lin (S_low & //_nonneg (2 ^ 632) 1) (reify atom) unfold follows in tt)
+
+-- The numbers: `t` is the total of the best path and `u` that of the other one, `P` and `W` are the exact sums. `c` is the error of
+-- n roundings and `e` that of one. `y` is the margin of `as_close`, and `h` the sum of `t` and the margin.
+less_by : (c e t u P W y r h : ℚ) → 𝟘 Q.≤ e → e Q.≤ c → c Q.≤ 1 // 1024 → 𝟘 Q.≤ t → 𝟘 Q.≤ P → 𝟘 Q.≤ W
+    → nat 2 Q.* c Q.* (𝟙 Q.- nat 2 Q.* e) Q.* t Q.≤ r → (𝟙 Q.- e) Q.* (nat 8 Q.* r) Q.≤ y → (𝟙 Q.- e) Q.* (t Q.+ y) Q.≤ h → h Q.≤ u
+    → (𝟙 Q.- c) Q.* P Q.≤ t → u Q.≤ (𝟙 Q.+ c Q.* most c) Q.* W
+    → P Q.+ nat 2 Q.* (c Q.* P) Q.+ c Q.* t Q.≤ W Q.+ nat 2 Q.* (c Q.* W)
+less_by c e t u P W y r h e0 ec c1 t0 P0 W0 r_low y_low h_low above down up =
+    let c0 : 𝟘 Q.≤ c = lin (e0 & ec) (reify atom) unfold follows in tt in
+    let ct0 : 𝟘 Q.≤ c Q.* t = lin (c0 ✕ t0) (reify atom) unfold follows in tt in
+    let e1 : e Q.≤ 1 // 1024 = lin (ec & c1) (reify atom) unfold follows in tt in
+    let r_half : c Q.* t Q.≤ r = lin (r_low & e1 ✕ ct0 & ct0) (reify atom) unfold follows in tt in
+    let r0 : 𝟘 Q.≤ r = lin (r_half & ct0) (reify atom) unfold follows in tt in
+    let r_near : (15 // 8) Q.* (c Q.* t) Q.≤ r = lin (r_low & e1 ✕ ct0 & ct0) (reify atom) unfold follows in tt in
+    let y_near : nat 7 Q.* r Q.≤ y = lin (y_low & e1 ✕ r0 & r0) (reify atom) unfold follows in tt in
+    let y_far : nat 12 Q.* (c Q.* t) Q.≤ y = lin (y_near & r_near & ct0) (reify atom) unfold follows in tt in
+    let ty0 : 𝟘 Q.≤ t Q.+ y = lin (y_far & ct0 & t0) (reify atom) unfold follows in tt in
+    let cct : c Q.* (c Q.* t) Q.≤ (1 // 1024) Q.* (c Q.* t) = lin (c1 ✕ ct0) (reify atom) unfold follows in tt in
+    let part : e Q.* t Q.≤ c Q.* t = lin (ec ✕ t0) (reify atom) unfold follows in tt in
+    let y0 : 𝟘 Q.≤ y = lin (y_far & ct0) (reify atom) unfold follows in tt in
+    let ey : e Q.* y Q.≤ (1 // 1024) Q.* y = lin (e1 ✕ y0) (reify atom) unfold follows in tt in
+    let u_low : t Q.+ nat 6 Q.* (c Q.* t) Q.≤ u = lin (above & h_low & part & ey & y_far & ct0) (reify atom) unfold follows in tt in
+    let cP0 : 𝟘 Q.≤ c Q.* P = lin (c0 ✕ P0) (reify atom) unfold follows in tt in
+    let cW0 : 𝟘 Q.≤ c Q.* W = lin (c0 ✕ W0) (reify atom) unfold follows in tt in
+    let ccP : c Q.* (c Q.* P) Q.≤ (1 // 1024) Q.* (c Q.* P) = lin (c1 ✕ cP0) (reify atom) unfold follows in tt in
+    let ccW : c Q.* (c Q.* W) Q.≤ (1 // 1024) Q.* (c Q.* W) = lin (c1 ✕ cW0) (reify atom) unfold follows in tt in
+    let ct_low : c Q.* ((𝟙 Q.- c) Q.* P) Q.≤ c Q.* t = lin (c0 ✕ down) (reify atom) unfold follows in tt in
+    let low : P Q.+ nat 2 Q.* (c Q.* P) Q.+ c Q.* t Q.≤ u = lin (u_low & ct_low & down & ccP & cP0) (reify atom) unfold follows in tt in
+    let high : u Q.≤ W Q.+ nat 2 Q.* (c Q.* W) = lin (up & ccW & cW0) (reify atom) unfold follows in tt in
+    lin (low & high) (reify atom) unfold follows in tt
+
+-- Where a total is not as close as the best one, and the best one is not very small, the exact sums are apart by a part of the best total.
+apart_by : (n : ℕ) (u t : Float) (P W : ℚ) → n N.< 2 ^ 32 → N.◌≤◌ 1 n → IsTerm u → IsTerm t → val t Q.≤ nat (2 ^ 640) → 1 // (2 ^ 601) Q.≤ val t
+    → 𝟘 Q.≤ P → 𝟘 Q.≤ W → is_as_close n u t ≡ false → (𝟙 Q.- out_by n) Q.* P Q.≤ val t → val u Q.≤ (𝟙 Q.+ out_by n Q.* most (out_by n)) Q.* W
+    → P Q.+ nat 2 Q.* (out_by n Q.* P) Q.+ out_by n Q.* val t Q.≤ W Q.+ nat 2 Q.* (out_by n Q.* W)
+apart_by n u t P W few some u_is t_is low big P0 W0 far down up =
+    let c = out_by n in
+    let c1 = out_small n (omega only (few)) in
+    let c0 : ulp Q.≤ c = lin (nat_mono 1 n some ✕ ulp_up) (reify atom) unfold follows in tt in
+    let t_good = term_good t t_is in
+    let (r_good, r0, r_low, r_off) = rounding_is n t few some t_good t_is.2 low (inr big) in
+    let r = rounding n t in
+    let eight_r : val eight Q.* val r ≡ nat 8 Q.* val r = ap (λ q. q Q.* val r) eight_val in
+    let r_some : 1 // (2 ^ 700) Q.≤ val r =
+      let ct : ulp Q.* (1 // (2 ^ 601)) Q.≤ c Q.* val t = lin (c0 ✕ big & ulp_up ✕ big & c0) (reify atom) unfold follows in tt in
+      lin (r_off & ct & c0 ✕ t_is.2) (reify atom) unfold follows in tt in
+    let (y_good, y_low, y_high) = one_product eight r eight_good r_good
+      (lin (eight_r & r0) (reify atom) unfold follows in tt) (lin (eight_r & r_some) (reify atom) unfold follows in tt)
+      (lin (eight_r & r_low & //_nonneg (2 ^ 650) 1) (reify atom) unfold follows in tt) in
+    let y = eight * r in
+    let y_near : (𝟙 Q.- ulp) Q.* (nat 8 Q.* val r) Q.≤ val y = lin (y_low & multiple (𝟙 Q.- ulp) eight_r) (reify atom) unfold follows in tt in
+    let y_far : val y Q.≤ nat 9 Q.* val r = lin (y_high & multiple (𝟙 Q.+ ulp) eight_r & r0) (reify atom) unfold follows in tt in
+    let y0 : 𝟘 Q.≤ val y = lin (y_near & r0) (reify atom) unfold follows in tt in
+    let (sum, _, h_low, _) = one_sum t y t_is (y_good.0, y_good.1, y0) (lin (low & y_far & r_low & //_nonneg (2 ^ 640) 1) (reify atom) unfold follows in tt) in
+    let above : val (t + y) Q.≤ val u = elim (≤_dec (val u) (val (t + y))) [
+      | inl close ↦ absurd (false≢true (sym far ∙ is_true _ ((le_iff u (t + y) u_is.0 sum.0).1 close)))
+      | inr over ↦ lin over (reify atom) unfold follows in tt ] in
+    less_by c ulp (val t) (val u) P W (val y) (val r) (val (t + y)) ulp_up c0 (lin c1 (reify atom) unfold follows in tt) t_is.2 P0 W0 r_off y_near h_low above down up
+
+-- Where a total is not as close as the best one, its exact sum is not below that of the best one. The best total is 0 or not
+-- very small.
+pub exact_apart : (n : ℕ) (u t : Float) (P W : ℚ) → n N.< 2 ^ 32 → N.◌≤◌ 1 n → IsTerm u → IsTerm t → val t Q.≤ nat (2 ^ 640) → (val t ≡ 𝟘) ⊎ (1 // (2 ^ 601) Q.≤ val t)
+    → 𝟘 Q.≤ P → 𝟘 Q.≤ W → is_as_close n u t ≡ false → (𝟙 Q.- out_by n) Q.* P Q.≤ val t → val u Q.≤ (𝟙 Q.+ out_by n Q.* most (out_by n)) Q.* W → P Q.≤ W
+exact_apart n u t P W few some u_is t_is low sizes P0 W0 far down up =
+    let c = out_by n in
+    let c1 = out_small n (omega only (few)) in
+    let c0 : ulp Q.≤ c = lin (nat_mono 1 n some ✕ ulp_up) (reify atom) unfold follows in tt in
+    elim sizes [
+    | inl nothing_there ↦ lin (down & nothing_there & c1 ✕ P0 & P0 & W0) (reify atom) unfold follows in tt
+    | inr big ↦
+        let by = apart_by n u t P W few some u_is t_is low big P0 W0 far down up in
+        elim (≤_dec P W) [
+          | inl is ↦ is
+          | inr over ↦
+              let less : W Q.≤ P = lin over (reify atom) unfold follows in tt in
+              let ct0 : 𝟘 Q.≤ c Q.* val t = lin (c0 ✕ t_is.2 & ulp_up ✕ t_is.2) (reify atom) unfold follows in tt in
+              absurd (lin (by & over & c0 ✕ less & ulp_up ✕ less & ct0) (reify atom) unfold follows in tt) ] ]
+
+-- A total that is not above the other one: its exact sum is not above the limit `IsBeside` of the other exact sum.
+pub exact_under : (n : ℕ) (t v p q : ℚ) → n N.< 2 ^ 32 → N.◌≤◌ 1 n → t Q.≤ v → 𝟘 Q.≤ v → 𝟘 Q.≤ q → (𝟙 Q.- out_by n) Q.* p Q.≤ t → v Q.≤ (𝟙 Q.+ out_by n Q.* most (out_by n)) Q.* q → IsBeside n q p
+exact_under n t v p q few some order v0 q0 low high =
+    let c = out_by n in
+    let c1 = out_small n (omega only (few)) in
+    let c0 : ulp Q.≤ c = lin (nat_mono 1 n some ✕ ulp_up) (reify atom) unfold follows in tt in
+    let cv0 : 𝟘 Q.≤ c Q.* v = lin (c0 ✕ v0 & ulp_up ✕ v0) (reify atom) unfold follows in tt in
+    beside_by c q p v v c0 c1 q0 high (lin (cv0 & //_nonneg 1 (2 ^ 1070)) (reify atom) unfold follows in tt) (lin (low & order) (reify atom) unfold follows in tt)

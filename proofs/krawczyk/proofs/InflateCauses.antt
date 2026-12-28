@@ -6,7 +6,8 @@ from Rattle.interval.types use Ivl
 from Rattle.krawczyk.crate.needs use
     inflate-loop-radius-init-goal, inflate-loop-radius-preserved-goal, inflate-returns-clause-cause-goal,
     inflate-returns-in_default-clause-cause-goal, inflate-returns-in_err-attempt-clause-cause-goal
-from Rattle.krawczyk.specs.Causes use BoxOf, Chain, IsOutside, Stops, Within, grows, starts
+from Rattle.krawczyk.crate.proofs.RegionSteps use chain_of, proved_of, within_of
+from Rattle.krawczyk.specs.Causes use BoxOf, Chain, IsOutside, IsProved, Refined, Stops, Within, grows, starts
 from Rattle.krawczyk.types use Attempt, Ended, Every, Proved
 from RattleFloats.Ieee use Float
 from RattleLanguage.Target use address_space
@@ -17,23 +18,34 @@ from std.Path use ap, refl, subst, subst₂, subst⁻¹, sym, ◌∙◌, ◌≡�
 
 -- What `attempt` gives for a result
 abbrev pub Cause {ℓ} : {E J : Type 0} (post : J → List Ivl → Result (Option (List (List Ivl))) E → J → Type ℓ)
-    (mid radius : List Float) → Result Attempt E → Type ℓ
-Cause {J = J} post mid radius result = elim result [
-  | Ok (Proved p) ↦ BoxOf mid radius p.region × (s t : J) × (j : _) × post s p.region (Ok (some j)) t
+    (image : (y k : List Ivl) → Type ℓ) (mid radius : List Float) → Result Attempt E → Type ℓ
+Cause {J = J} post image mid radius result = elim result [
+  | Ok (Proved p) ↦ IsProved image mid radius p
   | Ok Ended ↦ Stops (λ y. (s t : J) × post s y (Ok none) t) mid radius
-  | Ok (Attempt.Out k y) ↦ IsOutside mid radius k y × (s t : J) × (j : _) × post s y (Ok (some j)) t
+  | Ok (Attempt.Out k y) ↦ IsOutside image mid radius k y
   | Err e ↦ (y : _) × BoxOf mid radius y × (s t : J) × post s y (Err e) t ]
 
 -- What `inflate` gives for a result
 abbrev pub Gives {ℓ} : {E J : Type 0} (post : J → List Ivl → Result (Option (List (List Ivl))) E → J → Type ℓ)
-    (all : Type 0) (mid first : List Float) (steps : ℕ) → Result (Option Attempt) E → Type ℓ
-Gives {J = J} post all mid first steps result = elim result [
-  | Ok (some (Proved p)) ↦ Within all mid first steps λ r. BoxOf mid r p.region × (s t : J) × (j : _) × post s p.region (Ok (some j)) t
-  | Ok (some Ended) ↦ Within all mid first steps (Stops (λ y. (s t : J) × post s y (Ok none) t) mid)
-  | Ok (some (Attempt.Out k y)) ↦ (n : _) × (n + 1 ≡ steps) × (r : _) × Chain all mid first n r × IsOutside mid r k y
-      × (s t : J) × (j : _) × post s y (Ok (some j)) t
+    (image : (y k : List Ivl) → Type ℓ) (all : Type 0) (mid first : List Float) (steps : ℕ) → Result (Option Attempt) E → Type ℓ
+Gives {J = J} post image all mid first steps result = elim result [
+  | Ok (some (Proved p)) ↦ Within image all mid first steps λ r. IsProved image mid r p
+  | Ok (some Ended) ↦ Within image all mid first steps (Stops (λ y. (s t : J) × post s y (Ok none) t) mid)
+  | Ok (some (Attempt.Out k y)) ↦ (n : _) × (n + 1 ≡ steps) × (r : _) × Chain image all mid first n r × IsOutside image mid r k y
   | Ok none ↦ (steps ≡ 0) × Unit {ℓ}
-  | Err e ↦ Within all mid first steps λ r. (y : _) × BoxOf mid r y × (s t : J) × post s y (Err e) t ]
+  | Err e ↦ Within image all mid first steps λ r. (y : _) × BoxOf mid r y × (s t : J) × post s y (Err e) t ]
+
+-- The same fact with a weaker relation for the images
+pub gives_of {ℓ} : {E J : Type 0} (post : J → List Ivl → Result (Option (List (List Ivl))) E → J → Type ℓ)
+    (image other : (y k : List Ivl) → Type ℓ) (weaker : (y k : List Ivl) → image y k → other y k) (all : Type 0) (mid first : List Float) (steps : ℕ)
+    → (result : Result (Option Attempt) E) → Gives post image all mid first steps result → Gives post other all mid first steps result
+gives_of post image other weaker all mid first steps (Ok (some (Proved p))) it =
+    within_of image other weaker all mid first steps _ _ (λ r. proved_of image other weaker all mid r p) it
+gives_of post image other weaker all mid first steps (Ok (some Ended)) it = within_of image other weaker all mid first steps _ _ (λ r it. it) it
+gives_of post image other weaker all mid first steps (Ok (some (Attempt.Out k y))) (n, last, r, chain, (box, out, is)) =
+    (n, last, r, chain_of image other weaker all mid first r n chain, (box, out, weaker y k is))
+gives_of post image other weaker all mid first steps (Ok none) it = it
+gives_of post image other weaker all mid first steps (Err e) it = within_of image other weaker all mid first steps _ _ (λ r it. it) it
 
 pub inflate-loop-radius-init {𝓁} : inflate-loop-radius-init-goal {𝓁}
 inflate-loop-radius-init generics known =
@@ -41,8 +53,9 @@ inflate-loop-radius-init generics known =
 
 pub inflate-loop-radius-preserved {𝓁} : inflate-loop-radius-preserved-goal {𝓁}
 inflate-loop-radius-preserved generics known =
+    let image = Refined generics.J-FnMut.post generics.N known.args.mid.now known.args.c.now generics.R-FnMut.post known.args.f.now in
     let (_, _, (chain, _)) = known.loop-radius.invariant in
-    let (outside, s, t, j, post) = subst (Cause generics.J-FnMut.post known.args.mid.now known.loop-radius.radius)
+    let outside = subst (Cause generics.J-FnMut.post image known.args.mid.now known.loop-radius.radius)
           (known.in_ok-attempt.is ∙ ap Ok known.in-Out.is) known.attempt.ensures.cause in
     let more = grows _ _ _ _ _ _ chain outside known.grown-radius.ensures.exact in
     let c = known.loop-radius.for-counter in
@@ -50,24 +63,26 @@ inflate-loop-radius-preserved generics known =
     let once : c + 1 ≡ (c + 1) % address_space known.target = sym (ap (λ s. (c + 1) % s) known.wide_words.address_space ∙ small) in
     let next : suc c ≡ (c + 1) % address_space known.target = (let one : suc c ≡ c + 1 = omega in one ∙ once) in
     ( known.grown-radius.ensures.value, (λ p. cc)
-    , ( subst (λ n. Chain (known.args.growth ≡ Every) known.args.mid.now known.args.radius n known.grown-radius.result) next more
-      , inr (known.in-Out.k, known.in-Out.y, refl, c, once, known.loop-radius.radius, chain, outside, s, t, j, post) ) )
+    , ( subst (λ n. Chain image (known.args.growth ≡ Every) known.args.mid.now known.args.radius n known.grown-radius.result) next more
+      , inr (known.in-Out.k, known.in-Out.y, refl, c, once, known.loop-radius.radius, chain, outside) ) )
 
 pub inflate-returns-clause-cause {𝓁} : inflate-returns-clause-cause-goal {𝓁}
 inflate-returns-clause-cause generics known =
+    let image = Refined generics.J-FnMut.post generics.N known.args.mid.now known.args.c.now generics.R-FnMut.post known.args.f.now in
     let (_, _, (_, last)) = known.loop-radius.invariant in
     let all : known.loop-radius.for-counter ≡ known.args.steps = omega only (known.loop-radius.is-between, known.loop-radius-test.is) in
-    let gives = Gives generics.J-FnMut.post (known.args.growth ≡ Every) known.args.mid.now known.args.radius known.args.steps in
+    let gives = Gives generics.J-FnMut.post image (known.args.growth ≡ Every) known.args.mid.now known.args.radius known.args.steps in
     elim last [
       | inl (is, naught) ↦ subst⁻¹ (λ l. gives (Ok l)) is (sym all ∙ naught, tt)
-      | inr (k, y, is, n, count, r, chain, outside, s, t, j, post) ↦
-          subst⁻¹ (λ l. gives (Ok l)) is (n, count ∙ all, r, chain, outside, s, t, j, post) ]
+      | inr (k, y, is, n, count, r, chain, outside) ↦
+          subst⁻¹ (λ l. gives (Ok l)) is (n, count ∙ all, r, chain, outside) ]
 
 pub inflate-returns-in_default-clause-cause {𝓁} : inflate-returns-in_default-clause-cause-goal {𝓁}
 inflate-returns-in_default-clause-cause generics known =
+    let image = Refined generics.J-FnMut.post generics.N known.args.mid.now known.args.c.now generics.R-FnMut.post known.args.f.now in
     let (_, _, (chain, _)) = known.loop-radius.invariant in
-    let gives = Gives generics.J-FnMut.post (known.args.growth ≡ Every) known.args.mid.now known.args.radius known.args.steps in
-    let cause = Cause generics.J-FnMut.post known.args.mid.now known.loop-radius.radius in
+    let gives = Gives generics.J-FnMut.post image (known.args.growth ≡ Every) known.args.mid.now known.args.radius known.args.steps in
+    let cause = Cause generics.J-FnMut.post image known.args.mid.now known.loop-radius.radius in
     let less = known.loop-radius-test.is in
     elim known.in_default.is [
       | inl way ↦ subst⁻¹ (λ a. gives (Ok (some a))) way.is
@@ -79,6 +94,7 @@ inflate-returns-in_default-clause-cause generics known =
 
 pub inflate-returns-in_err-attempt-clause-cause {𝓁} : inflate-returns-in_err-attempt-clause-cause-goal {𝓁}
 inflate-returns-in_err-attempt-clause-cause generics known =
+    let image = Refined generics.J-FnMut.post generics.N known.args.mid.now known.args.c.now generics.R-FnMut.post known.args.f.now in
     let (_, _, (chain, _)) = known.loop-radius.invariant in
     ( known.loop-radius.for-counter, known.loop-radius-test.is, known.loop-radius.radius, chain
-    , subst (Cause generics.J-FnMut.post known.args.mid.now known.loop-radius.radius) known.in_err-attempt.is known.attempt.ensures.cause )
+    , subst (Cause generics.J-FnMut.post image known.args.mid.now known.loop-radius.radius) known.in_err-attempt.is known.attempt.ensures.cause )

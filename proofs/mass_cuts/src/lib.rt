@@ -1,0 +1,334 @@
+//! The parts of a cell's box: `net_lines` of `crates/scx-mass/src/breaks.rs`, and `rough` and `patches` of
+//! `crates/scx-mass/src/enclose.rs`. The functions follow the Rust files line by line.
+//!
+//! `Lined` is what `patches` reads of a surface: the net that stands for it, and its periods. `Sided` connects the functions of this
+//! crate and `reading` of `mass_rim` to the trait `Face`, for which `rim` is proved. `specs/Lines.antt` has the promises.
+
+#![targets("x86_64-linux")]
+
+pub mod coeffs;
+pub mod knots;
+pub mod rates;
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+
+use interval::Ivl;
+use mass_patch::cuts_within;
+use mass_rim::{Face, Flux, Patch, Surface, reading};
+use ranges::ParamDomain;
+use vectors::{FloatTests, Point2};
+
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.mass_cuts.types use ParamAxis };
+ghost { from Rattle.ranges.types use ParamDomain };
+ghost { from native.List use length };
+ghost { from RattleFloats.Value use IsFinite };
+ghost { use Rattle.mass_rim.specs as rim_specs };
+ghost { use Rattle.interval.specs as interval_specs };
+
+type Real = MaybeNan<f64>;
+
+/// The most patches that a cell's box is cut in.
+const MAX_PATCHES: usize = 64;
+
+
+/// `f64::total_cmp`, for `Real`. The type does not tell the bits of a NaN, thus the premise is that there is none.
+trait TotalCmp: Copy {
+    ghost Number: { Self → Type 0 };
+    ghost compares: { Self → Self → specs.Ordering → Type 0 };
+
+    fn total_cmp(&self, other: &Self) -> Ordering
+        requires { Number self.now × Number other.now }
+        ensures { compares self.now other.now result };
+}
+
+impl TotalCmp for Real {
+    ghost Number = { specs.IsNumber };
+    ghost compares = { specs.Compares };
+
+    #[total]
+    fn total_cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits()))
+    }
+}
+
+/// A surface's parameter direction.
+#[derive(Clone, Copy)]
+pub enum Dir {
+    U,
+    V,
+}
+
+#[derive(Clone, Copy)]
+pub enum ParamAxis {
+    U,
+    V,
+}
+
+/// Which of a net's knot lines `net_lines` gives.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Lines {
+    /// Every knot strictly inside `(lo, hi)`.
+    Breaks,
+    /// Every knot in `[lo, hi]`.
+    Cells,
+    /// The inner knots strictly inside `(lo, hi)`, and a closed net's cuts.
+    Inner,
+}
+
+/// `NurbsSurface` of `scx_nurbs_surface`: its knots.
+pub struct NurbsSurface {
+    u: Vec<Real>,
+    v: Vec<Real>,
+}
+
+impl NurbsSurface {
+    #[total]
+    pub fn knots(&self, axis: ParamAxis) -> &[Real]
+        ensures { result.now ≡ elim axis [ ParamAxis.U ↦ self.now.u | ParamAxis.V ↦ self.now.v ] }
+    {
+        match axis {
+            ParamAxis::U => &self.u,
+            ParamAxis::V => &self.v,
+        }
+    }
+}
+
+/// What the lines of a surface come from.
+pub trait Lined: Copy {
+    /// The net that stands for the surface.
+    ghost net: { Self → Option types.NurbsSurface };
+    /// The domain of the surface along an axis, if its copies repeat.
+    ghost domain: { Self → ParamAxis → ParamDomain };
+    /// What `arc_breaks` promises.
+    ghost Arced: { Self → types.Dir → (lo hi : Float) → List Float → Type 0 };
+    ghost arced_law: { (s : Self) → (dir : types.Dir) → (lo hi : Float) → (l : List Float) → Arced s dir lo hi l → specs.LinesIn lo hi l };
+
+    /// `patch::net_of`.
+    fn net_of(&self) -> Option<&NurbsSurface>
+        ensures { elim result [ Some n ↦ net self.now ≡ Some n.now | None ↦ net self.now ≡ None ] };
+
+    /// `patch::copies`.
+    fn copies(self, axis: ParamAxis) -> ParamDomain
+        ensures { result ≡ domain self axis };
+
+    /// `surface_breaks` of a surface that is no net: the joins of the arcs, `Arcs::breaks`.
+    fn arc_breaks(self, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+        ensures { Arced self dir lo hi result };
+}
+
+/// `2^52`: the walks take a few copies more.
+const COUNTED: Real = 4_503_599_627_370_496.0;
+
+/// Whether the lines of a closed net's copies in `(lo, hi)` are all told, the net's own copy starting at `base`.
+#[total]
+pub fn told(net: (Real, Real), range: (Real, Real)) -> bool
+    ensures { result ≡ specs.told net.0 net.1 range.0 range.1 }
+{
+    let (period, base) = net;
+    let (lo, hi) = range;
+    period > 0.0
+        && (hi - lo) / period < Real::new(MAX_PATCHES as f64)
+        && (lo - base).abs().max((hi - base).abs()) / period < COUNTED
+}
+
+/// A net's knot lines across `dir` within `(lo, hi)` as `which` says.
+#[partial]
+pub fn net_lines<S: Lined>(s: &S, dir: Dir, range: (Real, Real), which: Lines) -> Vec<Real>
+    ensures { specs.LinesAs which range.0 range.1 result }
+    ensures met {
+        (n : types.NurbsSurface) → S-Lined.net s.now ≡ Some n
+        → specs.Met (specs.along n dir) (S-Lined.domain s.now (specs.axis_of dir)) which range.0 range.1 result
+    }
+{
+    let (lo, hi) = range;
+    let Some(n) = s.net_of() else {
+        return Vec::new();
+    };
+    let axis = match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    };
+    let knots = n.knots(axis);
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Vec::new();
+    };
+    let within = |x: Real| ensures { specs.WithinAs which.now lo.now hi.now x result } {
+        match which {
+            Lines::Cells => lo <= x && x <= hi,
+            Lines::Breaks | Lines::Inner => lo < x && x < hi,
+        }
+    };
+    let mut out: Vec<Real> = Vec::new();
+    for &k in knots {
+        let kept = which != Lines::Inner || (first < k && k < last);
+        if kept && within(k) && out.last().is_none_or(|&l| l < k) {
+            out.push(k);
+        }
+    }
+    let ParamDomain::Periodic { period, base, .. } = s.copies(axis) else {
+        return out;
+    };
+    if !told((period, base), (lo, hi)) {
+        return out;
+    }
+    let (m0, m1) = (
+        ((lo - base) / period).floor() - 1.0,
+        ((hi - base) / period).floor(),
+    );
+    if !(m0.is_finite() && m1.is_finite()) {
+        return out;
+    }
+    let own = out.len();
+    let mut m = m0;
+    while m <= m1 {
+        if m != 0.0 {
+            let at = m * period;
+            // A copy above the net's keeps its last end knot, one below its first: the end
+            // knot toward the net is the neighbour copy's.
+            let on_copy = |x: Real| match which {
+                Lines::Inner => first + at < x && x < last + at,
+                Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
+                Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
+            };
+            out.extend(
+                knots
+                    .iter()
+                    .map(|&k| k + at)
+                    .filter(|&x| on_copy(x) && within(x)),
+            );
+        }
+        m += 1.0;
+    }
+    if which == Lines::Inner {
+        out.extend(cuts_within(period, [base, last], (lo, hi)));
+    }
+    if out.len() > own {
+        out.sort_by(Real::total_cmp);
+        out.dedup();
+    }
+    out
+}
+
+/// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`.
+#[partial]
+pub fn rough<S: Lined>(s: &S, dir: Dir, lo: Real, hi: Real) -> Vec<Real>
+    ensures { specs.LinesIn lo hi result }
+    ensures met {
+        (n : types.NurbsSurface) → S-Lined.net s.now ≡ Some n
+        → specs.Met (specs.along n dir) (S-Lined.domain s.now (specs.axis_of dir)) types.Lines.Inner lo hi result
+    }
+{
+    if s.net_of().is_some() {
+        // A closed net's other copies have the same inner knots, a whole period over
+        // (PF826): a box on one is cut there as on the net's own.
+        return net_lines(s, dir, (lo, hi), Lines::Inner);
+    }
+    s.arc_breaks(dir, lo, hi)
+}
+
+/// Whether `x` meets a line across which `s` may not be smooth, or is not finite. Where it does not, one formula is that of all of `x`.
+#[partial]
+pub fn crosses<S: Lined>(s: &S, dir: Dir, x: Ivl) -> bool
+    ensures { result ≡ false → interval_specs.Ordered x.lo x.hi }
+    ensures clear {
+        result ≡ false → (n : types.NurbsSurface) → S-Lined.net s.now ≡ Some n
+        → specs.ClearOf (specs.along n dir) (S-Lined.domain s.now (specs.axis_of dir)) x x
+    }
+    ensures all_told { result ≡ false → specs.AllTold (S-Lined.domain s.now (specs.axis_of dir)) x.lo x.hi }
+{
+    !x.is_finite() || long(s, dir, (x.lo, x.hi)) || !rough(s, dir, x.lo, x.hi).is_empty()
+}
+
+#[total]
+fn axis_of(dir: Dir) -> ParamAxis
+    ensures { result ≡ specs.axis_of dir }
+{
+    match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    }
+}
+
+/// Whether the lines of `s` across `dir` in `(lo, hi)` are not all told, the range being too many periods long or too far out.
+#[partial]
+fn long<S: Lined>(s: &S, dir: Dir, range: (Real, Real)) -> bool
+    ensures { result ≡ false → specs.AllTold (S-Lined.domain s.now (specs.axis_of dir)) range.0 range.1 }
+{
+    match s.copies(axis_of(dir)) {
+        ParamDomain::Periodic { period, base, .. } => !told((period, base), range),
+        _ => false,
+    }
+}
+
+/// Every patch a box `[u] x [v]` meets, as its part of the box.
+#[partial]
+pub fn patches<S: Lined>(s: &S, u: Ivl, v: Ivl) -> Option<Vec<Patch>>
+    ensures { rim_specs.CutsBox u v result }
+    ensures unbroken { specs.Unbroken (S-Lined.net s.now) (S-Lined.domain s.now) u v result }
+    ensures all_told {
+        elim result [
+            Some _ ↦ specs.AllTold (S-Lined.domain s.now ParamAxis.U) u.lo u.hi × specs.AllTold (S-Lined.domain s.now ParamAxis.V) v.lo v.hi
+            | None ↦ ⊤
+        ]
+    }
+{
+    if !(u.is_finite() && v.is_finite()) {
+        return None;
+    }
+    if long(s, Dir::U, (u.lo, u.hi)) || long(s, Dir::V, (v.lo, v.hi)) {
+        return None;
+    }
+    let parts = |dir: Dir, x: Ivl| ensures { interval_specs.Ordered x.lo x.hi → rim_specs.Tiled x.lo x.hi result }
+        ensures clear {
+            interval_specs.Ordered x.lo x.hi → specs.AllTold (S-Lined.domain s.now (specs.axis_of dir)) x.lo x.hi → (n : types.NurbsSurface) → S-Lined.net s.now ≡ Some n
+            → specs.AllClear (specs.along n dir) (S-Lined.domain s.now (specs.axis_of dir)) x result
+        } {
+        let mut ends = vec![x.lo];
+        ends.extend(rough(s, dir, x.lo, x.hi));
+        ends.push(x.hi);
+        ends.windows(2)
+            .filter_map(|w| match *w {
+                [a, b] => Some(Ivl::new(a, b)),
+                _ => None,
+            })
+            .collect::<Vec<Ivl>>()
+    };
+    let (us, vs) = (parts(Dir::U, u), parts(Dir::V, v));
+    // `us.len() * vs.len()` in the Rust text: the same below 2^64 parts.
+    if us.len().saturating_mul(vs.len()) > MAX_PATCHES {
+        return None;
+    }
+    Some(
+        us.iter()
+            .flat_map(|&a| vs.iter().map(move |&b| Patch { u: a, v: b }))
+            .collect(),
+    )
+}
+
+/// A surface with a flux: what `rim` reads of a face.
+#[derive(Clone, Copy)]
+pub struct Sided<S> {
+    pub surface: S,
+    pub flux: Flux,
+}
+
+impl<S: Lined + Surface> Face for Sided<S> {
+    type Fail = S::Fail;
+
+    ghost formula = { λ f near. rim_specs.formula_of f.flux.axis f.flux.at (S-Surface.taylor f.surface near) };
+    ghost Parts = { λ f u v among. rim_specs.CutsBox u v among × specs.Unbroken (S-Lined.net f.surface) (S-Lined.domain f.surface) u v among };
+    ghost Fine = { λ f. IsFinite f.flux.at };
+    ghost Reading = { λ f u v near r. rim_specs.ReadBy f.flux.axis f.flux.at (S-Surface.Evaluated f.surface near) u v r };
+    ghost reading_law = { λ f u v near r fine made. rim_specs.read_by f.flux.axis f.flux.at (S-Surface.Evaluated f.surface near) (S-Surface.taylor f.surface near) u v r (S-Surface.evaluated_law f.surface near) fine made };
+    ghost parts_law = { λ _ _ _ _ cut. cut.0 };
+
+    fn patches(self, u: Ivl, v: Ivl) -> Option<Vec<Patch>> {
+        patches(&self.surface, u, v)
+    }
+
+    fn read(self, u: Ivl, v: Ivl, near: Point2) -> Result<Ivl, S::Fail> {
+        reading(self.surface, self.flux, u, v, near)
+    }
+}
