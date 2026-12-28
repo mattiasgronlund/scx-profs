@@ -76,7 +76,7 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
 - `specs/GridTimes.antt`: a cell takes the step of one line `hits` times at most, with the steps at its two ends.
 - `specs/GridTaking.antt`: `cell_taken`, the theorem for one cell from the premises that are left.
 - `specs/GridRefused.antt`: an example that meets all these premises. A net with a real gap has its cut crossed inside a cell. The theorem refuses the
-  value 0 and the flux without the triangle. `largest` has no limit in this example.
+  value 0 and the flux without the triangle.
 - `specs/Ribbon.antt`: the flux through the slit over one piece of one line.
 
 **Open in `mass_slit`:** that the lists of `net_lines` have all lines of the box (no theorem connects this crate to `mass_cuts`), the text of `Slits::of`,
