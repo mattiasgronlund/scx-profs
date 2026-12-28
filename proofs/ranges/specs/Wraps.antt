@@ -1,27 +1,31 @@
 -- What the parts of `wrapped` hold, on exact numbers.
 from Prim.Native.Nat use ◌^◌
 use Prim.Native.Nat as N
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, neg as neg_float, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
 from Rattle.core.specs.Numbers.F64.Plain use greatest
-from Rattle.ranges.specs.Counts use Bounded, Close, Countable, Turned, end_is, loss_up, more_whole, of_bounded, one_good, one_is, span, turns_found
-from Rattle.ranges.specs.Domains use CountsTurns, Moved, Parts, Shifted, StepDown, StepUp, Wrapped, is_out, is_whole, rest, turn_count
+from Rattle.ranges.specs.Carried use lost
+from Rattle.ranges.specs.Counts use Bounded, Close, Countable, Turned, below_all, end_is, loss_up, more_whole, of_bounded, one_good, one_is, span, turns_found
+from Rattle.ranges.specs.Domains use CountsTurns, Moved, Parts, Shifted, StepDown, StepUp, Wrapped, is_out, is_whole, product, rest, turn_count
 from Rattle.ranges.specs.Far use few_turns, short_length, short_range
 from Rattle.ranges.specs.Formulas use clamped, one
-from Rattle.ranges.specs.HugeSteps use add_top, part, top, wide
-from Rattle.ranges.specs.Losses use down_near, loss, up_near
+from Rattle.ranges.specs.HugeSteps use part, top
+from Rattle.ranges.specs.Losses use HighEnd, LowEnd, down_near, loss, up_near
 from Rattle.ranges.specs.Moves use abs_under, abs_up
 from Rattle.ranges.specs.Order use finite_number, greatest_finite, greatest_left, greatest_right
+from Rattle.ranges.specs.Overflows use unlike
 from Rattle.ranges.specs.Reaches use tiny_up
-from Rattle.ranges.specs.Rounded use tiny, unit
+from Rattle.ranges.specs.Rounded use sum_is, tiny, unit
 from Rattle.ranges.specs.Shifts use Sizes, Small, Whole, bool_elim, of_small
 from Rattle.ranges.types use ParamDomain
-from RattleFloats.Ieee use Float, binary64, finite, fits, is_nan, le, lt
+from RattleFloats.Ieee use Float, binary64, fin, finite, fits, inf, is_nan, le, lt, nan
 from RattleFloats.Proofs.Compare use le_iff, lt_iff
 from RattleFloats.Proofs.ErrorFree use Good, Held-val
+from RattleFloats.Proofs.FloatOps use mul_val
+from RattleFloats.Proofs.Patterns use Good_in_range
 from RattleFloats.Proofs.Rounding use fl_mono
 from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
 from RattleFloats.Support.Numbers use T
-from RattleFloats.Value use IsFinite, fl, val
+from RattleFloats.Value use IsFinite, fl, largest, val
 from RattleGenerated.Prelude use None, Some
 from reals.Rational.Rat use abs, computes, inv, nat, neg, whole_part, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
 from reals.Rational.RatLaws use <-whole_part, mul-inv, nat-add, whole_part-≤, ℚ_algebra, ≤_antisymm, ≤_dec
@@ -29,7 +33,7 @@ use reals.Solver.Order as Ord
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ---- One part, and one or two parts
 
@@ -99,6 +103,60 @@ clamp_is x b e X B E order = by (lt x b) refl (lt e x) refl
           good = X; low = at_most_not b x B.0 X.0 up; high = at_most_not x e X.0 E.0 down; raised = inl (same x); lowered = inl (same x)
         }
 
+-- The clamped number for a low end of the move. It is above the exact number R only where it is the base.
+abbrev pub ClampLow : (R : ℚ) (b e r : Float) → Type 0
+ClampLow R b e r = Good r × (val b ≤ val r) × (val r ≤ val e) × ((val r ≤ R) ⊎ (val r ≡ val b))
+
+abbrev pub ClampHigh : (R : ℚ) (b e r : Float) → Type 0
+ClampHigh R b e r = Good r × (val b ≤ val r) × (val r ≤ val e) × ((R ≤ val r) ⊎ (val r ≡ val e))
+
+-- -infinity gives the base, and +infinity gives the end.
+pub clamp_down : (b e : Float) → IsFinite b → clamped (inf true) b e ≡ b
+clamp_down b e B = subst (λ c. cond c b (cond (lt e (inf true)) e (inf true)) ≡ b) (sym (below_all b B)) refl
+
+pub clamp_up : (b e : Float) → IsFinite b → IsFinite e → clamped (inf false) b e ≡ e
+clamp_up (fin _ _ _) (fin _ _ _) _ _ = refl
+clamp_up (inf _) _ never _ = absurd never
+clamp_up (nan _ _ _) _ never _ = absurd never
+clamp_up _ (inf _) _ never = absurd never
+clamp_up _ (nan _ _ _) _ never = absurd never
+
+mod _ (b e : Float) (B : Good b) (E : Good e) (order : val b ≤ val e) where
+  pub clamp_low : (x : Float) (R g : ℚ) → LowEnd x R g → ClampLow R b e (clamped x b e)
+  clamp_low x R g (inl (X, under, _)) =
+      let c = clamp_is x b e X B E order in
+      (c.good, c.low, c.high, elim c.raised [ | inl h ↦ inl (lin (h & under) (reify atom) unfold follows in tt) | inr h ↦ inr h ])
+  clamp_low x R g (inr (is, _)) = subst (ClampLow R b e) (sym (ap (λ x. clamped x b e) is ∙ clamp_down b e B.0))
+      (B, lin (refl {a = val b}) (reify atom) unfold follows in tt, order, inr refl)
+
+  pub clamp_high : (x : Float) (R g : ℚ) → HighEnd x R g → ClampHigh R b e (clamped x b e)
+  clamp_high x R g (inl (X, over, _)) =
+      let c = clamp_is x b e X B E order in
+      (c.good, c.low, c.high, elim c.lowered [ | inl h ↦ inl (lin (h & over) (reify atom) unfold follows in tt) | inr h ↦ inr h ])
+  clamp_high x R g (inr (is, _)) = subst (ClampHigh R b e) (sym (ap (λ x. clamped x b e) is ∙ clamp_up b e B.0 E.0))
+      (E, order, lin (refl {a = val e}) (reify atom) unfold follows in tt, inr refl)
+
+-- +infinity is above each double.
+pub above_all : (e : Float) → IsFinite e → le (inf false) e ≡ false
+above_all (fin _ _ _) _ = refl
+above_all (inf _) never = absurd never
+above_all (nan _ _ _) never = absurd never
+
+-- An infinite number less a product that is a double has an error that is a NaN.
+pub inf_rest : (s : Bool) (k p : Float) → IsFinite (product k p).0 → is_nan (rest (inf s) k p).1 ≡ true
+inf_rest s k p P = lost (inf s) (neg_float (product k p).0) (λ never. never) (opposite _ P)
+  where
+    opposite : (x : Float) → IsFinite x → IsFinite (neg_float x)
+    opposite (fin _ _ _) _ = tt
+    opposite (inf _) never = absurd never
+    opposite (nan _ _ _) never = absurd never
+
+-- A high end that is above the end of the period, and that has an error that is no NaN, is a double.
+pub finite_high : (u k p : Float) (R g : ℚ) → HighEnd u R g → IsFinite (product k p).0 → is_nan (rest u k p).1 ≡ false
+    → Good u × (R ≤ val u) × (val u ≤ R + g)
+finite_high u k p R g (inl h) _ _ = h
+finite_high u k p R g (inr (is, _)) P sound = absurd (unlike _ (subst⁻¹ (λ u. is_nan (rest u k p).1 ≡ true) is (inf_rest false k p P)) sound)
+
 -- ---- The whole number of periods for an exact number
 
 one_more : (n : N.ℕ) → nat (N.suc n) ≡ nat n + 𝟙
@@ -162,12 +220,8 @@ mod _ (p b lo hi : Float) (z : Wrappable p b lo hi) where
 
   end_over : val b ≤ val (b +ᶠ p)
   end_over =
-      let one = abs_up (val b) in
-      let is = (add_top b p z.from.base z.from.period
-            (abs_under _ _ (lin (one & z.from.base_size & z.from.period_size) (reify atom) unfold follows in tt)
-              (lin (one & z.from.base_size & z.from.up) (reify atom) unfold follows in tt))).1 in
       let up = fl_mono binary64 (val b) (val b + val p) (lin z.from.up (reify atom) unfold follows in tt) in
-      lin (is & up & Held-val b z.from.base) (reify atom) unfold follows in tt
+      lin (sum_is b p E.0 & up & Held-val b z.from.base) (reify atom) unfold follows in tt
 
   -- The size of the numbers near the period, with room for the range
   abbrev S : ℚ
@@ -176,8 +230,13 @@ mod _ (p b lo hi : Float) (z : Wrappable p b lo hi) where
   S_least : (𝟘 ≤ abs (val b)) × (𝟘 < val p) × (𝟘 < tiny)
   S_least = (Ord.abs_nonneg ℚ_algebra (val b), z.from.up, tiny_up)
 
-  S_most : S ≤ nat (2 ^ 1025)
-  S_most = lin (z.from.base_size & z.from.period_size) (reify atom) unfold follows in tt
+  S_most : S ≤ nat (2 ^ 1027)
+  S_most =
+      let base = Good_in_range b z.from.base in
+      let room : 8 // 1 * largest binary64 ≤ nat (2 ^ 1027) = unfold computes in tt in
+      let least : 64 // 1 * tiny ≤ largest binary64 = unfold computes in tt in
+      lin (abs_under (val b) (largest binary64) base.1 (lin base.0 (reify atom) unfold follows in tt) & (Good_in_range p z.from.period).1 & room & least)
+        (reify atom) unfold follows in tt
 
   -- The error of the end of the period
   abbrev rim : ℚ
@@ -196,23 +255,22 @@ mod _ (p b lo hi : Float) (z : Wrappable p b lo hi) where
         ( t.low rim rim_is.0 (lin end_near (reify atom) unfold follows in tt)
         , t.high rim rim_is.0 (lin end_near (reify atom) unfold follows in tt) )
 
-    -- The low end after the move is at most 9/4 of 2^1022.
-    low_most : abs (val lo - val k * val p) ≤ nat 36 * part
-    low_most =
+    -- The low end after the move is at most 9/4 of 2^1022 for a period and a base of at most 2^1022.
+    low_most : abs (val b) ≤ top → val p ≤ top → abs (val lo - val k * val p) ≤ nat 36 * part
+    low_most base_size period_size =
         let base = abs_up (val b) in
-        abs_under _ _ (lin (near_low & rim_is & base & S_least & z.from.base_size & z.from.period_size) (reify atom) unfold follows in tt)
-            (lin (near_low & rim_is & base & S_least & z.from.base_size & z.from.period_size) (reify atom) unfold follows in tt)
+        abs_under _ _ (lin (near_low & rim_is & base & S_least & base_size & period_size) (reify atom) unfold follows in tt)
+            (lin (near_low & rim_is & base & S_least & base_size & period_size) (reify atom) unfold follows in tt)
 
     -- The sizes for the shift of a number near the range
-    sizes : (x : Float) → Good x → is_nan (rest x k p).1 ≡ false → abs (val x - val k * val p) ≤ S → abs (val x - val k * val p) ≤ nat 52 * part
+    sizes : (x : Float) → Good x → is_nan (rest x k p).1 ≡ false → abs (val x - val k * val p) ≤ S
         → Sizes x k p × (abs (val k * val p) ≤ nat (2 ^ 52) * S) × (S ≤ nat (2 ^ 1030))
-    sizes x X sound near_by left =
+    sizes x X sound near_by =
         let ks = abs_up (val k) in
         let up : 𝟘 ≤ nat (2 ^ 52) + 2 // 1 - val k = lin (t.few_turns & ks) (reify atom) unfold follows in tt in
         let down : 𝟘 ≤ nat (2 ^ 52) + 2 // 1 + val k = lin (t.few_turns & ks) (reify atom) unfold follows in tt in
         ( record {
-            place = X; count = t.count; period = z.from.period; whole = t.whole;
-            left = lin left (reify atom) unfold follows in tt; sound = sound
+            place = X; count = t.count; period = z.from.period; whole = t.whole; sound = sound
           }
         , abs_under _ _ (lin (up ✕ z.from.up & S_least) (reify atom) unfold follows in tt) (lin (down ✕ z.from.up & S_least) (reify atom) unfold follows in tt)
         , lin S_most (reify atom) unfold follows in tt )
@@ -230,11 +288,11 @@ mod _ (p b lo hi : Float) (z : Wrappable p b lo hi) where
           , abs_under _ _ (lin (near_low & rim_is & base & S_least & length & z.order) (reify atom) unfold follows in tt)
               (lin (near_low & rim_is & base & S_least & length & z.order) (reify atom) unfold follows in tt) )
 
-      high_most : abs (val hi - val k * val p) ≤ nat 52 * part
-      high_most =
+      high_most : abs (val b) ≤ top → val p ≤ top → abs (val hi - val k * val p) ≤ nat 52 * part
+      high_most base_size period_size =
           let base = abs_up (val b) in
-          abs_under _ _ (lin (near_low & rim_is & base & S_least & length & z.order & z.from.base_size & z.from.period_size) (reify atom) unfold follows in tt)
-            (lin (near_low & rim_is & base & S_least & length & z.order & z.from.base_size & z.from.period_size) (reify atom) unfold follows in tt)
+          abs_under _ _ (lin (near_low & rim_is & base & S_least & length & z.order & base_size & period_size) (reify atom) unfold follows in tt)
+            (lin (near_low & rim_is & base & S_least & length & z.order & base_size & period_size) (reify atom) unfold follows in tt)
 
 greatest_is : (x y : Float) → IsFinite x → IsFinite y → (greatest x y ≡ x) ⊎ (greatest x y ≡ y)
 greatest_is x y X Y = grind_qf only (X, Y)
@@ -255,14 +313,25 @@ one_whole : Whole (val one)
 one_whole = (1, 0, lin one_is (reify atom) unfold follows in tt)
 
 -- The whole period holds each number.
-pub whole_holds : (p b lo hi : Float) → Wrappable p b b b → Taken p b lo hi ((b, b +ᶠ p) ∷ [])
-whole_holds p b lo hi z =
-    let base = loss_up p b b z.from in
-    ( (z.from.base, E p b b b z, lin (refl {a = val b}) (reify atom) unfold follows in tt, end_over p b b b z
+pub whole_any : (p b lo hi : Float) → Good b → Good p → 𝟘 < val p → Good (b +ᶠ p) → Taken p b lo hi ((b, b +ᶠ p) ∷ [])
+whole_any p b lo hi B P up E =
+    let base : 𝟘 ≤ loss (span p b) = lin (Ord.abs_nonneg ℚ_algebra (val b) & up & tiny_up) (reify atom) unfold follows in tt in
+    let over = fl_mono binary64 (val b) (val b + val p) (lin up (reify atom) unfold follows in tt) in
+    ( (B, E, lin (refl {a = val b}) (reify atom) unfold follows in tt, lin (sum_is b p E.0 & over & Held-val b B) (reify atom) unfold follows in tt
       , lin (refl {a = val (b +ᶠ p)}) (reify atom) unfold follows in tt)
     , λ g g_up close _ v _ _.
-        let (m, is, low, high) = brought v (val b) (val p) z.from.up in
+        let (m, is, low, high) = brought v (val b) (val p) up in
         (m, is, lin (low & g_up) (reify atom) unfold follows in tt, lin (high & close & g_up & base) (reify atom) unfold follows in tt) )
+
+pub whole_holds : (p b lo hi : Float) → Wrappable p b b b → Taken p b lo hi ((b, b +ᶠ p) ∷ [])
+whole_holds p b lo hi z = whole_any p b lo hi z.from.base z.from.period z.from.up (E p b b b z)
+
+-- One period is a double.
+pub one_product : (p : Float) → Good p → 𝟘 < val p → IsFinite (product one p).0
+one_product p P up =
+    let same : val one * val p ≡ val p = lin (multiple (val p) one_is) (reify atom) unfold follows in tt in
+    let ends = Good_in_range p P in
+    (mul_val binary64 one p one_good.0 P.0 (lin (same & ends.0) (reify atom) unfold follows in tt, lin (same & ends.1) (reify atom) unfold follows in tt)).0
 
 pub moved_holds : (p b lo hi : Float) (parts : Parts) → Wrappable p b lo hi → Heard p b lo hi parts → le p (hi -ᶠ lo) ≡ false → Moved p b lo hi parts
     → Taken p b lo hi parts
@@ -277,31 +346,31 @@ moved_holds p b lo hi parts z heard = moved
     base : 𝟘 ≤ loss (span p b)
     base = loss_up p b lo z.from
 
-    single : (k : Float) → Turned p b lo z.from k → (a u low : Float) → Good a → Good u → Clamp a b e low
-        → val a ≤ val lo - val k * val p → val hi - val k * val p ≤ val u → val u ≤ val e → Taken p b lo hi ((low, greatest u low) ∷ [])
-    single k t a u low A U c a_under u_over fits_ =
-        let left = (le_iff u (greatest u low) U.0 (greatest_finite u low U.0 c.good.0)).0
-              (greatest_left u low (finite_number u U.0) (finite_number low c.good.0)) in
-        let right = (le_iff low (greatest u low) c.good.0 (greatest_finite u low U.0 c.good.0)).0
-              (greatest_right u low (finite_number u U.0) (finite_number low c.good.0)) in
-        let both : Good (greatest u low) × (val (greatest u low) ≤ val e) = elim (greatest_is u low U.0 c.good.0) [
+    single : (k : Float) → Turned p b lo z.from k → (u low : Float) → Good u → ClampLow (val lo - val k * val p) b e low
+        → val hi - val k * val p ≤ val u → val u ≤ val e → Taken p b lo hi ((low, greatest u low) ∷ [])
+    single k t u low U (c_good, c_low, c_high, c_raised) u_over fits_ =
+        let left = (le_iff u (greatest u low) U.0 (greatest_finite u low U.0 c_good.0)).0
+              (greatest_left u low (finite_number u U.0) (finite_number low c_good.0)) in
+        let right = (le_iff low (greatest u low) c_good.0 (greatest_finite u low U.0 c_good.0)).0
+              (greatest_right u low (finite_number u U.0) (finite_number low c_good.0)) in
+        let both : Good (greatest u low) × (val (greatest u low) ≤ val e) = elim (greatest_is u low U.0 c_good.0) [
               | inl is ↦ (subst Good (sym is) U, lin (ap val is & fits_) (reify atom) unfold follows in tt)
-              | inr is ↦ (subst Good (sym is) c.good, lin (ap val is & c.high) (reify atom) unfold follows in tt)
+              | inr is ↦ (subst Good (sym is) c_good, lin (ap val is & c_high) (reify atom) unfold follows in tt)
             ] in
-        ( (c.good, both.0, c.low, right, both.1)
+        ( (c_good, both.0, c_low, right, both.1)
         , λ g g_up close other v from_low to_high.
             ( val k, t.whole
-            , elim c.raised [
-                | inl under ↦ lin (under & a_under & from_low & g_up) (reify atom) unfold follows in tt
+            , elim c_raised [
+                | inl under ↦ lin (under & from_low & g_up) (reify atom) unfold follows in tt
                 | inr is ↦ lin (is & t.low g g_up close & from_low) (reify atom) unfold follows in tt
               ]
             , lin (u_over & to_high & left & g_up & base) (reify atom) unfold follows in tt ) )
 
-    double : (k : Float) (t : Turned p b lo z.from k) → le p (hi -ᶠ lo) ≡ false → (a u w : Float) → Good a → Good u
-        → val a ≤ val lo - val k * val p → val hi - val k * val p ≤ val u → val u ≤ val hi - val k * val p + loss (S p b lo hi z)
-        → abs (val hi - val k * val p) ≤ S p b lo hi z → abs (val hi - val k * val p) ≤ nat 52 * part → val e ≤ val u → is_nan (rest u one p).1 ≡ false → Shifted StepUp u one p w → Clamp a b e (clamped a b e)
-        → Taken p b lo hi ((clamped a b e, e) ∷ (b, clamped w b e) ∷ [])
-    double k t less a u w A U a_under u_over u_near hi_size hi_most past sound way c =
+    double : (k : Float) (t : Turned p b lo z.from k) → le p (hi -ᶠ lo) ≡ false → (low u w : Float) → Good u
+        → val hi - val k * val p ≤ val u → val u ≤ val hi - val k * val p + loss (S p b lo hi z)
+        → abs (val hi - val k * val p) ≤ S p b lo hi z → is_nan (rest u one p).1 ≡ false → Shifted StepUp u one p w → ClampLow (val lo - val k * val p) b e low
+        → Taken p b lo hi ((low, e) ∷ (b, clamped w b e) ∷ [])
+    double k t less low u w U u_over u_near hi_size sound way (c_good, c_low, c_high, c_raised) =
         let few = S_most p b lo hi z in
         let least = S_least p b lo hi z in
         let S = S p b lo hi z in
@@ -315,27 +384,25 @@ moved_holds p b lo hi parts z heard = moved
         let turn : abs (val one * val p) ≤ val p =
               abs_under _ _ (lin one_p (reify atom) unfold follows in tt) (lin (one_p & least) (reify atom) unfold follows in tt) in
         let sizes_ : Sizes u one p = record {
-              place = U; count = one_good; period = z.from.period; whole = one_whole; sound = sound;
-              left = abs_under _ _ (lin (u_near & few & abs_up (val hi - val k * val p) & hi_most & one_p & least) (reify atom) unfold follows in tt)
-                (lin (past & end_over p b lo hi z & abs_up (val b) & z.from.base_size & z.from.period_size & one_p) (reify atom) unfold follows in tt)
+              place = U; count = one_good; period = z.from.period; whole = one_whole; sound = sound
             } in
-        let (W, w_over, _) = up_near u one p (3 // 1 * S) sizes_ size (lin (turn & least) (reify atom) unfold follows in tt)
+        let w_end = up_near u one p (3 // 1 * S) sizes_ size (lin (turn & least) (reify atom) unfold follows in tt)
               (lin few (reify atom) unfold follows in tt) w way in
-        let d = clamp_is w b e W z.from.base E' (end_over p b lo hi z) in
-        ( ((c.good, E', c.low, c.high, lin (refl {a = val e}) (reify atom) unfold follows in tt)
-          , (z.from.base, d.good, lin (refl {a = val b}) (reify atom) unfold follows in tt, d.low, d.high))
+        let (d_good, d_low, d_high, d_lowered) = clamp_high b e z.from.base E' (end_over p b lo hi z) w _ _ w_end in
+        ( ((c_good, E', c_low, c_high, lin (refl {a = val e}) (reify atom) unfold follows in tt)
+          , (z.from.base, d_good, lin (refl {a = val b}) (reify atom) unfold follows in tt, d_low, d_high))
         , λ g g_up close other v from_low to_high.
             elim (≤_dec (v - val k * val p) (val e)) [
               | inl before_end ↦ inl (val k, t.whole
-                  , elim c.raised [
-                      | inl under ↦ lin (under & a_under & from_low & g_up) (reify atom) unfold follows in tt
+                  , elim c_raised [
+                      | inl under ↦ lin (under & from_low & g_up) (reify atom) unfold follows in tt
                       | inr is ↦ lin (is & t.low g g_up close & from_low) (reify atom) unfold follows in tt
                     ]
                   , lin (before_end & g_up & base) (reify atom) unfold follows in tt)
               | inr after_end ↦ inr (val k + 𝟙, more_whole _ t.whole
                   , lin (after_end & close) (reify atom) unfold follows in tt
-                  , elim d.lowered [
-                      | inl over ↦ lin (over & w_over & one_p & u_over & to_high & g_up & base) (reify atom) unfold follows in tt
+                  , elim d_lowered [
+                      | inl over ↦ lin (over & one_p & u_over & to_high & g_up & base) (reify atom) unfold follows in tt
                       | inr is ↦ lin (is & t.high g g_up other & length p b lo hi z k t less & to_high & close & g_up & least & Ord.abs_nonneg ℚ_algebra (val b)) (reify atom) unfold follows in tt
                     ])
             ] )
@@ -346,16 +413,19 @@ moved_holds p b lo hi parts z heard = moved
         let t = turns_found p b lo z.from k counted in
         let (lo_sound, hi_sound, u_sound) = heard (k, a, u, counted, down, up, ways) in
         let (lo_size, hi_size) = near_high p b lo hi z k t less in
-        let (lo_sizes, turns, room) = sizes p b lo hi z k t lo z.from.place lo_sound lo_size (lin (low_most p b lo hi z k t) (reify atom) unfold follows in tt) in
-        let (hi_sizes, _, _) = sizes p b lo hi z k t hi z.to hi_sound hi_size (high_most p b lo hi z k t less) in
-        let (A, a_under, _) = down_near lo k p (S p b lo hi z) lo_sizes lo_size turns room a down in
-        let (U, u_over, u_near) = up_near hi k p (S p b lo hi z) hi_sizes hi_size turns room u up in
-        let c = clamp_is a b e A z.from.base E' (end_over p b lo hi z) in
+        let (lo_sizes, turns, room) = sizes p b lo hi z k t lo z.from.place lo_sound lo_size in
+        let (hi_sizes, _, _) = sizes p b lo hi z k t hi z.to hi_sound hi_size in
+        let c = clamp_low b e z.from.base E' (end_over p b lo hi z) a _ _ (down_near lo k p (S p b lo hi z) lo_sizes lo_size turns room a down) in
+        let u_end = up_near hi k p (S p b lo hi z) hi_sizes hi_size turns room u up in
         elim (true_or (le u e)) [
-          | inl fits_ ↦ subst (Taken p b lo hi) (sym (one_part fits_)) (single k t a u (clamped a b e) A U c a_under u_over ((le_iff u e U.0 E'.0).0 (subst T (sym fits_) tt)))
+          | inl fits_ ↦ elim u_end [
+              | inl (U, u_over, _) ↦ subst (Taken p b lo hi) (sym (one_part fits_)) (single k t u (clamped a b e) U c u_over ((le_iff u e U.0 E'.0).0 (subst T (sym fits_) tt)))
+              | inr (is, _) ↦ absurd (unlike _ fits_ (ap (λ u. le u e) is ∙ above_all e E'.0))
+            ]
           | inr past ↦
               let (w, w_way, is) = two_parts past in
-              subst (Taken p b lo hi) (sym is) (double k t less a u w A U a_under u_over u_near hi_size (high_most p b lo hi z k t less) (under_not u e U.0 E'.0 past) (u_sound past) w_way c)
+              let (U, u_over, u_near) = finite_high u one p _ _ u_end (one_product p z.from.period z.from.up) (u_sound past) in
+              subst (Taken p b lo hi) (sym is) (double k t less (clamped a b e) u w U u_over u_near hi_size (u_sound past) w_way c)
         ]
 
 -- For a range of at most 2^1022 in size no error is a NaN.
@@ -365,9 +435,9 @@ heard_tops p b lo hi parts y less (k, a, u, counted, _, up, _) =
     let t = turns_found p b lo z.from k counted in
     let base = abs_up (val b) in
     let place = abs_up (val lo) in
-    let low = low_most p b lo hi z k t in
+    let low = low_most p b lo hi z k t y.from.base_size y.from.period_size in
     let lows = abs_up (val lo - val k * val p) in
-    let high = high_most p b lo hi z k t less in
+    let high = high_most p b lo hi z k t less y.from.base_size y.from.period_size in
     let highs = abs_up (val hi - val k * val p) in
     let moved : abs (val k * val p) ≤ nat 52 * part =
           abs_under _ _ (lin (low & lows & place & y.from.start) (reify atom) unfold follows in tt) (lin (low & lows & place & y.from.start) (reify atom) unfold follows in tt) in
@@ -377,10 +447,10 @@ heard_tops p b lo hi parts y less (k, a, u, counted, _, up, _) =
         } in
     let lo_sound = (of_small lo k p (small lo y.from.place y.from.start (lin low (reify atom) unfold follows in tt))).sound in
     let hi_sound = (of_small hi k p (small hi y.to y.to_size high)).sound in
-    let (hi_sizes, turns, room) = sizes p b lo hi z k t hi y.to hi_sound (near_high p b lo hi z k t less).1 high in
-    let (U, over, near_by) = up_near hi k p (S p b lo hi z) hi_sizes (near_high p b lo hi z k t less).1 turns room u up in
+    let (hi_sizes, turns, room) = sizes p b lo hi z k t hi y.to hi_sound (near_high p b lo hi z k t less).1 in
+    let few : S p b lo hi z ≤ nat (2 ^ 1025) = lin (y.from.base_size & y.from.period_size & least) (reify atom) unfold follows in tt in
+    let (U, over, near_by) = low_enough _ _ (up_near hi k p (S p b lo hi z) hi_sizes (near_high p b lo hi z k t less).1 turns room u up) (λ past. never (lin (past & few & highs & high & far) (reify atom) unfold follows in tt)) in
     let one_p : val one * val p ≡ val p = lin (multiple (val p) one_is) (reify atom) unfold follows in tt in
-    let few = S_most p b lo hi z in
     ( lo_sound, hi_sound
     , λ _. (of_small u one p record {
         place = U; count = one_good; period = y.from.period; whole = one_whole;
@@ -389,6 +459,19 @@ heard_tops p b lo hi parts y less (k, a, u, counted, _, up, _) =
         left = abs_under _ _ (lin (near_by & few & highs & high & one_p & y.from.up) (reify atom) unfold follows in tt)
           (lin (over & lows & low & y.order & one_p & y.from.period_size) (reify atom) unfold follows in tt)
       }).sound )
+  where
+    least : 64 // 1 * tiny ≤ top
+    least = unfold computes in tt
+
+    far : nat 53 * part ≤ largest binary64
+    far = unfold computes in tt
+
+    never : ¬ (part ≤ 1 // 2 * part)
+    never back = unfold computes in back
+
+    low_enough : {r : Float} (R g : ℚ) → HighEnd r R g → (largest binary64 ≤ R + g → ⊥) → Good r × (R ≤ val r) × (val r ≤ R + g)
+    low_enough R g (inl h) _ = h
+    low_enough R g (inr (_, past)) no_ = absurd (no_ past)
 
 -- ---- Each range
 

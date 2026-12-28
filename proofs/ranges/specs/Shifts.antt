@@ -6,16 +6,17 @@ from Rattle.core.specs.Numbers.F64.Methods use IsNextDown, IsNextUp
 from Rattle.ranges.specs.Domains use Shifted, StepDown, StepUp, no_error, product, rest
 from Rattle.ranges.specs.Formulas use zero
 from Rattle.ranges.specs.HugeSteps use add_top, mul_add_top, mul_top, part, sub_top, two_sum_top, wide
-from Rattle.ranges.specs.Overflows use edge, held_finite, lost_middle, lost_right, nan_down, nan_left, nan_not_zero, nan_right, nan_up, no_nan, settled, unlike
+from Rattle.ranges.specs.Overflows use Ended, edge, ended, error_under, held_finite, lost_first, lost_middle, lost_right, nan_down, nan_left, nan_not_zero, nan_right, nan_up, no_nan, settled, unlike
 from Rattle.ranges.specs.Moves use abs_under, abs_up, held_above, held_below
 from Rattle.ranges.specs.Neighbours use down_less, down_not_top, up_more, up_not_bottom
-from Rattle.ranges.specs.Rounded use difference_is, near, product_is, tiny, unit
+from Rattle.ranges.specs.Rounded use difference_is, near, product_is, sum_is, tiny, unit
+from Rattle.ranges.specs.TopSteps use inf_down, inf_up, peak, stays_down, stays_up
 from RattleFloats.Ieee use Float, binary64, canonicalize, eq, fin, fits, inf, is_nan, nan
 from RattleFloats.Proofs.Compare use eq_iff
-from RattleFloats.Proofs.ErrorFree use canonicalize_finite, Good, Good-neg, Held-val, mul-fits, sub-fits
+from RattleFloats.Proofs.ErrorFree use canonicalize_finite, Good, Good-neg, Held-val, add-fits, mul-fits, sub-fits
 from RattleFloats.Proofs.Exact use Multiple, Multiple-fl, fl_of_Multiple, val_units
 from RattleFloats.Proofs.ExactSteps use exact_sum, Multiple-mul, product_error_held_large
-from RattleFloats.Proofs.FloatOps use mul_made, sub_made, val-zero
+from RattleFloats.Proofs.FloatOps use add_made, mul_made, sub_made, val-zero
 from RattleFloats.Proofs.Held use Held, Held-neg, Held-of_Multiple, Multiple-sub, fl_nearest, fl_stays
 from RattleFloats.Proofs.Patterns use Good_in_range
 from RattleFloats.Proofs.Rounding use fl_error_normal, step-add
@@ -102,8 +103,9 @@ pub record Found (x k p kp e₁ s e₂ d c : Float) : Type 0 where
   pub second_is : val e₂ ≡ val x - val kp - val s
   pub joined_good : Good d
   pub joined_is : val d ≡ fl binary64 (val e₂ - val e₁)
-  pub last_good : Good c
-  pub last_is : val c ≡ fl binary64 (val s + val d)
+  pub joined_small : abs (val e₂ - val e₁) ≤ nat 140 * unit * part
+  -- The last sum can be above the largest double.
+  pub last : Ended c (val s + val d)
 
 -- The two factors, and what the sum of two sizes is
 apart : (a b : ℚ) → (abs (a - b) ≤ abs a + abs b) × (abs (a + b) ≤ abs a + abs b)
@@ -154,7 +156,7 @@ found_small x k p z =
     let (s1, s2) = near (val x - val kp) in
     let (E₂, e₂_made) = two_sum_top x (neg_float kp) z.place M (lin z.start (reify atom) unfold follows in tt) m_most gap in
     let e₂_is : val e₂ ≡ val x - val kp - val s = lin (e₂_made & m_is) (reify atom) unfold follows in tt in
-    let small : abs (val e₂ - val e₁) ≤ part = abs_under _ _
+    let small : abs (val e₂ - val e₁) ≤ nat 140 * unit * part = abs_under _ _
           (lin (e₁_is & e₂_is & kp_is & s_is & a1 & a2 & s1 & s2 & gap' & z.moved) (reify atom) unfold follows in tt)
           (lin (e₁_is & e₂_is & kp_is & s_is & a1 & a2 & s1 & s2 & gap' & z.moved) (reify atom) unfold follows in tt) in
     let (D, d_is) = sub_top e₂ e₁ E₂ E₁ (lin small (reify atom) unfold follows in tt) in
@@ -164,17 +166,16 @@ found_small x k p z =
           (lin (e₁_is & e₂_is & d_is & d1 & d2 & small & gone & z.left) (reify atom) unfold follows in tt)) in
     record {
       product_good = KP; product_is = kp_is; first_good = E₁; first_is = e₁_is; sum_good = S; sum_is = s_is;
-      second_good = E₂; second_is = e₂_is; joined_good = D; joined_is = d_is; last_good = C; last_is = c_is
+      second_good = E₂; second_is = e₂_is; joined_good = D; joined_is = d_is; joined_small = small; last = inl (C, c_is)
     }
 
--- The premise of the laws: only the exact difference has a limit, 15/16 of 2^1024. The number and the product can be at the largest
--- double or above it. The code then gives a NaN as the error of the difference, or the operations are as before.
+-- The premise of the laws. No number has a limit of its size: where the product or the difference overflows, the code gives a NaN as the
+-- error of the difference. Only the last sum can overflow with no NaN.
 pub record Sizes (x k p : Float) : Type 0 where
   pub place : Good x
   pub count : Good k
   pub period : Good p
   pub whole : Whole (val k)
-  pub left : abs (val x - val k * val p) ≤ wide
   pub sound : is_nan (rest x k p).1 ≡ false
 
 in_edge : (x : Float) → Good x → abs (val x) ≤ edge - nat 64 * unit * part
@@ -213,13 +214,15 @@ found x k p z =
     let e₁_is : val e₁ ≡ a - val kp =
           e₁_made ∙ ap (fl binary64) (lin (m_is & kp_is) (reify atom) unfold follows in tt)
             ∙ error_held k p z.count z.period z.whole ∙ lin kp_is (reify atom) unfold follows in tt in
-    let gone = abs_up (val x - a) in
-    let gap : abs (val x + val m) ≤ nat 61 * part = abs_under _ _
-          (lin (m_is & kp_is & a2 & gone & a_most & z.left) (reify atom) unfold follows in tt) (lin (m_is & kp_is & a1 & gone & a_most & z.left) (reify atom) unfold follows in tt) in
-    let (S, s_made) = add_top x m X M (lin gap (reify atom) unfold follows in tt) in
+    let s_held = settled s (val x + val m) (add_made binary64 x m X.0 M.0) in
+    let S : Good s = (elim s_held [
+          | inl S ↦ S
+          | inr (t, over) ↦ absurd (unlike _ (lost_first x m s t X.0 M.0 over) z.sound)
+        ], add-fits binary64 x m) in
+    let s_made : val s ≡ fl binary64 (val x + val m) = sum_is x m S.0 in
     let s_is : val s ≡ fl binary64 (val x - val kp) = s_made ∙ ap (fl binary64) (lin m_is (reify atom) unfold follows in tt) in
-    let (s1, s2) = near (val x + val m) in
-    let more = abs_up (val x + val m) in
+    let error = error_under s (val x + val m) S s_made in
+    let errors = abs_up (val s - (val x + val m)) in
     -- The error of the sum
     let f = s -ᶠ x in
     let g = s -ᶠ f in
@@ -232,18 +235,16 @@ found x k p z =
         ] in
     let F' : Good f = (F, sub-fits binary64 s x) in
     let fv : val f ≡ fl binary64 (val s - val x) = difference_is s x F in
-    let far : abs (val m - (val s - val x)) ≤ nat 62 * unit * part = abs_under _ _
-          (lin (s_made & s2 & gap) (reify atom) unfold follows in tt) (lin (s_made & s1 & gap) (reify atom) unfold follows in tt) in
+    let far : abs (val m - (val s - val x)) < nat 64 * unit * part = λ back. error (lin (back & abs_under (val m - (val s - val x)) (abs (val s - (val x + val m)))
+          (lin errors (reify atom) unfold follows in tt) (lin errors (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt) in
     let off = fl_nearest binary64 (val s - val x) (val m) (Held-val m M) in
     let offs = abs_up (fl binary64 (val s - val x) - (val s - val x)) in
     let f_is : fl binary64 (fl binary64 (val x + val m) - val x) ≡ val f =
           sym (fv ∙ ap (λ z. fl binary64 (z - val x)) s_made) in
     let g_held : Held binary64 (val s - val f) = subst₂ (λ y z. Held binary64 (y - z)) (sym s_made) f_is exact.back in
-    let g_size : abs (val s - val f) ≤ edge - unit * part = abs_under _ _
-          (lin (fv & off & offs & far & xs & X_most) (reify atom) unfold follows in tt) (lin (fv & off & offs & far & xs & X_most) (reify atom) unfold follows in tt) in
-    let g_small : abs (val s - val f) < edge = λ back.
-          let some : nat 1 ≤ unit * part = unfold computes in tt in
-          lin (back & g_size & some) (reify atom) unfold follows in tt in
+    let g_size : abs (val s - val f) ≤ abs (val x) + abs (val m - (val s - val x)) = abs_under _ _
+          (lin (fv & off & offs & xs) (reify atom) unfold follows in tt) (lin (fv & off & offs & xs) (reify atom) unfold follows in tt) in
+    let g_small : abs (val s - val f) < edge = λ back. far (lin (back & g_size & X_most) (reify atom) unfold follows in tt) in
     let G : IsFinite g = held_finite g _ (sub_made binary64 s f S.0 F) g_held g_small in
     let G' : Good g = (G, sub-fits binary64 s f) in
     let g_is : val g ≡ val s - val f = difference_is s f G ∙ g_held in
@@ -259,18 +260,37 @@ found x k p z =
           ev ∙ ap (fl binary64) (lin (c_is & u_is) (reify atom) unfold follows in tt)
             ∙ subst (λ z. Held binary64 (val x + val m - z)) (sym s_made) exact.error in
     let e₂_is : val e₂ ≡ val x - val kp - val s = lin (e₂_made & m_is) (reify atom) unfold follows in tt in
-    let small : abs (val e₂ - val e₁) ≤ part = abs_under _ _
+    let small : abs (val e₂ - val e₁) ≤ nat 140 * unit * part = abs_under _ _
           (lin (e₁_is & e₂_made & far & fars & kp_is & a1 & a2 & a_most) (reify atom) unfold follows in tt)
           (lin (e₁_is & e₂_made & far & fars & kp_is & a1 & a2 & a_most) (reify atom) unfold follows in tt) in
     let (D, d_is) = sub_top e₂ e₁ E₂ E₁ (lin small (reify atom) unfold follows in tt) in
     let (d1, d2) = near (val e₂ - val e₁) in
-    let (Z, z_is) = add_top s d S D (abs_under _ _
-          (lin (e₁_is & e₂_is & d_is & d1 & d2 & small & gone & z.left) (reify atom) unfold follows in tt)
-          (lin (e₁_is & e₂_is & d_is & d1 & d2 & small & gone & z.left) (reify atom) unfold follows in tt)) in
     record {
       product_good = KP; product_is = kp_is; first_good = E₁; first_is = e₁_is; sum_good = S; sum_is = s_is;
-      second_good = E₂; second_is = e₂_is; joined_good = D; joined_is = d_is; last_good = Z; last_is = z_is
+      second_good = E₂; second_is = e₂_is; joined_good = D; joined_is = d_is; joined_small = small; last = ended s d S D
     }
+
+-- The last sum is a double if the exact difference is not too near the largest double.
+pub last_of : (x k p : Float) (f : FoundIn x k p) → abs (val x - val k * val p) ≤ wide
+    → Good (end_of x k p) × (val (end_of x k p) ≡ fl binary64 (val (rest x k p).0 + val ((rest x k p).1 -ᶠ (product k p).1)))
+last_of x k p f left =
+    let (d1, d2) = near (val (rest x k p).1 - val (product k p).1) in
+    let gone = abs_up (val x - val k * val p) in
+    let small = f.joined_small in
+    let (C, c_is) = add_top _ _ f.sum_good f.joined_good (abs_under _ _
+          (lin (f.first_is & f.second_is & f.joined_is & d1 & d2 & small & gone & left) (reify atom) unfold follows in tt)
+          (lin (f.first_is & f.second_is & f.joined_is & d1 & d2 & small & gone & left) (reify atom) unfold follows in tt)) in
+    (C, c_is)
+
+-- Where the last sum is infinite, the exact difference is not below the double next to the largest one, or on the other side.
+pub last_past : (x k p : Float) (f : FoundIn x k p) → let q = val (rest x k p).0 + val ((rest x k p).1 -ᶠ (product k p).1) in
+    (largest binary64 ≤ q → peak ≤ val x - val k * val p) × (q ≤ neg (largest binary64) → val x - val k * val p ≤ neg peak)
+last_past x k p f =
+    let (d1, d2) = near (val (rest x k p).1 - val (product k p).1) in
+    let small = f.joined_small in
+    let some : tiny ≤ unit * part = unfold computes in tt in
+    ( λ high. lin (high & f.first_is & f.second_is & f.joined_is & d1 & d2 & small & some) (reify atom) unfold follows in tt
+    , λ low. lin (low & f.first_is & f.second_is & f.joined_is & d1 & d2 & small & some) (reify atom) unfold follows in tt )
 
 is_known : (x : Float) → IsFinite x → is_nan x ≡ false
 is_known (fin _ _ _) _ = refl
@@ -279,7 +299,7 @@ is_known (nan _ _ _) never = absurd never
 
 pub of_small : (x k p : Float) → Small x k p → Sizes x k p
 of_small x k p z = record {
-    place = z.place; count = z.count; period = z.period; whole = z.whole; left = z.left; sound = is_known _ (found_small x k p z).second_good.0
+    place = z.place; count = z.count; period = z.period; whole = z.whole; sound = is_known _ (found_small x k p z).second_good.0
   }
 
 -- ---- Where the premise comes from: an end of `shift` that is no NaN
@@ -364,10 +384,19 @@ shifted_down x k p r z way R =
     bool_elim (λ t. no_error x k p ≡ t → val r ≤ val x - a)
       (λ rough.
         let (h, one, two) = way.1 rough in
-        let (H, G, first, second) = two_down _ h r f.last_good one two R in
-        held_below (val x) a _ _ _ _ _ (val h) (val r) f.first_is f.product_is f.second_is f.sum_is f.joined_is
-          (Held-val x z.place) (Held-val _ f.product_good) (Held-neg binary64 _ (Held-val _ f.first_good)) (Held-val h H) (Held-val r G)
-          second (subst (λ v. val h < v) f.last_is first))
+        elim f.last [
+          | inl (C, c_is) ↦
+              let (H, G, first, second) = two_down _ h r C one two R in
+              held_below (val x) a _ _ _ _ _ (val h) (val r) f.first_is f.product_is f.second_is f.sum_is f.joined_is
+                (Held-val x z.place) (Held-val _ f.product_good) (Held-neg binary64 _ (Held-val _ f.first_good)) (Held-val h H) (Held-val r G)
+                second (subst (λ v. val h < v) c_is first)
+          | inr (inl (over, high)) ↦
+              let (_, r_is) = inf_down h r (subst (λ c. StepDown c h) over one) two in
+              lin (r_is & (last_past x k p f).0 high) (reify atom) unfold follows in tt
+          | inr (inr (under, _)) ↦
+              let h_is = stays_down h (subst (λ c. StepDown c h) under one) in
+              absurd (subst IsFinite (stays_down r (subst (λ c. StepDown c r) h_is two)) R)
+        ])
       (λ clear. lin (exactly x k p r f clear (way.0 clear)) (reify atom) unfold follows in tt)
       (no_error x k p) refl
 
@@ -378,9 +407,18 @@ shifted_up x k p r z way R =
     bool_elim (λ t. no_error x k p ≡ t → val x - a ≤ val r)
       (λ rough.
         let (h, one, two) = way.1 rough in
-        let (H, G, first, second) = two_up _ h r f.last_good one two R in
-        held_above (val x) a _ _ _ _ _ (val h) (val r) f.first_is f.product_is f.second_is f.sum_is f.joined_is
-          (Held-val x z.place) (Held-val _ f.product_good) (Held-neg binary64 _ (Held-val _ f.first_good)) (Held-val h H) (Held-val r G)
-          second (subst (λ v. v < val h) f.last_is first))
+        elim f.last [
+          | inl (C, c_is) ↦
+              let (H, G, first, second) = two_up _ h r C one two R in
+              held_above (val x) a _ _ _ _ _ (val h) (val r) f.first_is f.product_is f.second_is f.sum_is f.joined_is
+                (Held-val x z.place) (Held-val _ f.product_good) (Held-neg binary64 _ (Held-val _ f.first_good)) (Held-val h H) (Held-val r G)
+                second (subst (λ v. v < val h) c_is first)
+          | inr (inl (over, _)) ↦
+              let h_is = stays_up h (subst (λ c. StepUp c h) over one) in
+              absurd (subst IsFinite (stays_up r (subst (λ c. StepUp c r) h_is two)) R)
+          | inr (inr (under, low)) ↦
+              let (_, r_is) = inf_up h r (subst (λ c. StepUp c h) under one) two in
+              lin (r_is & (last_past x k p f).1 low) (reify atom) unfold follows in tt
+        ])
       (λ clear. lin (exactly x k p r f clear (way.0 clear)) (reify atom) unfold follows in tt)
       (no_error x k p) refl
