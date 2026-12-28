@@ -78,19 +78,23 @@ UNIT = Unit(
         "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use extents::Extent2d; use interval::Ring;'
         " use knots::{Approach, KnotVector}; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
-    # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Exact.antt`:
-    # a piece holds the place of each double of the range, and each exact copy `v - n * p` that is in a part that `wrapped` gives.
+    # The names have no copy. `parts` has a proof for `Ivl` with the conditions of `specs/Promise.antt` and `specs/Every.antt`.
+    # - A piece holds the place (`home`) of each double of the range (`range_held`). For a range below a period that `wrapped` moves,
+    #   this needs `Fair`: `Margin`, or a domain that starts at most 2^48 periods from 0 with usual sizes. The second condition is
+    #   only about the domain. Thus it includes a range over two cuts, and one that is almost a period long (`specs/WitnessFar.antt`).
+    # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it. For
+    #   a range of a period or longer, the pieces hold each number of the domain (`every_held`). `cut` is a rounding of the ends.
+    # - The high limit of a piece is `max(b, fl(a + p))` (`range_sits`), and `a + p` can round above `b` (`past_end`).
     # `None` has a reason in `PartsOf`. `specs/Given.antt` proves that a finite range in order gives `Some`, with these conditions:
     # sizes of at most 2^1000, and, for a range that is not read in place, a low end that is `Near` and the sizes of `Wrappable`.
+    # The doc comment of `parts` says more than this, and these two parts of it are false:
+    # - "the exact copy of each that lies in the domain". At the cut `side` picks one end, and the copy at the other end can be lost.
+    #   The domain from 0 to 1, the range from 1 to 1.5 and the side `Above` lose the copy 1 of 1 (`copy_lost`).
+    # - `None` only "for a range too many periods out". The difference of an end and `a` can overflow: the domain from -8e307 to
+    #   8e307 and the range from 1e308 to 1.5e308 give `None`, one period out. This is a test of the Rust code, not a proof here.
     # These points of the promise are open:
-    # - Places outside `Margin`. This is a range below a period that `wrapped` moves, and one of these two is true. Its places are
-    #   on one copy with an error above 3/8 of a period. Or it goes over the end of the domain and is shorter than a period by less
-    #   than `amiss`.
-    # - Values above 2^1000. There a sum can overflow, and `parts` can then give `None` for a range that has a copy.
-    # - The high limit of a piece. It is `max(b, fl(a + p))`, not the high end `b` of the domain: `a + p` can round above `b`.
-    # - A range over two cuts, about 2^50 periods out. Only the moved parts hold its places, and `Margin` does not include it. An
-    #   example is a = 0.5, b = 6, p = 5.5, from 6192449487634427 to 6192449487634432, with the side `Above`.
-    # - Exact copies at the cut, in the margin between two parts, and exact copies for a range of a period or longer.
+    # - Places on a domain that starts more than 2^48 periods from 0, when `Margin` is false. Such a domain has few doubles.
+    # - Places and copies for values above 2^1000, or on a domain with a low end above 2^996 or a period above 2^946.
     not_proved=(
         *(f"NurbsSurface::{n}" for n in ("point_over", "point_less", "over_pieces", "point_piece", "piece_less", "origin")),
         *("about", "tensor", "join"),
