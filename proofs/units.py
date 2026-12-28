@@ -463,6 +463,7 @@ LOG = Unit(
         ("lib", "log2"): "log",
         ("lib", "log10"): "log",
         ("lib", "two_sum"): "eft",
+        ("lib", "two_sum_error"): "eft",
         ("lib", "ln_1p"): "log",
         ("lib", "quotient"): "wave",
         ("lib", "fast_log"): "log",
@@ -547,7 +548,7 @@ AHYPER_PART = dataclasses.replace(
     rust={k: LOG.rust[k] for k in ("log", "hyper_inverse", "ln_table", "tables", "dd", "mod", "eft")},
     functions={
         **LN_PART.functions,
-        **{(f, n): r for (f, n), r in LOG.functions.items() if n == "two_sum" or r == "hyper_inverse"},
+        **{(f, n): r for (f, n), r in LOG.functions.items() if n in ("two_sum", "two_sum_error") or r == "hyper_inverse"},
     },
     imports={**LN_PART.imports, "hyper_inverse": LOG.imports["hyper_inverse"]},
     fixed={k: t for k, t in LOG.fixed.items() if k[0] != "mod" or k[1] not in ("log", "ln_1p")},
@@ -849,6 +850,7 @@ DD = Unit(
     rattle={"lib": "proofs/fmath_dd/src/lib.rt"},
     functions={
         ("lib", "two_sum"): "eft",
+        ("lib", "two_sum_error"): "eft",
         ("lib", "fast_two_sum"): "eft",
         ("lib", "two_prod"): "eft",
         ("lib", "round_int"): "dd",
@@ -2064,7 +2066,7 @@ EXACT_DD = dataclasses.replace(
     functions={
         (file, n): f
         for (file, n), f in DD.functions.items()
-        if n in ("two_sum", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
+        if n in ("two_sum", "two_sum_error", "fast_two_sum", "two_prod", "pow2", "add", "mul", "div", "sqrt")
     },
     fixed={},
     not_proved=(
