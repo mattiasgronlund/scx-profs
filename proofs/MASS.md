@@ -31,7 +31,7 @@ means that a range is narrow: the whole line is always a correct answer.
 | `breaks.rs`: `told` and `net_lines`; `enclose.rs`: `rough`, `long`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line of any copy of the net is inside a part (see below). For a surface that is not a net, nothing is said about its lines | yes, `pairs.py` |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | yes, `pairs.py` |
 | `enclose.rs`: `slivers`, `net_range`, `spans_over` and `span_range` | `mass_slivers` | the range of a sliver holds its part of the cell, also with a corner of the trim inside (see below) | yes, `pairs.py` |
-| `patch.rs`: `coeffs2`, with `hodograph_boxes` of `crates/scx-curve/src/hull.rs` and the other functions that it calls | `curve_eval` | for a continuous curve without weights and a range with a length in the domain, the ranges hold the point and the derivatives of the curve, also on the two sides of a knot inside. A curve with weights, and `Curve2::OnChart`, are not covered | `pairs.py` compares only `hodograph_boxes` and two short functions. The other functions have a proof, but no program compares their text |
+| `patch.rs`: `coeffs2` and `centred_in`, with what they call in `scx-curve` (`hull.rs`, `curve.rs`) and `scx-nurbs` (`eval_over.rs`) | `curve_eval` | the ranges of a trim over a range in its domain hold the point and each derivative, from both sides of each knot, for a trim without weights. `boxes_over` with `hodograph_boxes`: the same for the derivatives of a trim with weights (see below) | yes, `pairs.py`, but for four parts (see below) |
 | `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | yes, `pairs.py` |
 
 `DIR` is an SCX checkout that has the commits. Two programs compare the Rust text with the proved text, token by token:
@@ -118,10 +118,33 @@ The contracts have the text of `cuts` and `long` of the code, not a premise in t
 - `specs/Curve.antt`: a hull over all knot spans that a box meets holds the path, and the derivative on both sides of each knot inside.
 - `specs/Witness.antt`: an example with a corner inside a sliver meets all premises.
 
-**Open premise:** `Spanwise` in `specs/Curve.antt`. It says that `patch::coeffs2` returns such a hull. Its place in the code is `centred_in` (`patch.rs`),
-`Curve2::enclose_derivs_over`, `NurbsCurve::pieces` and `hull_with`. `curve_eval` has a copy of these functions for a curve without weights, and `spanwise_of` in its
-`specs/Path.antt` proves `Spanwise` for that copy. For other curves the premise is open. The range of `span_g` over one knot span of the
-surface is a premise too, and so is a sum in `span_range` that does not overflow.
+**The premise `Spanwise`** in `specs/Curve.antt` says that `patch::coeffs2` returns such a hull. `curve_eval` proves it (`spanwise_of` in `specs/Path.antt`)
+for a trim without weights, with the repair of `hodograph_boxes`. It stays open for a trim with weights and for a trim through a chart. No program connects
+the two crates: the contract of `coeffs2` in `curve_eval` and the premise in `mass_slivers` are two texts. Two premises stay: the range of `span_g` over one
+knot span of the surface, and a sum in `span_range` that does not overflow.
+
+`curve_eval` has the text of SCX commit `887b3d89c9`: `main` with the repair of `hodograph_boxes`, SCX #1080, which is not in SCX `main` yet. The theorems:
+
+- `boxes_law` in `specs/Hodograph.antt`: each box of `hodograph_boxes` holds the derivative of its order on each span that the range overlaps. There is no
+  condition on the length of a span or on the ends of a box, and the number of coordinates is free. `lost_refused` in `specs/Witness.antt` proves that the
+  contract refuses a box that does not have the point which the text before the repair left out.
+- `specs/Rational.antt`: with weights, each box of `boxes_over` holds the derivative of the quotient, if the range is in the domain and the seed holds the point
+  and the first derivative. There is one such quotient, and only one, where the weight is not 0. `slow_refused` in `specs/Weighted.antt` refuses a wrong result.
+- `specs/Frame.antt`: `blossoms` with weights. The boxes hold the Bezier points of the homogeneous curve less `w o`, and those of the weight, times one power of
+  two. `level_refused` in `specs/Weighted.antt` refuses a wrong result. `piece` does not use this yet: it has the condition that the curve has no weights.
+- `specs/Agree.antt`: the formulas of two spans that meet agree at the knot, if the knot is there p times or less. So the curve is one function
+  (`continuous_of`). This was a premise of `coeffs2` before.
+- `coeffs_path` in `specs/Centre.antt`: from the contract of `coeffs2` to the premise `HoldsPath` of `mass_slivers`.
+
+The premises: the numbers of the curve are as `NurbsCurve::new` and `KnotVector::new` test them (`CurveWell`, `RationalWell`, `FewEqual`). This is from a review.
+
+**Open in `curve_eval`:** weights in `centred_in`, `jet_span`, `piece` and `hull_with`; `Curve2::OnChart`; the result of `boxes_over` for a range past the domain. Four parts of
+the Rust text have only a review:
+
+- `centred_in` takes the place in the middle by `short_of`, the text of SCX #1029. Without it, the place can be the high end of the range, and then the span can be the wrong one;
+- `spans` asks a cache of the curve (`RunTree`) first, and the proof does not have it;
+- `pieces` collects the whole spans in runs. For more than one derivative, a run then reads each span by itself;
+- `point_span` and `integer` of `eval_over.rs` have other functions in their place.
 
 `mass_cuts` is about the lines of a net with a period. A line on the copy `m` is the float `k + m * period` of an inner knot `k`, if it is strictly between
 the floats `first + m * period` and `last + m * period`. A cut is the float where a copy starts (`copy_start`). The theorems:

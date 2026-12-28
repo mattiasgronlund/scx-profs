@@ -305,11 +305,13 @@ def is_type(t):
 
 
 def no_pub(t):
-    """A type without `pub` and `pub(..)`: they permit uses, and do not change a value."""
+    """A type without `pub`, `pub(crate)` and `pub(super)`: they permit uses, and do not change a value. Other words in `pub(..)` are an error."""
     out, i = [], 0
     while i < len(t):
         if t[i] == "pub":
-            i = close(t, i + 1) + 1 if t[i + 1] == "(" else i + 1
+            if t[i + 1] == "(" and t[i + 2 : i + 4] not in (["crate", ")"], ["super", ")"]):
+                raise Refused(f"DIFFERENT: `pub` with {' '.join(t[i + 1 : close(t, i + 1) + 1])}")
+            i += 4 if t[i + 1] == "(" else 1
         else:
             out.append(t[i])
             i += 1

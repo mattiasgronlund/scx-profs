@@ -1,14 +1,18 @@
-//! The ranges of a trim over a parameter range: `coeffs2` of `crates/scx-mass/src/patch.rs` and what it calls, for a curve without weights.
+//! The ranges of a trim over a parameter range: `coeffs2` of `crates/scx-mass/src/patch.rs` and what it calls. `boxes_over`, thus also `derivatives` and `hodograph_boxes`, is for a
+//! curve with or without weights. The other functions are for a curve without weights.
 //!
 //! `hodograph_boxes` has the text of the repair: it compares the two knots, and not the low end of their difference. `specs/Witness.antt` has the fault of the text before it.
 //!
-//! Not here: weights, `Curve2::OnChart`, the other kinds of `Curve2`, and a range past an end of the domain.
+//! Not here: weights in `centred_in`, `jet_span` and `hull_with`, `Curve2::OnChart`, and the other kinds of `Curve2`. The code of `boxes_over` for a range past an end of the domain is
+//! here, but no contract is about its result.
 //!
-//! Differences from the Rust text:
-//! - `hodograph_boxes` is for any number of coordinates `E` and any points, as in the Rust text, and `pairs.py` has its exact differences. In the other functions the
-//!   dimension is 2, thus `[Ivl; 2]` is `Box2`, `[f64; 2]` is `Point2`, and a loop over the two coordinates is written for `x` and then for `y`.
-//! - Arrays with a constant length are vectors. The box 0 of a jet is the point.
-//! - Blocks and closures of the other functions are functions: `grown`, `steps_over` and `run_hull` are blocks of `spans`, and `table`, `turn_row` and `times_all` are blocks of `derivs_over`.
+//! `pairs.py` has each difference from the Rust text, with the exact tokens, and `compare_mass.py` compares the two texts. The main ones:
+//! - `hodograph_boxes` is for any number of coordinates `E` and any points, as in the Rust text. In the other functions the dimension is 2, thus `[Ivl; 2]` is `Box2` in most of them,
+//!   `[f64; 2]` is `Point2`, and a loop over the two coordinates is written for `x` and then for `y`.
+//! - Arrays with a constant length are vectors in the functions of a jet. The box 0 of a jet is the point.
+//! - Many blocks and closures are functions: `grown`, `step` and `run_hull` are blocks of `spans`; `table`, `turn_row` and `times_all` are blocks of `derivs_over`;
+//!   `rational_boxes`, `quotient_order` and `all_finite` are blocks of `boxes_over`.
+//! - `centred_in` takes the place in the middle from `mass_joins`: this is the text of SCX #1029.
 //! - `spans` does not ask the tree of boxes (`RunTree`), and `pieces` has no pending runs, because `run_hull` gives nothing for more than one derivative.
 //! - `point_span` is `jet_span` with the order 0. `left` and `right` of `derivs_over` are made where they are read. The factors p! / (p - k)! are `usize`, because k is at most 9.
 //! - `jet_over` does not have the part of `centred` that makes the derivatives smaller: only `jet_over_with` with `derivs` asks for it.
@@ -18,6 +22,7 @@
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
+use fmath_dd::two_prod;
 use interval::{Ivl, Ring};
 use mass_joins::centre_in;
 use mass_joins::knots::{Approach, KnotVector};
@@ -38,6 +43,7 @@ const MAX_DEGREE: usize = 31;
 const NARROW: Real = 1024.0;
 const HALF: Real = 0.5;
 const NAN: Real = MaybeNan::new(f64::NAN);
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
 /// The orders that the ordinary jet has.
 const JET: usize = 4;
 const SMALL_TOP: usize = 4;
@@ -78,10 +84,18 @@ pub struct Hull {
     pub d: Box2,
 }
 
-/// `NurbsCurve<2>` without weights. `specs.CurveWell` has what `NurbsCurve::new` makes sure of.
+/// The weights of a rational curve, and its homogeneous points `w P`.
+pub struct Rational {
+    weights: Vec<Real>,
+    weighted: Vec<Point2>,
+}
+
+/// `NurbsCurve<2>`. `specs.CurveWell` has what `NurbsCurve::new` makes sure of. Only `boxes_over` and `blossoms`, with what they call, read the weights: the contracts of
+/// the other functions are about a curve without weights (`specs.Plain`), or about its polynomial with the control points.
 pub struct NurbsCurve {
     knots: KnotVector,
     points: Vec<Point2>,
+    rational: Option<Rational>,
 }
 
 impl NurbsCurve {
@@ -97,6 +111,20 @@ impl NurbsCurve {
         ensures { result.now ≡ self.now.points }
     {
         &self.points
+    }
+
+    #[total]
+    pub fn weights(&self) -> Option<&[Real]>
+        ensures { result ≡ specs.weights_of self.now }
+    {
+        self.rational.as_ref().map(|r| r.weights.as_slice())
+    }
+
+    #[total]
+    pub fn weighted_points(&self) -> Option<&[Point2]>
+        ensures { result ≡ specs.weighted_of self.now }
+    {
+        self.rational.as_ref().map(|r| r.weighted.as_slice())
     }
 
     #[total]
@@ -186,7 +214,7 @@ where
 }
 
 /// [`derivatives`]' boxes of orders `0..=p` over `[a, b]` inside the domain, of the control points `point(i)` over `curve`'s knots (its own points, or a rational curve's
-/// homogeneous ones or weights). The contract is about any numbers `P` (the coordinate, then the place of the point) that the boxes of `point` hold.
+/// homogeneous ones or weights). The contract (`specs.GivesBoxes`) is about any numbers that the boxes of `point` hold.
 #[total]
 fn hodograph_boxes<level l, const E: usize>(
     curve: &NurbsCurve,
@@ -196,7 +224,7 @@ fn hodograph_boxes<level l, const E: usize>(
 ) -> Option<Vec<[Ivl; E]>>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
-    ensures boxes { (P : _) → specs.Stands (impl-Fn-Fn.post point) curve.now.knots E P → (out : _) → result ≡ Some out → specs.HodographBoxes curve.now.knots E P a b out }
+    ensures boxes { (out : _) → result ≡ Some out → specs.GivesBoxes (impl-Fn-Fn.post point) curve.now.knots E a b out }
 {
     let kv = curve.knot_vector();
     let p = curve.degree();
@@ -316,34 +344,47 @@ fn level(curve: &NurbsCurve, s: usize, lead: usize, d: &mut [Homog; 32], r: usiz
     Some(())
 }
 
-/// The closure `control` of `blossoms` for a curve without weights, about `o`.
+/// The closure `control` of `blossoms`, about `o`.
 #[total]
-fn control(curve: &NurbsCurve, k: usize, o: Point2) -> Option<Homog>
+fn control(curve: &NurbsCurve, k: usize, norm: Real, o: Point2) -> Option<Homog>
     requires { specs.CurveWell curve.now }
     requires { specs.FinitePoint o }
-    ensures { elim result [ Some h ↦ specs.IsControl curve.now o k h | None ↦ ⊤ ] }
+    requires { specs.WeightsWell curve.now }
+    requires { specs.ScalesAll curve.now k k norm }
+    ensures { elim result [ Some h ↦ specs.IsControl (specs.frame curve.now norm o) k h | None ↦ ⊤ ] }
 {
-    let w = ONE;
-    let x = *curve.points().get(k)?;
-    Some(Homog {
-        p: Box2 { x: (Ivl::from(x.x) - Ivl::from(o.x)) * Ivl::from(w), y: (Ivl::from(x.y) - Ivl::from(o.y)) * Ivl::from(w) },
-        w: Ivl::from(w),
-    })
+    let w = match curve.weights() {
+        Some(w) => *w.get(k)? * norm,
+        None => ONE,
+    };
+    let p = match curve.weighted_points() {
+        Some(wp) => {
+            let [x, y] = less_of(*wp.get(k)?, w, norm, o);
+            Box2 { x, y }
+        }
+        None => {
+            let x = *curve.points().get(k)?;
+            Box2 { x: (Ivl::from(x.x) - Ivl::from(o.x)) * Ivl::from(w), y: (Ivl::from(x.y) - Ivl::from(o.y)) * Ivl::from(w) }
+        }
+    };
+    Some(Homog { p, w: Ivl::from(w) })
 }
 
 /// The first loop of `blossoms_of`: the control points of the span.
 #[total]
-fn controls_of(curve: &NurbsCurve, first: usize, o: Point2) -> Option<[Homog; 32]>
+fn controls_of(curve: &NurbsCurve, first: usize, norm: Real, o: Point2) -> Option<[Homog; 32]>
     requires { specs.CurveWell curve.now }
     requires { first + curve.now.knots.degree < 2 ^ 64 }
     requires { specs.FinitePoint o }
-    ensures { elim result [ Some d ↦ (length d ≡ 32) × specs.HasControls curve.now o first (curve.now.knots.degree + 1) d | None ↦ ⊤ ] }
+    requires { specs.WeightsWell curve.now }
+    requires { specs.ScalesAll curve.now first (first + curve.now.knots.degree) norm }
+    ensures { elim result [ Some d ↦ (length d ≡ 32) × specs.HasControls (specs.frame curve.now norm o) first (curve.now.knots.degree + 1) d | None ↦ ⊤ ] }
 {
     let p = curve.knot_vector().degree();
     let none = Ivl::from(ZERO);
     let mut d = [Homog { p: Box2 { x: none, y: none }, w: none }; 32];
     for i in 0..=p {
-        let h = control(curve, first + i, o)?;
+        let h = control(curve, first + i, norm, o)?;
         *d.get_mut(i)? = h;
     }
     Some(d)
@@ -376,7 +417,8 @@ where l >= 1, logic l,
     requires { specs.NotEmpty curve.now s }
     requires { specs.FinitePoint o }
     requires { IsFinite a × IsFinite b }
-    ensures { elim result [ Some q ↦ specs.Bezier curve.now s o a b derivative 0 q × (length q ≡ specs.points_of derivative curve.now.knots.degree) | None ↦ ⊤ ] }
+    requires { specs.WeightsWell curve.now }
+    ensures { elim result [ Some q ↦ (n : _) × specs.IsPower n × specs.Bezier curve.now s (specs.frame curve.now n o) a b derivative 0 q × (length q ≡ specs.points_of derivative curve.now.knots.degree) | None ↦ ⊤ ] }
 {
     let p = curve.knot_vector().degree();
     if p > MAX_DEGREE {
@@ -384,8 +426,9 @@ where l >= 1, logic l,
     }
     let knots = curve.knot_vector().knots();
     let first = s.checked_sub(p)?;
+    let norm = exact_norm(curve, first, first + p)?;
     let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
-    let mut d = controls_of(curve, first, o)?;
+    let mut d = controls_of(curve, first, norm, o)?;
     let left = *knots.get(s)?;
     let right = *knots.get(s + 1)?;
     let at_a = weights(left, right, a, p <= lead);
@@ -481,6 +524,7 @@ where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { specs.NotEmpty curve.now s }
     requires { IsFinite a × IsFinite b × specs.Less a b }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullOver curve.now s a b h }
 {
     let p = curve.knot_vector().degree();
@@ -568,6 +612,7 @@ fn each<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
 {
     let knots = curve.knot_vector().knots();
@@ -590,9 +635,14 @@ fn spans<level l>(curve: &NurbsCurve, s0: usize, s1: usize) -> Option<Hull>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { s0 ≤ s1 × curve.now.knots.degree ≤ s0 × s1 + curve.now.knots.degree + 1 < length curve.now.knots.knots }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullOfSpans curve.now s0 s1 h }
 {
-    if s0 == s1 {
+    let p = curve.degree();
+    let (Some(&lo), Some(&hi)) = (curve.knots().get(s0), curve.knots().get(s1 + 1)) else {
+        return None;
+    };
+    if s0 == s1 || p == 0 || lo >= hi {
         return each(curve, s0, s1);
     }
     match run_hull(curve, s0, s1) {
@@ -617,6 +667,7 @@ fn hull_with<level l>(curve: &NurbsCurve, a: Real, b: Real) -> Option<Hull>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
     requires { specs.InDomain curve.now a b }
+    requires { specs.Plain curve.now }
     ensures hull { (h : _) → result ≡ Some h → specs.HullWith curve.now a b h }
 {
     if !(a.is_finite() && b.is_finite() && a < b) {
@@ -687,39 +738,259 @@ fn all_finite(boxes: &[[Ivl; 2]]) -> bool
     true
 }
 
-/// [`derivatives`] of a curve without weights, for a range in the domain. The part of `boxes_over` for a range past an end of the domain is not here. The box `k` of the
-/// result is that of the order `k`; the box 0 is not used.
+/// `boxes` (orders `k..`, one apart) continued past an end of the domain by `over`: from the top order down, each order plus the overshoot times the next's (the mean value
+/// theorem). The contract has only the case of no overshoot.
 #[total]
-fn derivatives<level l>(curve: &NurbsCurve, a: Real, b: Real, order: usize) -> Option<Vec<Box2>>
+fn continued<const E: usize>(boxes: &mut [[Ivl; E]], over: Ivl) -> Option<()>
+    ensures { result ≡ Some tt → specs.NoReach over → boxes.new ≡ boxes.old }
+{
+    if over.lo < 0.0 || over.hi > 0.0 {
+        for k in (0..boxes.len().saturating_sub(1)).rev() {
+            let up = *boxes.get(k + 1)?;
+            let row = boxes.get_mut(k)?;
+            for (v, u) in row.iter_mut().zip(up) {
+                *v = *v + over * u;
+            }
+        }
+    }
+    Some(())
+}
+
+/// `h - w q` enclosed, or `None` where it is exactly zero.
+#[total]
+fn numerator_off(h: Real, w: Real, q: Real) -> Option<Ivl>
+    ensures { IsFinite h → IsFinite w → IsFinite q → specs.IsOff h w q result }
+{
+    if h == 0.0 && q == 0.0 {
+        return None;
+    }
+    let (p, e) = two_prod(w, q);
+    // [`two_prod`]'s error is exact only where it does not underflow.
+    if !(p.is_finite() && p.abs() > 1e-280) {
+        return Some(Ivl::from(h) - Ivl::from(w) * Ivl::from(q));
+    }
+    if h != p || e != 0.0 { Some(Ivl::from(h) - Ivl::from(p) - Ivl::from(e)) } else { None }
+}
+
+/// The stored numerators `h` of a control point under a weight, less `w o`: `H - w o`, `w` that weight and `H` the numerators times `norm`.
+#[total]
+fn less_of(h: Point2, w: Real, norm: Real, o: Point2) -> [Ivl; 2]
+    ensures { specs.IsLess h w norm o result }
+{
+    let none = Ivl::new(ZERO, ZERO);
+    [numerator_off(h.x * norm, w, o.x).unwrap_or(none), numerator_off(h.y * norm, w, o.y).unwrap_or(none)]
+}
+
+/// The power of two that brings the largest of `ws` into `[1, 2)`, the greatest there is where that is too small a weight for it (a subnormal one), or 1 where that is
+/// not a finite positive weight (an unusable weight is left to the caller's checks).
+#[total]
+fn weight_norm(ws: &[Real]) -> Real
+    ensures { specs.IsPower result }
+{
+    let m = ws.iter().copied().fold(ZERO, |a: Real, b: Real| a.max(b));
+    let biased = (m.to_bits() >> 52) & 0x7ff;
+    if m.is_finite() && (1..=2045).contains(&biased) {
+        MaybeNan::new(f64::from_bits((2046 - biased) << 52))
+    } else if m > 0.0 && biased == 0 {
+        MaybeNan::new(f64::from_bits(2046 << 52))
+    } else {
+        ONE
+    }
+}
+
+/// The closure `exact` of `exact_norm`: a power of two times a double is exact where the product is a normal double, or zero: but the least normal one may be a product
+/// rounded up to it.
+#[total]
+fn exact(x: Real, norm: Real) -> bool
+    ensures { result ≡ true → specs.IsPower norm → specs.Scales x norm }
+{
+    let scaled = (x * norm).abs();
+    x == 0.0 || (scaled > MIN_POSITIVE && scaled.is_finite())
+}
+
+/// [`weight_norm`] of the weights of the control points `at` where every one of them and every stored numerator is scaled by it exactly, else 1.
+#[total]
+fn exact_norm(curve: &NurbsCurve, start: usize, last: usize) -> Option<Real>
+    ensures { elim result [ Some n ↦ specs.ScalesAll curve.now start last n | None ↦ ⊤ ] }
+    ensures power { (n : _) → result ≡ Some n → specs.IsPower n }
+{
+    let (Some(weights), Some(weighted)) = (curve.weights(), curve.weighted_points()) else {
+        return Some(ONE);
+    };
+    let (weights, weighted) = (weights.get(start..=last)?, weighted.get(start..=last)?);
+    let norm = weight_norm(weights);
+    let all = norm == 1.0 || (weights.iter().all(|&x| exact(x, norm)) && weighted.iter().all(|h| exact(h.x, norm) && exact(h.y, norm)));
+    Some(if all { norm } else { ONE })
+}
+
+/// One order of the quotient rule: `C^(k) = (A^(k) - sum_i C(k, i) w^(i) C^(k-i)) / w`
+#[total]
+fn quotient_order<level l>(a_boxes: &[[Ivl; 2]], w_boxes: &[[Ivl; 1]], w: Ivl, c: &[[Ivl; 2]], d1: &[Ivl; 2], k: usize) -> Option<[Ivl; 2]>
+where l >= 1, logic l,
+    requires { 1 ≤ k × k ≤ 9 }
+    ensures order { (r : _) → result ≡ Some r → specs.GivesOrder a_boxes.now w_boxes.now w c.now d1.now k r }
+{
+    let zero = Ivl::from(ZERO);
+    let mut num = a_boxes.get(k).copied().unwrap_or([zero; 2]);
+    // `C(k, i)`, exact: a product of small integers
+    let mut binom: Real = ONE;
+    for i in 1..=k {
+        binom = binom * <usize as FloatCast<Real>>::cast(k + 1 - i) / <usize as FloatCast<Real>>::cast(i);
+        let Some(&[wi]) = w_boxes.get(i) else {
+            break;
+        };
+        let lower = c.get(k - i)?;
+        for (v, &ci) in num.iter_mut().zip(lower) {
+            *v = *v - Ivl::from(binom) * wi * ci;
+        }
+    }
+    let [x, y] = num;
+    let mut ck = [x / w, y / w];
+    if k == 1 {
+        for (v, &s) in ck.iter_mut().zip(d1) {
+            let (lo, hi) = (v.lo.max(s.lo), v.hi.min(s.hi));
+            if lo <= hi {
+                *v = Ivl::new(lo, hi);
+            }
+        }
+    }
+    Some(ck)
+}
+
+/// The case of `boxes_over` for a curve with weights
+#[total]
+fn rational_boxes<level l, const K: usize>(curve: &NurbsCurve, ws: &[Real], x: Real, y: Real, over: Ivl, seed: ([Ivl; 2], [Ivl; 2])) -> Option<[[Ivl; 2]; K]>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
-    ensures holds { (d : _) → result ≡ Some d → (t : _) → t.lo ≡ a → t.hi ≡ b → specs.RawOver curve.now t order d }
+    requires { K ≤ 9 }
+    ensures rational {
+        (r : _) → curve.now.rational ≡ Some r → ws.now ≡ r.weights → specs.RationalWell curve.now r → (d : _) → result ≡ Some d
+        → (t : _) → specs.Alike x t.lo → specs.Alike y t.hi → specs.NoReach over → specs.RationalOver curve.now r t K seed d
+    }
+{
+    let p = curve.degree();
+    let kv = curve.knot_vector();
+    let first = kv.span(x, Approach::Above).ok()?;
+    let last = kv.span(y, Approach::Below).ok()?.max(first);
+    let start = first.checked_sub(p)?;
+    // a weight scale is a free factor of the curve ([`blossoms`])
+    let norm = exact_norm(curve, start, last)?;
+    let points = curve.points();
+    let stored = curve.weighted_points()?;
+    let o = *points.get(start)?;
+    let mut a_boxes = hodograph_boxes(curve, x, y, |i| -> Option<[Ivl; 2]>
+        ensures { specs.AtTop ws.now stored.now norm.now o.now i result }
+    {
+        let w = *ws.get(i)? * norm;
+        Some(less_of(*stored.get(i)?, w, norm, o))
+    })?;
+    let mut w_boxes = hodograph_boxes(curve, x, y, |i| -> Option<[Ivl; 1]>
+        ensures { specs.AtBottom ws.now norm.now i result }
+    {
+        Some([Ivl::from(*ws.get(i)? * norm)])
+    })?;
+    continued(&mut a_boxes, over)?;
+    continued(&mut w_boxes, over)?;
+    let [w] = *w_boxes.first()?;
+    if w.lo.is_nan() || w.lo <= 0.0 {
+        return None;
+    }
+    let (point, d1) = seed;
+    let mut c: Vec<[Ivl; 2]> = Vec::with_capacity(K + 1);
+    let [px, py] = point;
+    c.push([px - Ivl::from(o.x), py - Ivl::from(o.y)]);
+    for k in 1..=K {
+        let ck = quotient_order(&a_boxes, &w_boxes, w, &c, &d1, k)?;
+        c.push(ck);
+    }
+    let mut out = [[Ivl::from(ZERO); 2]; K];
+    for k in 0..K {
+        *out.get_mut(k)? = *c.get(k + 1)?;
+    }
+    Some(out)
+}
+
+/// [`derivatives`]' boxes; with `past`, a range wholly past an end takes the end piece's boxes continued ([`derivatives_continued`]), otherwise it is `None`.
+#[total]
+fn boxes_over<level l, const K: usize>(curve: &NurbsCurve, a: Real, b: Real, seed: ([Ivl; 2], [Ivl; 2]), past: bool) -> Option<[[Ivl; 2]; K]>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { K ≤ 9 }
+    ensures plain { specs.Plain curve.now → (d : _) → result ≡ Some d → (t : _) → t.lo ≡ a → t.hi ≡ b → specs.DerivedOver curve.now t K d }
+    ensures rational {
+        (r : _) → curve.now.rational ≡ Some r → specs.RationalWell curve.now r → (d : _) → result ≡ Some d → (t : _) → t.lo ≡ a → t.hi ≡ b → specs.RationalOver curve.now r t K seed d
+    }
 {
     if !(a.is_finite() && b.is_finite() && a < b) {
         return None;
     }
     let (low, high) = curve.knot_vector().ends();
-    if !(low <= a && b <= high) {
+    // The part of the range in the domain; with `past`, the end the range lies wholly past
+    // (the curve there is its end piece continued, so the boxes are that piece's, continued).
+    let (x, y) = if past {
+        (a.max(low).min(high), b.min(high).max(low))
+    } else {
+        (a.max(low), b.min(high))
+    };
+    if x.is_nan() || y.is_nan() || x > y || (!past && x >= y) {
         return None;
     }
-    let points = curve.points();
-    let boxes = hodograph_boxes(curve, a, b, |i| -> Option<[Ivl; 2]>
-        ensures { specs.AtPoint points.now i result }
+    // How far each `t` of the range is past the domain (`t - low` below it, `t - high`
+    // above, nought inside): it rises with `t`, so the range's is its ends'.
+    let past = |t: Real| -> Real
+        ensures { specs.IsPast low.now high.now t result }
     {
-        Some(boxed_point(*points.get(i)?))
-    })?;
-    if !all_finite(&boxes) {
-        return None;
+        if t < low {
+            t - low
+        } else if t > high {
+            t - high
+        } else {
+            0.0
+        }
+    };
+    let over = Ivl::new(past(a), past(b));
+    let mut out = [[Ivl::from(ZERO); 2]; K];
+    match curve.weights() {
+        None => {
+            let points = curve.points();
+            let mut boxes = hodograph_boxes(curve, x, y, |i| -> Option<[Ivl; 2]>
+                ensures { specs.AtPoint points.now i result }
+            {
+                Some(boxed_point(*points.get(i)?))
+            })?;
+            // order 0 is the rational rule's; it does not reach the orders above it
+            boxes.remove(0);
+            continued(&mut boxes, over)?;
+            if !all_finite(&boxes) {
+                return None;
+            }
+            for k in 0..K {
+                if let Some(b) = boxes.get(k) {
+                    if let Some(slot) = out.get_mut(k) {
+                        *slot = *b;
+                    }
+                }
+            }
+        }
+        Some(ws) => {
+            out = rational_boxes(curve, ws, x, y, over, seed)?;
+        }
     }
-    let none = Ivl::from(ZERO);
-    let mut out = Vec::new();
-    for k in 0..=order {
-        out.push(match boxes.get(k) {
-            Some(&[x, y]) => Box2 { x, y },
-            None => Box2 { x: none, y: none },
-        });
+    if all_finite(&out) { Some(out) } else { None }
+}
+
+/// The boxes of a curve's derivatives of orders `1..=K` over `[a, b]`, `a < b`: [`boxes_over`] inside the domain.
+#[total]
+fn derivatives<level l, const K: usize>(curve: &NurbsCurve, a: Real, b: Real, seed: ([Ivl; 2], [Ivl; 2])) -> Option<[[Ivl; 2]; K]>
+where l >= 1, logic l,
+    requires { specs.CurveWell curve.now }
+    requires { K ≤ 9 }
+    ensures plain { specs.Plain curve.now → (d : _) → result ≡ Some d → (t : _) → t.lo ≡ a → t.hi ≡ b → specs.DerivedOver curve.now t K d }
+    ensures rational {
+        (r : _) → curve.now.rational ≡ Some r → specs.RationalWell curve.now r → (d : _) → result ≡ Some d → (t : _) → t.lo ≡ a → t.hi ≡ b → specs.RationalOver curve.now r t K seed d
     }
-    Some(out)
+{
+    boxes_over(curve, a, b, seed, false)
 }
 
 /// The closure `at` of `derivs_over`: the entry `c` of the row `r`.
@@ -1050,7 +1321,7 @@ fn repeats(knots: &[Real], a: usize, b: usize, p: usize) -> bool {
 }
 
 /// `spread`: the range is wider than a point, and no knot inside it breaks the curve. The proof does not use the answer: it has the premise that the formulas of two spans that
-/// meet agree at the knot (`specs.Continuous`).
+/// meet agree at the knot (`specs.Continuous`). `specs/Agree.antt` proves this from the count of the knots, as `NurbsCurve::new` tests it.
 #[total]
 fn spread(kv: &KnotVector, u: Ivl) -> bool {
     let (lo, hi) = (u.lo, u.hi);
@@ -1136,16 +1407,26 @@ where l >= 1, logic l,
     }
 }
 
+/// `seed2`: the point and the first derivative of a jet
+#[total]
+fn seed2(j: &Vec<Box2>) -> ([Ivl; 2], [Ivl; 2]) {
+    let whole = Box2 { x: Ivl::whole(), y: Ivl::whole() };
+    let point = j.get(0).copied().unwrap_or(whole);
+    let d = j.get(1).copied().unwrap_or(whole);
+    ([point.x, point.y], [d.x, d.y])
+}
+
 /// `Curve2::enclose_derivs_over` for a NURBS curve without weights: the point is the box 0.
 #[total]
-fn enclose_derivs_over<level l>(curve: &NurbsCurve, t: Ivl, order: usize) -> Vec<Box2>
+fn enclose_derivs_over<level l, const K: usize>(curve: &NurbsCurve, t: Ivl) -> Vec<Box2>
 where l >= 1, logic l,
     requires { specs.CurveWell curve.now }
+    requires { specs.Plain curve.now }
     requires { specs.InDomain curve.now t.lo t.hi }
-    requires { order ≤ 9 }
-    ensures holds { specs.RawOver curve.now t order result }
+    requires { K ≤ 9 }
+    ensures holds { specs.RawOver curve.now t K result }
 {
-    let mut j = jet_over(curve, t, order);
+    let mut j = jet_over(curve, t, K);
     if t.lo.is_nan() || t.hi.is_nan() || t.lo >= t.hi {
         return j;
     }
@@ -1153,11 +1434,12 @@ where l >= 1, logic l,
         cut(&mut j, 0, h.point);
         cut(&mut j, 1, h.d);
     }
-    if order > 1 {
-        if let Some(hd) = derivatives(curve, t.lo, t.hi, order) {
-            for k in 2..=order {
-                if let Some(h) = hd.get(k) {
-                    cut(&mut j, k, *h);
+    if K > 1 {
+        let seed = seed2(&j);
+        if let Some(hd) = derivatives::<K>(curve, t.lo, t.hi, seed) {
+            for k in 1..K {
+                if let Some(&[x, y]) = hd.get(k) {
+                    cut(&mut j, k + 1, Box2 { x, y });
                 }
             }
         }
@@ -1177,15 +1459,16 @@ where l >= 1, logic l,
 
 /// The derivatives of the orders 0 to `order`, each divided by the factorial of its order. The case `Curve2::OnChart` is not here.
 #[total]
-fn take2<level l>(c: &NurbsCurve, t: Ivl, n: usize, order: usize) -> Vec<Box2>
+fn take2<level l, const D: usize>(c: &NurbsCurve, t: Ivl, n: usize) -> Vec<Box2>
 where l >= 1, logic l,
     requires { specs.CurveWell c.now }
     requires { specs.InDomain c.now t.lo t.hi }
-    requires { n ≤ order }
-    requires { order ≤ 9 }
+    requires { specs.Plain c.now }
+    requires { n ≤ D }
+    requires { D ≤ 9 }
     ensures holds { specs.Ready c.now t → specs.HoldsOver c.now t n result }
 {
-    let j = if t.lo < t.hi { enclose_derivs_over(c, t, order) } else { jet_over(c, t, order) };
+    let j = if t.lo < t.hi { enclose_derivs_over::<D>(c, t) } else { jet_over(c, t, D) };
     let mut out = Vec::new();
     if let Some(point) = j.get(0) {
         out.push(*point);
@@ -1206,6 +1489,7 @@ where l >= 1, logic l,
 pub fn coeffs2<level l>(c: &NurbsCurve, t: Ivl, n: usize) -> Vec<Box2>
 where l >= 1, logic l,
     requires { specs.CurveWell c.now }
+    requires { specs.Plain c.now }
     requires { specs.InDomain c.now t.lo t.hi }
     requires { n ≤ 9 }
     ensures holds { specs.Ready c.now t → specs.HoldsOver c.now t n result }
@@ -1213,5 +1497,5 @@ where l >= 1, logic l,
     if let Some(out) = curve_centred(c, t, n) {
         return out;
     }
-    if n <= JET { take2(c, t, n, JET) } else { take2(c, t, n, 9) }
+    if n <= JET { take2::<JET>(c, t, n) } else { take2::<9>(c, t, n) }
 }
