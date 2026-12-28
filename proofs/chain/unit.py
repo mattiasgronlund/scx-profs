@@ -90,9 +90,9 @@ UNIT = Unit(
         " of 2^-600 or more",
         "`total`: that it takes the least number first, thus that the sum is the same for each order of its terms. The contract gives the sum in some"
         " order, for the length of a chain and for the sum of the gaps. `sort_by` needs one order for all pairs, and `total_cmp` promises none for a NaN",
-        "that a chain from `Chain::of` meets the conditions of the clause `over` of `Chain::place`. The clause says that `Chain::point` at the place"
-        " gives the nearest point, but for the rounding and the gaps at the joints. It asks for a length of the chain that is near the sum of the"
-        " lengths of its links, and for points of each path that agree with the joints",
+        "that the paths of a chain from `Chain::of` meet the condition `AreJoined` of the clause `over` of `Chain::place`: the gap at each joint is"
+        " at most a limit. The clause says that `Chain::point` at the place gives the nearest point, but for the rounding and these gaps. `Chain::of`"
+        " does not see the paths. `chain_summed` in `proofs/Summing.antt` proves the other condition, on the length of the chain",
     ),
     complete=("chain",),
 )
