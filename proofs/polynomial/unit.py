@@ -141,15 +141,23 @@ UNIT = Unit(
         " no search runs there, and one change when a search runs there (`AreFourth`). And each change of the sign of p is near a returned root: a place that rounds"
         " to this root is not further from the change than the pseudo-zero radius of the module comment, with `allowance` in place of 2^-90 S (`AllReached`)."
         " The second statement needs that no operation overflows at the returned roots (`HaveRoom`)."
-        " There are three parts, each with an other condition. Part 1, `AreSeen` and `AreCores`: each exact critical point of p is in the core of a sample."
+        " There are four parts, each with an other condition. Part 1, `AreSeen` and `AreCores`: each exact critical point of p is in the core of a sample."
         " A core is a part of the line beside a sample where p changes by at most half of its size, or stays below 2^-90 S when the sample has the sign 0. These are"
         " conditions on the computed samples. Part 2, `AreFirm`: at each critical point r of the code, p is at least 2^-28 S(r) in size, and the exact slope changes its sign"
         " not further than 2^-18 |r| from r. The samples are then clear, and part 2 gives this too. Part 3, `AreMarked`: a finite number of values of p and of its derivatives"
         " at the samples show that the slope changes its sign in a core for each critical point of the code. p can be near 0 there, and a sample can have the sign 0."
-        " The parts 2 and 3 also have two conditions on the coefficients of the derivative, `IsHeavy` and `HasClearSizes`: x^4 - 1 does not meet them, and part 1 is for it."
-        " Open: that the samples of each quartic are as `AreSeen` and `AreCores` say. This needs a statement about `newton` with no `finish`: the slope changes its sign"
-        " near its result. Open also: a critical point that is at the place of a sample of the derivative, or a double critical point. Only part 1 is for these."
-        " `lost_fourth`, `found_refused`, `firm_refused`, `marked_refused` and `double_refused` in `specs/` show that a list without one of the roots is refused",
+        " Part 4, `AreSteady`: no condition on the slope of p near its critical points, because the clause `loose` of `newton` proves that it changes its sign there."
+        " At each critical point r of the code, p is at least 2^-28 S(r) in size, and the exact slope of p' is at least 2^-18 S'(r) / |r| in size and has the direction of the search,"
+        " where S' is the size of p'. Each sample of the derivative is further than 2^-18 |r| from r, and none has the sign 0. The search did not end at its place `far`, and it did"
+        " not use its 8192 steps. The parts 2, 3 and 4 also have two conditions on the coefficients of the derivative, `IsHeavy` and `HasClearSizes`: x^4 - 1 does not"
+        " meet them, and part 1 is for it."
+        " Open: that the samples of each quartic are as `AreSeen` and `AreCores` say. Open also: a critical point that is at the place of a sample of the derivative,"
+        " or a double critical point. Only part 1 is for these."
+        " `lost_fourth`, `found_refused`, `firm_refused`, `marked_refused`, `double_refused` and `steady_refused` in `specs/` show that a list without one of the roots is refused",
+        "that each result of `newton` with no `finish` is near a change of the sign of the exact p. The clause `loose` says this for four coefficients and a result that is `IsRoomy`,"
+        " with exceptions (`IsLoose`). The change is not further than 2^-18 |r| from the result r, between the limits of the search; or r meets the module contract; or the exact slope"
+        " is opposite to the direction of the search at a place not further than 2^-28 |r| from r; or r is the place `far` of the search; or the search used its 8192 steps."
+        " Open: the last two exceptions. For `far`, the next step is the sign of the exact p at the place that `outer_start` gives",
         "that `QuarticKept` has its condition for each quartic. `QuarticKept` is about two samples next to each other with the same sign, that is not 0."
         " The exact p keeps this sign between them when the pair is as `IsJoined` says: the slopes and the bend at the samples are not too large for the sizes of p."
         " `QuarticFound` does not need `IsJoined`: `AreFourth` contains the same promise, with the conditions above",
@@ -161,14 +169,14 @@ UNIT = Unit(
         " The theorem `escapes` in `specs/WitnessQuartic.antt` shows that the clauses about these steps permit a place at 2^999, when the start is not"
         " near a critical point. No input of the code is known that does this."
         " Open for a quartic also: a limit for a critical point outside the inflection points. Its search has an infinite end and no `finish`, and"
-        " the contract gives only the computed steps of this search",
+        " the contract gives the computed steps of this search, and `loose`, which has the size of the result as a condition",
         "a limit for |p| at an extremum with the sign 0, when the tolerance of `classify` is not finite."
         " With a finite tolerance, `IsNear` gives the limit",
         "the module contract for each returned root with no condition. `AreMet` gives it for the roots of `roots_between` with `finish`,"
         " also for the roots of the balanced coefficients (`HaveSources`, and `each_met` in `lemmas/Caller.antt`). The conditions are: the places of the samples are not above 2^960"
         " in size, and the root is `IsRoomy` (for the balanced coefficients, this is true from 2^-75 to 2^75 in size)."
         " `IsAssured` names one exception: a sample at an extremum with the sign 0 is a root, and `IsNear` gives an other limit for |p| there."
-        " Open: this exception, the searches with no `finish`, and one clause for the coefficients of the caller"
+        " Open: this exception, the searches with no `finish` (`loose` gives a change of the sign, and not the module contract), and one clause for the coefficients of the caller"
         " (`IsCarried` gives the factor between the two polynomials when no coefficient loses a bit, and `IsStretching` gives the factor between the two roots)",
         "a limit for the number of plain steps of `newton`. After 8192 plain steps `newton` calls `polish`, thus the contract does not need this limit."
         " For `polish`, the limit is proved: with the conditions of `IsMet`, it returns before the end of its 8192 steps",

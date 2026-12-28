@@ -1,0 +1,151 @@
+-- Each critical point is the result of a search between two samples of the derivative, or beside all of them.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.polynomial.crate.proofs.Assuring use Fact, both_sided, fact_at, high_sided, low_places, low_sided, no_side, side
+from Rattle.polynomial.crate.proofs.Counting use HaveSigns
+from Rattle.polynomial.crate.proofs.Crossing use few3, few5
+from Rattle.polynomial.specs.Assured use AreLow
+from Rattle.polynomial.specs.Between use HavePlaces, Rising
+from Rattle.polynomial.specs.Complete use AreOn
+from Rattle.polynomial.specs.Contracts use pushed_distinct, same_last
+from Rattle.polynomial.specs.Exact use ArePairs, IsExact
+from Rattle.polynomial.specs.Loose use IsSought
+from Rattle.polynomial.specs.Met use IsGuided, IsSpanned
+from Rattle.polynomial.specs.Model use infinity
+from Rattle.polynomial.specs.Search use whole
+from Rattle.polynomial.specs.Sourced use AreBetween, AreExact, IsAfterAll, IsBefore, IsBetween, at_sample, gathered, in_slot, places
+from Rattle.polynomial.specs.Steady use IsLimit, IsSearched
+from Rattle.polynomial.types use Sample
+from RattleFloats.Ieee use Float, inf
+from RattleFloats.Support.Numbers use T, leb
+from RattleFloats.Value use IsFinite
+from RattleIeee.Compare use le
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, pos
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- ---- A fact about each number of a list
+mod _ (P : Float → Type 0) where
+  unfoldable pub Every : List Float → Type 0
+  Every [] = Unit {0}
+  Every (x ∷ xs) = P x × Every xs
+
+  joined : (xs ys : List Float) → Every xs → Every ys → Every (xs ++ ys)
+  unfolding Every
+  joined [] ys _ rest = rest
+  joined (x ∷ xs) ys (one, more) rest = (one, joined xs ys more rest)
+
+  on_push : (out : List Float) (x : Float) → Every out → P x → Every (pushed_distinct out x)
+  unfolding Every
+  on_push out x before is = by (same_last out x) (leb 4 (length out))
+    where
+      by : (c d : Bool) → Every (cond c out (cond d out (out ++ (x ∷ []))))
+      by true _ = before
+      by false true = before
+      by false false = joined out (x ∷ []) before (is, tt)
+
+  on_gather : (out xs : List Float) → Every out → Every xs → Every (gathered out xs)
+  unfolding Every gathered
+  on_gather out [] before _ = before
+  on_gather out (x ∷ xs) before (one, more) = on_gather (pushed_distinct out x) xs (on_push out x before one) more
+
+  every_at : (xs : List Float) → Every xs → (i : ℕ) (x : Float) → HasAt xs i x → P x
+  unfolding Every
+  every_at [] _ i x at = absurd (grind only at)
+  every_at (y ∷ xs) (one, _) zero x at = subst P (some-injective y x at) one
+  every_at (y ∷ xs) (_, more) (suc i) x at = every_at xs more i x at
+
+-- ---- The searches
+mod _ (hi lo : List Float) (extremum : Bool) (all : List Sample) (pairs : ArePairs hi lo) (four : length hi ≡ 4) where
+  abbrev Found : List Float → Type 0
+  Found = Every (IsSearched hi lo all)
+
+  abbrev Known : Sample → Type 0
+  Known = Fact hi lo extremum all pairs (few3 hi lo pairs four) (few5 hi lo pairs four)
+
+  searched : (low high : Float) (rising : Bool) (r : Float) → IsSought hi lo low high rising false r → IsGuided hi lo (whole low high rising) → IsSpanned low high
+      → IsLimit all low → IsLimit all high → IsSearched hi lo all r
+  searched low high rising r sought guided spanned at_low at_high =
+      let (start, far, is, ends) = sought refl pairs four guided spanned in
+      (low, high, start, rising, far, is, ends, at_low, at_high)
+
+  outside : (b : Bool) → IsLimit all (inf b)
+  outside b = inl (λ F. absurd F)
+
+  before_one : (v : Option Float) → IsBefore hi lo false all v → ((s : Sample) → HasAt all 0 s → Known s) → Found (in_slot v)
+  unfolding Every
+  before_one none _ _ = tt
+  before_one (some r) (s, at, on, (_, _, sought), _) facts =
+      let (exactly, sign, low) = facts s at in
+      let low3 = few3 hi lo pairs four in
+      let high5 = few5 hi lo pairs four in
+      ( searched (inf true) s.x _ r sought
+          (no_side hi lo extremum all pairs low3 high5 _ false true, side hi lo extremum all pairs low3 high5 _ true s exactly (high_sided hi lo extremum all pairs low3 high5 (length hi) s on sign))
+          (inr low) (outside true) (inr (0, s, at, refl))
+      , tt )
+
+  after_one : (v : Option Float) → IsAfterAll hi lo false all v → ((s : Sample) → HasAt all (N.◌-◌ (length all) 1) s → Known s) → Found (in_slot v)
+  unfolding Every
+  after_one none _ _ = tt
+  after_one (some r) (s, at, on, (_, _, sought), _) facts =
+      let (exactly, sign, low) = facts s at in
+      let low3 = few3 hi lo pairs four in
+      let high5 = few5 hi lo pairs four in
+      ( searched s.x infinity true r sought
+          (side hi lo extremum all pairs low3 high5 true false s exactly (low_sided hi lo extremum all pairs low3 high5 s.sign on sign), no_side hi lo extremum all pairs low3 high5 true true false)
+          (inl low) (inr (_, s, at, refl)) (outside false)
+      , tt )
+
+  between_one : (s next : Sample) → (i : ℕ) × HasAt all i s → (j : ℕ) × HasAt all j next → (v : Option Float) → IsBetween hi lo false s next v → Known s → Known next → T (le s.x next.x) → Found (in_slot v)
+  unfolding Every
+  between_one s next _ _ none _ _ _ _ = tt
+  between_one s next (i, at) (j, at') (some r) (off, (_, _, sought), _) (exactly, sign, low) (exactly', sign', low') order =
+      let low3 = few3 hi lo pairs four in
+      let high5 = few5 hi lo pairs four in
+      let (first, second) = both_sided hi lo extremum all pairs low3 high5 s.sign next.sign off sign sign' in
+      ( searched s.x next.x _ r (sought low.0 low'.0 order)
+          (side hi lo extremum all pairs low3 high5 _ false s exactly first, side hi lo extremum all pairs low3 high5 _ true next exactly' second)
+          (inl low) (inr (i, s, at, refl)) (inr (j, next, at', refl))
+      , tt )
+
+  not_at : (s : Sample) → ¬ (s.sign ≡ pos 0) → Found (at_sample s)
+  unfolding Every
+  not_at s on = by (eqb_ℤ s.sign (pos 0)) refl
+    where
+      by : (c : Bool) → eqb_ℤ s.sign (pos 0) ≡ c → Found (cond c (s.x ∷ []) [])
+      by true is = absurd (on (grind only is))
+      by false _ = tt
+
+  among : (ss : List Sample) (rs : List (Option Float)) → ((i : ℕ) (s : Sample) → HasAt ss i s → (j : ℕ) × HasAt all j s) → ((s : Sample) (j : ℕ) → HasAt all j s → Known s)
+      → AreOn ss → Rising ss → AreBetween hi lo false ss rs → Found (places ss rs)
+  unfolding Every places AreBetween Rising AreOn
+  among [] _ _ _ _ _ _ = tt
+  among (s ∷ ss) [] _ _ _ _ never = absurd never
+  among (s ∷ []) (r ∷ rs) up facts (on, _) _ is =
+      joined (IsSearched hi lo all) (at_sample s) (in_slot r ++ []) (not_at s on) (joined (IsSearched hi lo all) (in_slot r) [] (subst (λ r. Found (in_slot r)) (sym is) tt) tt)
+  among (s ∷ next ∷ ss) (r ∷ rs) up facts (on, more) (_, order, rise) (pair, rest) =
+      let (j, at) = up 0 s refl in
+      let (k, at') = up 1 next refl in
+      joined (IsSearched hi lo all) (at_sample s) _ (not_at s on)
+        (joined (IsSearched hi lo all) (in_slot r) (places (next ∷ ss) rs) (between_one s next (j, at) (k, at') r pair (facts s j at) (facts next k at') order)
+          (among (next ∷ ss) rs (λ i s at. up (suc i) s at) facts more rise rest))
+
+  pub all_searched : (roots : List Float) (before after : Option Float) (slots : List (Option Float))
+      → AreExact hi lo extremum all → HaveSigns all → (HavePlaces all → Rising all) → AreOn all → AreLow all
+      → IsBefore hi lo false all before → AreBetween hi lo false all slots → IsAfterAll hi lo false all after
+      → roots ≡ gathered [] (in_slot before ++ (places all slots ++ in_slot after))
+      → (i : ℕ) (r : Float) → HasAt roots i r → IsSearched hi lo all r
+  unfolding Every
+  all_searched roots before after slots exactly signs rises on low below middle above is i r at =
+      let low3 = few3 hi lo pairs four in
+      let high5 = few5 hi lo pairs four in
+      let facts : (i : ℕ) (s : Sample) → HasAt all i s → Known s = fact_at hi lo extremum all pairs low3 high5 all exactly signs low in
+      let P = IsSearched hi lo all in
+      let two = among all slots (λ i s at. (i, at)) (λ s j at. facts j s at) on (rises (low_places all low)) middle in
+      every_at P _ (on_gather P [] _ tt (joined P (in_slot before) _ (before_one before below (facts 0)) (joined P (places all slots) (in_slot after) two (after_one after above (facts _)))))
+        i r (subst (λ l. HasAt l i r) is at)
