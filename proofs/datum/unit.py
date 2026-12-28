@@ -122,6 +122,7 @@ UNIT = Unit(
     complete=("datum",),
     not_proved=(
         "the contract of `path_directions`: that the calls after the 17 even steps start from the state of the closure after those steps",
-        "`parallel` and `off_line`: a limit against the exact numbers for a vector that is not near unit",
+        "`parallel`: a limit against the exact numbers for a vector that is not near unit; each caller gives the direction of a line or of a "
+        "plane, a `UnitVec3`, and only `scx-num` can make this type",
     ),
 )
