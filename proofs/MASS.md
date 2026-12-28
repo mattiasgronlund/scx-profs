@@ -9,8 +9,8 @@ maintainers (`f97ba8891c`), and `mass_closed` is about that commit.
 
 The other crates are about repairs in pull requests that are open: `mass_slivers` about SCX #1020, `mass_joins` about SCX #1020 and #1029, and `mass_strip` and
 `mass_patch` about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. `mass_cuts`,
-`mass_slit` and `mass_slit_whole` are about SCX commit `ccb5e8e6ef`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a closed net, and that of a slit
-in a face. `curve_eval` is about SCX #1080. The file `pairs.py` of a crate has the commit.
+`mass_slit` and `mass_slit_whole` are about SCX commit `2572d42bf5`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a closed net, that of a slit
+in a face, and that of a span that has no float on a moved copy of its net. `curve_eval` is about SCX #1080. The file `pairs.py` of a crate has the commit.
 
 The text of `breaks.rs`, `enclose.rs` and `patch.rs` on `main` differs from that of these crates by the open pull requests and by one more change: SCX #927
 put the method `Surface::net` in the place of the function `net_of`. The two have the same result.
@@ -72,7 +72,7 @@ holes and the caps close together.
 **A known hole of the strips:** `path_law` adds the cells' own fluxes. If the path crosses a line whose two sides are apart exactly at the common end of
 two cells, and both boxes stop on the line, no cell has the triangle there. SCX #1030 does not repair this yet. The SCX branch `mass-slit` repairs it.
 
-`mass_slit` has the text of SCX commit `ccb5e8e6ef` of that branch. A closed net can have a gap between its end rows: a slit in the face. The theorems:
+`mass_slit` has the text of SCX commit `2572d42bf5`. A closed net can have a gap between its end rows: a slit in the face. The theorems:
 
 - `specs/Path.antt`: the sum of the cells holds the flux of the full strip. At a common end, the left cell takes the step over the line of `u`, and the
   right cell the step over the line of `v`. `specs/Witness.antt` has two cells whose common end is on the crossing of two open lines. The theorem
@@ -99,6 +99,17 @@ two cells, and both boxes stop on the line, no cell has the triangle there. SCX 
   holds the box of the loops, and the end of each join of each loop.
 - `specs/FaceWay.antt` and `specs/FaceOutline.antt`: `gap_at` and `image_length` count the step at each cut. `specs/FaceReach.antt` has the reach of a strip.
 
+**Lost spans.** On a moved copy of a net, two different knots can become one float. No float reads the span between them. `lost_spans` finds these spans, and
+`Slits::lost` bounds the way and the area over them. `specs/FaceCount.antt` has an input with a wrong volume for the text before this repair. The theorems:
+
+- `specs/LostBetween.antt` and `specs/LostTold.antt`: the list of `lost_spans` for the float of a line has each such span.
+- `specs/LostSides.antt`: `own_copy` reads two spans, one on each side of a line. They are one span, or the first one ends on the float of the line and the second one
+  starts there. `specs/LostPath.antt`: then each span between the two is in the list, also over the cut between two copies.
+- `specs/LostWay.antt` (`moves_law`) and `wall_law` in `specs/LostPath.antt`: the surface moves over these spans by the way of the code at most.
+- `specs/LostNear.antt`: each knot with the float of a line has its exact place one pad from this float at most.
+- `specs/LostHeld.antt` (`held_law`): the numbers of `Slits::lost` hold for a chain of lost spans of any length. The way before the cut and the way after it are together no
+  more than the way of the code, and the flux through the spans is no more than the area times the height. `specs/LostShares.antt` gives each span its part.
+
 The contracts have the text of `cuts` and `long` of the code, not a premise in their place. The functions that call `cuts` are partial in Rattle.
 `specs/WholeEnds.antt` of `mass_slit_whole` has the list of all loops, and the proof that the two walks over the copies end where `told` accepts the range.
 
@@ -106,12 +117,16 @@ The contracts have the text of `cuts` and `long` of the code, not a premise in t
 
 - `specs/WholeCell.antt`: `cell_whole`, for one cell. `specs/WholeStrip.antt`: `strip_whole`, for one strip. The sum of the cells holds the flux of the full
   strip, with a triangle at each line that the trim crosses.
-- `specs/WholeFace.antt`: `seams_whole`, for the slits and the holes of one face, also of 64 periods or more.
+- `specs/WholeFace.antt`: `seams_whole`, for the slits and the holes of one face, also of 64 periods or more (with a limit, see below).
+- `specs/WholeWall.antt` (`walled_of`) and `specs/WholeHeld.antt` (`main_of`): the lost spans on a line, for a cell and for the slit of a face. No premise says that two knots
+  have two floats.
 - `specs/Volume.antt`: the contract of `prepare`. `caps` holds the flux through the caps, the slits and the holes of all faces, plus the values of the faces that
   are taken whole. `specs/Refused.antt` has the results that it refuses.
 - `specs/WholeVolume.antt`: `volume_whole`. The result of `total` holds the sum of these fluxes and of the share of each cell.
-- `specs/ExampleStrip.antt`, `specs/ExampleFace.antt` and `specs/ExampleVolume.antt`: one face on a closed net with a gap of 2 meets all premises of the
-  three theorems. Its cut is inside the face, has a pad, and is crossed by the trim. The theorems refuse 0 and the value without the slit.
+- `specs/ExampleStrip.antt`, `specs/ExampleFace.antt` and `specs/ExampleVolume.antt`: one face on a closed net with a gap of 1/1024 meets all premises of the
+  three theorems. Its cut is inside the face, has a pad, and is crossed by the trim. A span beside the cut has no float, and the surface moves by nearly (1, -1, 0) over it
+  (`specs/ExampleWall.antt`). The theorems refuse 0 and the value without the slit. `seams_whole` refuses each area up to 1/512 with a reach up to 4. The pads and the gap,
+  without the lost span, give such an area.
 
 The assembly found two premises of `mass_slit` that no input meets, and they are repaired: `only` in `specs/LinkRead.antt` was also about a NaN, and `seen` in
 `specs/FaceSewn.antt` asked for the same patches in each box about a line.
@@ -125,10 +140,14 @@ The assembly found two premises of `mass_slit` that no input meets, and they are
   `curve_eval/specs/Agree.antt`.
 - `patches` tests a box without the two floats beside it, and `met` with them. For a box of nearly 64 periods nothing is proved. A cell of a face of 64 periods or
   more is not covered. For the slits of such a face, the places of the rows and of the line on each copy are a premise.
-- **In work: two different knots that become one float on a copy of the net.** `specs/FaceCount.antt` has an input with a wrong volume for SCX `ccb5e8e6ef`.
-  SCX `97c503a0a4` adds `lost_spans`, and `mass_slit` has that text. `specs/LostBetween.antt` proves that each span between two such knots is in the
-  list. `Slits::apart` of that commit does not read the span before a lost last span, so its step can be too small. A new commit of SCX repairs this.
-  Until then, `Stays` in `specs/LinkCopy.antt` is a premise, and `mass_slit_whole` does not build with this text.
+- For the lost spans, these are premises: the formulas of the spans are smooth and meet at the knots, also along the line (`Model`, `Turns`); `patch::eval` reads on a copy
+  the formula of the span that `own_copy` chooses, moved by whole periods; `patches` cuts the range along a line as it cuts it beside the line; and the flux through the lost
+  spans is the sum of its integrals over the parts that the code has (`Shape` in `specs/WholeWall.antt`, `LineOn` in `specs/WholeHeld.antt`).
+- A lost span in a face of 64 periods or more: a line stands for the lines of all copies, and `seams` asks `lost` only for the float of this line. A copy that is far out can
+  lose more spans. No theorem is about such a face: the premise `moved` in `specs/WholeFace.antt` does not hold for it. From a review only: the box of the line, one pad
+  wider, has these spans on the own copy, and their speeds are in the gap.
+- A hole at a crossing has straight sides. At a lost span, one side goes along the end row of the span. The thin sheet between that row and the straight side is not in the
+  model.
 - A line exactly on an end of the range of the face is not covered.
 - For a face strictly inside the own copy of its net, `slip` gives the pad 0. That no line of another copy is in its range is a premise.
 - `loop_joins` is a premise, and so is the start of each join in the box of the loops. That a cap has at most the area of the square of half its outline is one too.
@@ -173,7 +192,8 @@ the Rust text have only a review:
 - `point_span` and `integer` of `eval_over.rs` have other functions in their place.
 
 `mass_cuts` is about the lines of a net with a period. A line on the copy `m` is the float `k + m * period` of an inner knot `k`, if it is strictly between
-the floats `first + m * period` and `last + m * period`. A cut is the float where a copy starts (`copy_start`). The theorems:
+the lower one of the floats `first + m * period` and the start of the copy, and the higher one of `last + m * period` and the start of the next copy. So an inner knot on the
+float below the next cut is a line (`specs/Wide.antt`). `shared_told` in `specs/Refused.antt` refuses the list of the text before, which did not have it. A cut is the float where a copy starts (`copy_start`). The theorems:
 
 - The contracts of `crosses` and `patches`: if `crosses` returns false, no line of any copy is strictly inside the range. No line is strictly inside a
   part that `patches` gives. `specs/Every.antt` has the main step: the list of `net_lines` has each line inside a range that `told` accepts.
