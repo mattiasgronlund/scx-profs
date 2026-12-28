@@ -141,8 +141,12 @@ UNIT = Unit(
         "`effects`, the error `TooLarge`: the clause `cause` refuses a wrong `TooLarge` only for the measures, links and"
         " values of the clause `enough`: usual directions and a limit of the sizes. For larger numbers, the contract accepts"
         " `TooLarge` for each value, also where the ends of the true reading are finite",
-        "`effects`, the width of the reading: the contract accepts a value and effects that are finite and too wide, if they"
-        " hold the exact result and its slopes. Thus it also accepts a wrong `NoSlope`, where a too wide value reaches the"
-        " kink of the measure. `Trig::sin_cos` promises only an enclosure, thus there is no formula for the reading",
+        "`effects`, the width of the value for `Angle`: `Trig::atan2` promises no width, thus the contract accepts a value"
+        " that is finite and too wide, if it holds the exact result. It thus also accepts a wrong `NoSlope` for `Angle`",
+        "`effects`, the width of the effects for `Distance`, `Angle` and `AxisOffset`: the contract accepts effects that are"
+        " finite and too wide, if they hold the slopes of the exact result",
+        "`effects`, the width of the value and of the effects for a chain that does not meet the condition `IsFine` of the"
+        " clauses `narrow`, `spread` and `slope`: the contract accepts each finite width. The condition limits the sizes and"
+        " the widths of the prepared links. No clause of `Chain::new` says how wide a prepared link is",
     ),
 )
