@@ -1,0 +1,198 @@
+-- Two systems that differ only in entries that `BlockNormal::solve` does not read have the same answers.
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ThisTarget
+mod Sharing ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use max, suc, zero as nil, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.ordered_solve.crate.proofs.Halves use dense_too
+from Rattle.ordered_solve.crate.proofs.Halving use Map, Near, Ordered, both_put, up, uppers
+from Rattle.ordered_solve.crate.proofs.Shared use set_length
+from Rattle.ordered_solve.specs.Blocks use
+    All, Answered, Center, Dealt, Eliminated, Key, Part, Places, Reduced, Sides, System, Table, biggest, bounded, count_of, deal, dotted, enter, file, free, in_band, item,
+    joined, load, lower, lower_cell, meets, nothing, numbered, own, owners, reach, run, settled, somes, spread
+from Rattle.ordered_solve.specs.Contracts use BandStarts, BlockSolves, BlockStops, Dense, Finite, InShape, Overflows, Positive, Singular, Stops, doubles, tall, unplaced, zero
+from Rattle.ordered_solve.specs.Halves use SameLower, kept
+from Rattle.ordered_solve.specs.Results use one_shape
+from Rattle.ordered_solve.types use BlockNormal, SolveError
+from RattleFloats.Ieee use Float, finite
+from native.Bool use leb
+from native.List use get_elem?, get_or, length, replicate, set
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- The band matrix of a block
+
+idle : (n bw : ℕ) (f : ℕ → ℕ → Float) (e : Key × Float) → up e ≡ false → load doubles n bw f e ≡ f
+idle n bw f e off = λ i p q. path p q i
+  where
+    path : (p q : ℕ) → load doubles n bw f e p q ≡ f p q
+    path p q = grind only off
+
+loads_kept : (n bw : ℕ) (l : Map) (f : ℕ → ℕ → Float) → run (load doubles n bw) f l ≡ run (load doubles n bw) f (uppers l)
+loads_kept n bw [] f = refl
+loads_kept n bw (e ∷ l) f = by (loads_kept n bw l) (up e) refl where
+  by : ((f : ℕ → ℕ → Float) → run (load doubles n bw) f l ≡ run (load doubles n bw) f (uppers l)) → (t : Bool) → up e ≡ t
+      → run (load doubles n bw) (load doubles n bw f e) l ≡ run (load doubles n bw) f (cond t (e ∷ uppers l) (uppers l))
+  by later true on = later (load doubles n bw f e)
+  by later false off = ap (λ f. run (load doubles n bw) f l) (idle n bw f e off) ∙ later f
+
+own_same : (n : ℕ) (blk blk' : Map) → reach doubles blk ≡ reach doubles blk' → uppers blk ≡ uppers blk' → own doubles n blk ≡ own doubles n blk'
+own_same n blk blk' wide same =
+    (λ i. bounded doubles n (wide i) (run (load doubles n (wide i)) (nothing doubles) blk))
+    ∙ ap (bounded doubles n (reach doubles blk'))
+        (loads_kept n (reach doubles blk') blk (nothing doubles) ∙ ap (run (load doubles n (reach doubles blk')) (nothing doubles)) same
+          ∙ sym (loads_kept n (reach doubles blk') blk' (nothing doubles)))
+
+-- ---- The shared system
+
+mod _ (m : ℕ) where
+  abbrev Twin : (s s' : System doubles) → Type 0
+  Twin s s' = SameLower m s.0 s'.0 × (s.1 ≡ s'.1)
+
+  cells_twin : (i : ℕ) (r : List (ℕ × Float)) (z : Table doubles) (a a' : List Float) → SameLower m a a'
+      → SameLower m (run (lower_cell doubles m i r) a z) (run (lower_cell doubles m i r) a' z)
+  cells_twin i r [] a a' same = same
+  cells_twin i r (zj ∷ z) a a' (long, same) =
+      cells_twin i r z (lower_cell doubles m i r a zj) (lower_cell doubles m i r a' zj)
+        ( set_length _ _ _ ∙ long ∙ sym (set_length _ _ _)
+        , λ p q under low. both_put (λ x. x) a a' (i * m + zj.0) (p * m + q) _ _ zero long
+            (λ at_. ap (λ x. doubles.numbers.minus x (dotted doubles r zj.1)) (subst (λ n. get_or a n zero ≡ get_or a' n zero) at_ (same p q under low))) (same p q under low) )
+
+  lower_twin : (g : List Float) (z : Table doubles) (l : Sides doubles) (s s' : System doubles) → Twin s s'
+      → Twin (run (lower doubles m g z) s l) (run (lower doubles m g z) s' l)
+  lower_twin g z [] s s' twin = twin
+  lower_twin g z (e ∷ l) s s' (same, right) =
+      lower_twin g z l (lower doubles m g z s e) (lower doubles m g z s' e)
+        (cells_twin e.0 e.1 z s.0 s'.0 same, ap (λ b. set b e.0 (doubles.numbers.minus (item doubles b e.0) (dotted doubles e.1 g))) right)
+
+  abbrev Alike : (blk blk' : Map) → Type 0
+  Alike blk blk' = (reach doubles blk ≡ reach doubles blk') × (uppers blk ≡ uppers blk')
+
+  eliminated_twin : (k : ℕ) (b : List Float) (blk blk' couple : Map) (part : Part doubles) (before after before' : System doubles)
+      → Alike blk blk' → Twin before before' → Eliminated doubles m k b blk couple part before after
+      → (after' : System doubles) × Eliminated doubles m k b blk' couple part before' after' × Twin after after'
+  eliminated_twin nil b blk blk' couple part before after before' alike twin (none, is) = (before', (none, refl), subst (λ s. Twin s before') (sym is) twin)
+  eliminated_twin (suc k) b blk blk' couple part before after before' (wide, same) twin (sound, first, all, is) =
+      let mat = own_same (suc k) blk blk' wide same in
+      ( run (lower doubles m part.0 part.1) before' (run (file doubles) [] couple)
+      , ( subst₂ (λ w a. doubles.Sound (suc k) w a) wide mat sound
+        , subst₂ (λ w a. Answered doubles (suc k) w a b part.0 × doubles.Fine part.0) wide mat first
+        , subst₂ (λ w a. All doubles (λ c x. Answered doubles (suc k) w a c x × doubles.Fine x) (run (enter doubles (suc k)) [] couple) part.1) wide mat all
+        , refl )
+      , subst (λ s. Twin s (run (lower doubles m part.0 part.1) before' (run (file doubles) [] couple))) (sym is)
+          (lower_twin part.0 part.1 (run (file doubles) [] couple) before before' twin) )
+
+  reduced_twin : (b : List Float) (start start' : System doubles) (interior : List (List ℕ)) (blocks blocks' couple : List Map) → Twin start start'
+      → ((p : ℕ) → Alike (get_or blocks p []) (get_or blocks' p [])) → (p : ℕ) (s : System doubles) (parts : List (Part doubles))
+      → Reduced doubles b m start interior blocks couple p s parts
+      → (s' : System doubles) × Reduced doubles b m start' interior blocks' couple p s' parts × Twin s s'
+  reduced_twin b start start' interior blocks blocks' couple twin alike nil s parts (is, none) = (start', (refl, none), subst (λ s. Twin s start') (sym is) twin)
+  reduced_twin b start start' interior blocks blocks' couple twin alike (suc p) s parts (before, old, part, reduced, out, is) =
+      let (before', reduced', twin') = reduced_twin b start start' interior blocks blocks' couple twin alike p before old reduced in
+      let (after', out', twin'') = eliminated_twin _ _ _ (get_or blocks' p []) _ part before s before' (alike p) twin' out in
+      (after', (before', old, part, reduced', out', is), twin'')
+
+  center_twin : (n : ℕ) (s s' : System doubles) (xs : List Float) → n ≡ m → Twin s s' → Center doubles n s xs → Center doubles n s' xs
+  center_twin nil s s' xs is twin none = none
+  center_twin (suc n) s s' xs is (same, right) whole =
+      subst (λ b. Dense s'.0 b (suc n) (Ok xs)) right (dense_too (suc n) s.0 s'.0 s.1 (Ok xs) (subst (λ m. SameLower m s.0 s'.0) (sym is) same) whole)
+
+-- ---- The whole solve. `n` is the number of the coordinates, and `own` has the owners that are left after the marks.
+
+mod _ (n : ℕ) (b : List Float) (own_ : List (Option ℕ)) where
+  abbrev S : List ℕ
+  S = free own_ 0
+
+  abbrev few : ℕ
+  few = count_of (biggest (somes own_))
+
+  abbrev pub at_places : Places
+  at_places = settled own_ 0 (numbered (free own_ 0) 0 (replicate n unplaced), replicate (count_of (biggest (somes own_))) [])
+
+  abbrev pub begins : Dealt doubles
+  begins =
+      ( replicate (length (free own_ 0) * length (free own_ 0)) doubles.numbers.nought
+      , replicate (count_of (biggest (somes own_))) [], replicate (count_of (biggest (somes own_))) [] )
+
+  mod _ (d : Dealt doubles) where
+    abbrev Left : ℕ → System doubles → List (Part doubles) → Type 0
+    Left = Reduced doubles b (length S) (d.0, map (item doubles b) S) at_places.1 d.1 d.2
+
+    abbrev Solved_ : List Float → Type 0
+    Solved_ x =
+        (s : System doubles) × (parts : List (Part doubles)) × (xs : List Float) × Left few s parts × Center doubles (length S) s xs
+        × (x ≡ joined doubles at_places.1 xs parts 0 (spread doubles xs S 0 (replicate n doubles.numbers.nought)))
+
+    abbrev StopsIn : SolveError → Type 0
+    StopsIn e =
+        ((p : ℕ) × (p < few)
+            × ((s : System doubles) × (parts : List (Part doubles)) × Left p s parts)
+            × Stops (length (get_or at_places.1 p [])) (map (item doubles b) (get_or at_places.1 p [])) (get_or d.1 p []) (get_or d.2 p []) e)
+        ⊎ ((s : System doubles) × (parts : List (Part doubles)) × Left few s parts × (0 < length S) × Dense s.0 s.1 (length S) (Err e))
+        ⊎ ((e ≡ SolveError.BlocksNonFinite) × ((x : List Float) × Solved_ x × ((r : ℕ) × (r < length x) × (finite (get_or x r zero) ≡ false))))
+
+    -- What `BlockSolves` says of the result after the test of the shape
+    abbrev pub Inner : Result (List Float) SolveError → Type 0
+    Inner (Ok x) = (length S ≤ 4000) × Solved_ x × (length x ≡ n) × Finite x
+    Inner (Err e) = (e ≡ SolveError.Allocation) ⊎ ((4000 < length S) × (e ≡ SolveError.SharedLimit (length S))) ⊎ ((length S ≤ 4000) × StopsIn e)
+
+  mod _ (d d' : Dealt doubles) (near : Near (length (free own_ 0)) d d') (wide : (p : ℕ) → reach doubles (get_or d.1 p []) ≡ reach doubles (get_or d'.1 p [])) where
+    left_too : (p : ℕ) (s : System doubles) (parts : List (Part doubles)) → Left d p s parts → (s' : System doubles) × Left d' p s' parts × Twin (length S) s s'
+    left_too p s parts left =
+        let (same, _, blocks, sides) = near in
+        reduced_twin (length S) b (d.0, map (item doubles b) S) (d'.0, map (item doubles b) S) at_places.1 d.1 d'.1 d'.2 (same, refl) (λ p. (wide p, blocks p)) p s parts
+          (subst (λ c. Reduced doubles b (length S) (d.0, map (item doubles b) S) at_places.1 d.1 c p s parts) sides left)
+
+    solved_too : (x : List Float) → Solved_ d x → Solved_ d' x
+    solved_too x (s, parts, xs, left, whole, is) =
+        let (s', left', twin) = left_too few s parts left in
+        (s', parts, xs, left', center_twin (length S) (length S) s s' xs refl twin whole, is)
+
+    -- `PatchStops` as a formula of the half-bandwidth, the band matrix and the coupling
+    abbrev Halts : (k : ℕ) (r : List Float) (e : SolveError) (w : ℕ) (a : ℕ → ℕ → Float) (couple : Map) → Type 0
+    Halts k r e w a couple =
+        ((0 < k) × (e ≡ SolveError.FitSingular) × Singular k w a)
+        ⊎ ((0 < k) × (e ≡ SolveError.FitNonFinite) × Positive k w a
+            × (Overflows k w a r
+              ⊎ ((c : ℕ × List Float) × (i : ℕ) × (get_elem? (run (enter doubles k) [] couple) i ≡ Some c) × Overflows k w a c.1)))
+
+    stops_too : (k : ℕ) (r : List Float) (blk blk' couple couple' : Map) (e : SolveError) → reach doubles blk ≡ reach doubles blk' → own doubles k blk ≡ own doubles k blk' → couple ≡ couple'
+        → Stops k r blk couple e → Stops k r blk' couple' e
+    stops_too k r blk blk' couple couple' e w a c (inl is) = inl is
+    stops_too k r blk blk' couple couple' e w a c (inr (inl starts)) = inr (inl (subst (λ w. BandStarts (max k 1) w (Err e)) w starts))
+    stops_too k r blk blk' couple couple' e w a c (inr (inr stops)) = inr (inr (subst (Halts k r e (reach doubles blk') (own doubles k blk')) c (subst₂ (λ w a. Halts k r e w a couple) w a stops)))
+
+    pub inner_too : (result : Result (List Float) SolveError) → Inner d result → Inner d' result
+    inner_too (Ok x) (small, solved, long, fine) = (small, solved_too x solved, long, fine)
+    inner_too (Err e) (inl is) = inl is
+    inner_too (Err e) (inr (inl many)) = inr (inl many)
+    inner_too (Err e) (inr (inr (small, inl (p, low, (s, parts, left), stops)))) =
+        let (s', left', _) = left_too p s parts left in
+        let (_, _, blocks, sides) = near in
+        inr (inr (small, inl (p, low, (s', parts, left'),
+          stops_too _ _ (get_or d.1 p []) (get_or d'.1 p []) (get_or d.2 p []) (get_or d'.2 p []) e (wide p)
+            (own_same _ (get_or d.1 p []) (get_or d'.1 p []) (wide p) (blocks p)) (ap (λ l. get_or l p []) sides) stops)))
+    inner_too (Err e) (inr (inr (small, inr (inl (s, parts, left, some_, dense))))) =
+        let (s', left', (same, right)) = left_too few s parts left in
+        inr (inr (small, inr (inl (s', parts, left', some_,
+          subst (λ b. Dense s'.0 b (length S) (Err e)) right (dense_too (length S) s.0 s'.0 s.1 (Err e) same dense)))))
+    inner_too (Err e) (inr (inr (small, inr (inr (is, (x, solved, bad)))))) = inr (inr (small, inr (inr (is, (x, solved_too x solved, bad)))))
+
+-- `Inner` is what the contract says for a good shape.
+abbrev pub ends : (m : BlockNormal) (b : List Float) (own_ : List (Option ℕ)) → Dealt doubles
+ends m b own_ = run (deal doubles own_ (at_places (length m.owner) b own_).0 (length (free own_ 0))) (begins (length m.owner) b own_) m.entries
+
+abbrev pub Says : (m : BlockNormal) (b : List Float) (result : Result (List Float) SolveError) (own_ : List (Option ℕ)) → Type 0
+Says m b result own_ = Inner (length m.owner) b own_ (ends m b own_) result
+
+pub to_inner : (m : BlockNormal) (b : List Float) (result : Result (List Float) SolveError) → InShape m b
+    → BlockSolves m b result → Says m b result (owners doubles m.owner m.entries b unplaced)
+to_inner m b (Ok x) shape (_, small, solved, long, fine) = (small, solved, long, fine)
+to_inner m b (Err e) shape (inl (_, off)) = absurd (one_shape m b shape off)
+to_inner m b (Err e) shape (inr (_, stops)) = stops
+
+pub from_inner : (m : BlockNormal) (b : List Float) (result : Result (List Float) SolveError) → InShape m b
+    → Says m b result (owners doubles m.owner m.entries b unplaced) → BlockSolves m b result
+from_inner m b (Ok x) shape (small, solved, long, fine) = (shape, small, solved, long, fine)
+from_inner m b (Err e) shape stops = inr (shape, stops)

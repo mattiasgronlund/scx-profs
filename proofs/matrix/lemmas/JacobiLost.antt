@@ -1,0 +1,247 @@
+-- The test `|h| + g == |h|` of the solver, with `g` as 100 times the size of the entry `x`: the float `g` is lost in the sum.
+-- If `g` is lost and is not 0, then `h` is not 0 and `x` is not larger than `h`. If `g` is not lost, then `h` is at most 2^62 times `x`.
+use Rattle.core.specs.Numbers.Elementary.Models.Ops as Ops
+use Rattle.core.specs.Numbers.F64 as F64
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ℕ◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.matrix.specs.Lemmas.Rotations use Small, size, small, zero_is
+from Rattle.matrix.specs.Sweeps use drowns, hides, hundred
+from Rattle.vectors.specs.Formulas use eff_zero, zero
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64, fin, inf, le, lt, nan
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use Held-val, canonicalize_finite, in_range
+from RattleFloats.Proofs.Exact use Multiple-fl, fl-fl, zero_or_step
+from RattleFloats.Proofs.FloatOps use abs_val, add_val, eq_iff, le_iff, lt_iff, mul_val, sub_val
+from RattleFloats.Proofs.Held use Held, Held-abs, Multiple-sub, Multiple_of_larger, binade, fl_nearest
+from RattleFloats.Proofs.Rounding use fl-neg, fl_error, fl_nonneg
+from RattleSep.Proofs.Ieee.Fits use add-fits, sub-fits
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, fl, step, val
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec
+use reals.Solver.Order as Order
+from std.Bool use false, false≢true, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The limit of the numbers here
+abbrev pub huge : ℚ
+huge = nat (2 ^ 500)
+
+-- Half of the smallest float above 0
+abbrev half_step : ℚ
+half_step = 1 // (2 ^ 1075)
+
+pub hundred_is : IsFinite hundred × (val hundred ≡ nat 100)
+unfolding val
+hundred_is = (tt, lin (//_nonneg 1 1) (reify atom) unfold follows in tt)
+
+-- ---- Two floats that are not the same are apart
+
+at_step : (k : ℕ) (a b : ℚ) → Held binary64 a → Held binary64 b → abs a < nat (2 ^ 53) * step binary64 k → ((c : ℚ) → Held binary64 c → abs a ≤ abs c → (p : ℕ) × (n : ℕ) × (c ≡ (nat p - nat n) * step binary64 k))
+    → abs a ≤ abs b → ¬ (a ≡ b) → abs a ≤ nat (2 ^ 53) * abs (b - a)
+at_step k a b A B short whole less other =
+    let m = Multiple-sub binary64 k b a (whole b B less) (whole a A (lin tt (reify atom) unfold follows in tt)) in
+    elim (zero_or_step binary64 k _ m) [
+      | inl none ↦ absurd (other (lin none (reify atom) unfold follows in tt))
+      | inr some ↦ lin (short & some) (reify atom) unfold follows in tt
+    ]
+
+smaller : (a b : ℚ) → Held binary64 a → Held binary64 b → abs a ≤ abs b → ¬ (a ≡ b) → abs a ≤ nat (2 ^ 53) * abs (b - a)
+smaller a b A B less other =
+    let (k, i) = binade binary64 a in
+    at_step k a b A B i.0 (λ c C l. Multiple_of_larger binary64 k a c i C l) less other
+
+pub apart : (a b : ℚ) → Held binary64 a → Held binary64 b → ¬ (a ≡ b) → abs a ≤ nat (2 ^ 53 +ℕ 1) * abs (b - a)
+apart a b A B other =
+    let d0 = Order.abs_nonneg ℚ_algebra (b - a) in
+    elim (≤_dec (abs a) (abs b)) [
+      | inl less ↦ lin (smaller a b A B less other & d0) (reify atom) unfold follows in tt
+      | inr more ↦
+        let s = smaller b a B A (lin more (reify atom) unfold follows in tt) (λ e. other (sym e)) in
+        let (d1, d2) = small (b - a) (abs (b - a)) (lin tt (reify atom) unfold follows in tt) in
+        let flip : abs (a - b) ≤ abs (b - a) = size _ _ (lin d2 (reify atom) unfold follows in tt, lin d1 (reify atom) unfold follows in tt) in
+        let (b1, b2) = small b (abs b) (lin tt (reify atom) unfold follows in tt) in
+        let whole : abs a ≤ abs b + abs (b - a) = size _ _ (lin (b1 & d2) (reify atom) unfold follows in tt, lin (b2 & d1) (reify atom) unfold follows in tt) in
+        lin (whole & s & flip) (reify atom) unfold follows in tt
+    ]
+
+-- ---- `g`
+
+-- A rounded number above 0 is at least the smallest float.
+least_float : (a : ℚ) → 𝟘 ≤ fl binary64 a → ¬ (fl binary64 a ≡ 𝟘) → nat 2 * half_step ≤ fl binary64 a
+least_float a pos some =
+    elim (zero_or_step binary64 0 _ (Multiple-fl binary64 a)) [
+      | inl none ↦ absurd (some none)
+      | inr more ↦ lin (more & Order.abs_of_nonneg ℚ_algebra _ pos) (reify atom) unfold follows in tt
+    ]
+
+abbrev pub gauge_of : Float → Float
+gauge_of x = Ops.◌*◌ hundred (F64.abs x)
+
+pub gauge_is : (x : Float) → IsFinite x → abs (val x) ≤ huge
+    → IsFinite (gauge_of x) × (val (gauge_of x) ≡ fl binary64 (nat 100 * abs (val x))) × (𝟘 ≤ val (gauge_of x)) × (val (gauge_of x) ≤ nat (2 ^ 510))
+gauge_is x X few =
+    let (H, h_is) = hundred_is in
+    let (A, a_is) = abs_val x X in
+    let a0 = Order.abs_nonneg ℚ_algebra (val x) in
+    let is : val hundred * val (F64.abs x) ≡ nat 100 * abs (val x) = lin (ap (λ n. n * val (F64.abs x)) h_is & a_is) (reify atom) unfold follows in tt in
+    let sz : abs (val hundred * val (F64.abs x)) ≤ nat 100 * huge =
+      size _ _ (lin (is & few) (reify atom) unfold follows in tt, lin (is & a0 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let (G, g_is) = mul_val binary64 hundred (F64.abs x) H A (in_range _ (lin sz (reify atom) unfold follows in tt)) in
+    let whole = g_is ∙ ap (fl binary64) is in
+    let pos = fl_nonneg binary64 (nat 100 * abs (val x)) (lin a0 (reify atom) unfold follows in tt) in
+    let (e, _) = fl_error binary64 (nat 100 * abs (val x)) in
+    let flat = Order.abs_of_nonneg ℚ_algebra (nat 100 * abs (val x)) (lin a0 (reify atom) unfold follows in tt) in
+    (G, whole, lin (whole & pos) (reify atom) unfold follows in tt, lin (whole & e & flat & few) (reify atom) unfold follows in tt)
+
+-- `g` is 0, or it is from 1 time to 201 times the size of `x`.
+pub gauge_near : (x : Float) → IsFinite x → abs (val x) ≤ huge → (val (gauge_of x) ≤ nat 201 * abs (val x)) × (¬ (val (gauge_of x) ≡ 𝟘) → abs (val x) ≤ val (gauge_of x))
+gauge_near x X few =
+    let (_, is, g0, _) = gauge_is x X few in
+    let a = abs (val x) in
+    let g = val (gauge_of x) in
+    let a0 : 𝟘 ≤ a = Order.abs_nonneg ℚ_algebra (val x) in
+    let (e1, e2) = fl_error binary64 (nat 100 * a) in
+    let flat = Order.abs_of_nonneg ℚ_algebra (nat 100 * a) (lin a0 (reify atom) unfold follows in tt) in
+    let some : ¬ (g ≡ 𝟘) → nat 2 * half_step ≤ g = λ other.
+      lin (least_float (nat 100 * a) (lin (is & g0) (reify atom) unfold follows in tt) (λ e. other (is ∙ e)) & is) (reify atom) unfold follows in tt in
+    (elim (≤_dec g 𝟘) [
+      | inl none ↦ lin (none & a0) (reify atom) unfold follows in tt
+      | inr more ↦ lin (some (λ e. more (lin e (reify atom) unfold follows in tt)) & is & e1 & flat & a0) (reify atom) unfold follows in tt ],
+      λ other. elim (≤_dec a g) [
+        | inl yes_ ↦ yes_
+        | inr no_ ↦ absurd (lin (some other & is & e2 & flat & no_ & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt) ])
+
+-- For a float `x` that is not 0, `g` is not 0.
+pub gauge_some : (x : Float) → IsFinite x → abs (val x) ≤ huge → Held binary64 (val x) → ¬ (val x ≡ 𝟘) → ¬ (val (gauge_of x) ≡ 𝟘)
+gauge_some x X few held some none =
+    let (_, is, _, _) = gauge_is x X few in
+    let (_, e2) = fl_error binary64 (nat 100 * abs (val x)) in
+    let a0 = Order.abs_nonneg ℚ_algebra (val x) in
+    let flat = Order.abs_of_nonneg ℚ_algebra (nat 100 * abs (val x)) (lin a0 (reify atom) unfold follows in tt) in
+    let same = Held-abs binary64 (val x) held in
+    let more = least_float (abs (val x)) (lin (same & a0) (reify atom) unfold follows in tt)
+      (λ e. let (p, q) = small (val x) (abs (val x)) (lin tt (reify atom) unfold follows in tt) in some (lin (p & q & e & same) (reify atom) unfold follows in tt)) in
+    (lin (more & same & e2 & flat & is & none & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt)
+
+-- The same for a number that is not very small
+pub gauge_large : (x : Float) → IsFinite x → abs (val x) ≤ huge → 1 // (2 ^ 1000) ≤ abs (val x) → ¬ (val (gauge_of x) ≡ 𝟘)
+gauge_large x X few some none =
+    let (_, is, _, _) = gauge_is x X few in
+    let (_, e2) = fl_error binary64 (nat 100 * abs (val x)) in
+    let flat = Order.abs_of_nonneg ℚ_algebra (nat 100 * abs (val x)) (lin (Order.abs_nonneg ℚ_algebra (val x)) (reify atom) unfold follows in tt) in
+    (lin (some & e2 & flat & is & none & //_nonneg 1 (2 ^ 1075)) (reify atom) unfold follows in tt)
+
+-- ---- The sum
+
+pub sum_is : (h g : Float) → IsFinite h → IsFinite g → abs (val h) ≤ huge → 𝟘 ≤ val g → val g ≤ nat (2 ^ 510)
+    → IsFinite (Ops.◌+◌ (F64.abs h) g) × (val (Ops.◌+◌ (F64.abs h) g) ≡ fl binary64 (abs (val h) + val g))
+sum_is h g H G few g0 g1 =
+    let (P, p_is) = abs_val h H in
+    let h0 = Order.abs_nonneg ℚ_algebra (val h) in
+    let s : abs (val (F64.abs h) + val g) ≤ nat (2 ^ 511) = size _ _ (lin (p_is & few & g1) (reify atom) unfold follows in tt, lin (p_is & h0 & g0 & //_nonneg 1 1) (reify atom) unfold follows in tt) in
+    let (A, a_is) = add_val binary64 (F64.abs h) g P G (in_range _ (lin s (reify atom) unfold follows in tt)) in
+    (A, a_is ∙ ap (λ n. fl binary64 (n + val g)) p_is)
+
+-- The test is about the exact values.
+pub drowns_is : (h x : Float) → IsFinite h → IsFinite x → abs (val h) ≤ huge → abs (val x) ≤ huge
+    → (drowns h (gauge_of x) ≡ true → fl binary64 (abs (val h) + val (gauge_of x)) ≡ abs (val h))
+      × (drowns h (gauge_of x) ≡ false → ¬ (fl binary64 (abs (val h) + val (gauge_of x)) ≡ abs (val h)))
+drowns_is h x H X hs xs =
+    let (G, _, g0, g1) = gauge_is x X xs in
+    let (A, a_is) = sum_is h (gauge_of x) H G hs g0 g1 in
+    let (P, p_is) = abs_val h H in
+    let test = eq_iff (Ops.◌+◌ (F64.abs h) (gauge_of x)) (F64.abs h) A P in
+    (λ yes_. sym a_is ∙ test.0 (T_of_true _ yes_) ∙ p_is,
+      λ no_ same. false≢true (sym no_ ∙ true_of_T _ (test.1 (a_is ∙ same ∙ sym p_is))))
+
+-- The short formula is safe: `h` is not 0, and the entry is not larger than `h`.
+abbrev pub Calm : Float → Float → Type 0
+Calm h x = (lt zero (F64.abs h) ≡ true) × (le (F64.abs x) (F64.abs h) ≡ true)
+
+-- If `g` is lost and is not 0, the short formula is safe.
+pub calm_lost : (h x : Float) → IsFinite h → IsFinite x → abs (val h) ≤ huge → abs (val x) ≤ huge → ¬ (val (gauge_of x) ≡ 𝟘)
+    → drowns h (gauge_of x) ≡ true → Calm h x
+calm_lost h x H X hs xs some seen =
+    let (_, g_is, g0, _) = gauge_is x X xs in
+    let g = val (gauge_of x) in
+    let a = abs (val h) in
+    let a0 : 𝟘 ≤ a = Order.abs_nonneg ℚ_algebra (val h) in
+    let same = (drowns_is h x H X hs xs).0 seen in
+    let near = fl_nearest binary64 (a + g) g (ap (fl binary64) g_is ∙ fl-fl binary64 _ ∙ sym g_is) in
+    let far = Order.neg-≤-abs ℚ_algebra (fl binary64 (a + g) - (a + g)) in
+    let flat : abs (g - (a + g)) ≤ a = size _ _ (lin a0 (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt) in
+    let few : g ≤ a = lin (near & far & flat & same) (reify atom) unfold follows in tt in
+    let less = (gauge_near x X xs).1 some in
+    let (P, p_is) = abs_val h H in
+    let (Q, q_is) = abs_val x X in
+    let (Z, z_is) = zero_is in
+    (true_of_T _ ((lt_iff zero (F64.abs h) Z P).1 (λ l. some (lin (l & p_is & z_is & g0 & few) (reify atom) unfold follows in tt))),
+      true_of_T _ ((le_iff (F64.abs x) (F64.abs h) Q P).1 (lin (few & less & p_is & q_is) (reify atom) unfold follows in tt)))
+
+-- If `g` is too large for a float, it is not lost in the sum with a finite `h`.
+pub overflow_kept : (h : Float) → IsFinite h → drowns h (inf false) ≡ false
+overflow_kept (fin _ _ _) _ = refl
+overflow_kept (inf _) never = absurd never
+overflow_kept (nan _ _ _) never = absurd never
+
+-- If `g` is not lost, the entry is not 0, and `h` is not much larger than the entry.
+pub not_lost : (h x : Float) → IsFinite h → IsFinite x → abs (val h) ≤ huge → abs (val x) ≤ huge → Held binary64 (val h)
+    → drowns h (gauge_of x) ≡ false → (¬ (val x ≡ 𝟘)) × (abs (val h) ≤ nat (2 ^ 62) * abs (val x))
+not_lost h x H X hs xs held seen =
+    let (_, _, g0, _) = gauge_is x X xs in
+    let g = val (gauge_of x) in
+    let a = abs (val h) in
+    let r = fl binary64 (a + g) in
+    let other = (drowns_is h x H X hs xs).1 seen in
+    let ha = Held-abs binary64 (val h) held in
+    let near = fl_nearest binary64 (a + g) a ha in
+    let flat : abs (a - (a + g)) ≤ g = size _ _ (lin g0 (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt) in
+    let (n1, n2) = small (r - (a + g)) g (lin (near & flat) (reify atom) unfold follows in tt) in
+    let wide : abs (r - a) ≤ nat 2 * g = size _ _ (lin n1 (reify atom) unfold follows in tt, lin (n2 & g0) (reify atom) unfold follows in tt) in
+    let most = (gauge_near x X xs).0 in
+    let step_ = apart a r ha (fl-fl binary64 _) (λ e. other (sym e)) in
+    let whole = Order.abs_of_nonneg ℚ_algebra a (Order.abs_nonneg ℚ_algebra (val h)) in
+    (λ none.
+      let x0 : abs (val x) ≤ 𝟘 = size _ _ (lin none (reify atom) unfold follows in tt, lin none (reify atom) unfold follows in tt) in
+      let (d1, d2) = small (r - a) 𝟘 (lin (wide & most & x0) (reify atom) unfold follows in tt) in
+      other (lin (d1 & d2) (reify atom) unfold follows in tt),
+      lin (step_ & whole & wide & most & Order.abs_nonneg ℚ_algebra (val x)) (reify atom) unfold follows in tt)
+
+-- Each float `d` hides a `g` that is 0. Thus the solver makes such an entry 0 without a rotation, after three sweeps.
+limit_pos : IsFinite eff_zero × (𝟘 ≤ val eff_zero)
+unfolding val
+limit_pos = (tt, //_nonneg _ _)
+
+pub hides_nothing : (d x : Float) → IsFinite d → IsFinite x → abs (val d) ≤ huge → abs (val x) ≤ huge → Held binary64 (val d) → val (gauge_of x) ≡ 𝟘
+    → hides d (gauge_of x) ≡ true
+hides_nothing d x D X ds xs held none =
+    let (G, _, g0, g1) = gauge_is x X xs in
+    let (A, a_is) = sum_is d (gauge_of x) D G ds g0 g1 in
+    let (P, p_is) = abs_val d D in
+    let sum = Ops.◌+◌ (F64.abs d) (gauge_of x) in
+    let plain : abs (val d) + val (gauge_of x) ≡ abs (val d) = lin none (reify atom) unfold follows in tt in
+    let same : val sum ≡ abs (val d) = a_is ∙ ap (fl binary64) plain ∙ Held-abs binary64 (val d) held in
+    let gone : val sum - val (F64.abs d) ≡ 𝟘 = lin (same & p_is) (reify atom) unfold follows in tt in
+    let (B, b_is) = sub_val binary64 sum (F64.abs d) A P (in_range _ (size _ _ (lin (gone & //_nonneg 1 1) (reify atom) unfold follows in tt, lin (gone & //_nonneg 1 1) (reify atom) unfold follows in tt))) in
+    let b = Ops.◌-◌ sum (F64.abs d) in
+    let b0 : val b ≡ 𝟘 = b_is ∙ ap (fl binary64) gone ∙ fl-zero in
+    let (C, c_is) = abs_val b B in
+    let (E, e0) = limit_pos in
+    ap (λ n. le n eff_zero) (canonicalize_finite _ C) ∙ true_of_T _ ((le_iff (F64.abs b) eff_zero C E).1
+      (lin (c_is & size (val b) 𝟘 (lin b0 (reify atom) unfold follows in tt, lin b0 (reify atom) unfold follows in tt) & e0) (reify atom) unfold follows in tt))
+  where
+    fl-zero : fl binary64 𝟘 ≡ 𝟘
+    fl-zero =
+      let none : neg 𝟘 ≡ 𝟘 = lin tt (reify atom) unfold follows in tt in
+      lin (fl-neg binary64 𝟘 & ap (fl binary64) none) (reify atom) unfold follows in tt
+
+-- ---- The result of an operation is a float of 64 bits
+
+pub held_sum : (a b : Float) → IsFinite (Ops.◌+◌ a b) → Held binary64 (val (Ops.◌+◌ a b))
+held_sum a b is = Held-val _ (is, add-fits binary64 a b)
+
+pub held_difference : (a b : Float) → IsFinite (Ops.◌-◌ a b) → Held binary64 (val (Ops.◌-◌ a b))
+held_difference a b is = Held-val _ (is, sub-fits binary64 a b)

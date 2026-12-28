@@ -41,7 +41,12 @@ UNIT = Unit(
             **{n: BOX for n in ("BoxBasis", "PseudoBox")},
         },
     },
-    fixed={},
+    # Rule 231: it is `xs.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])))`.
+    fixed={
+        ("lib", "sort_pairs"): "fn sort_pairs(xs: &mut [[Real; 2]]) { if xs.iter().any(|p| { p[0].is_nan() || p[1].is_nan() })"
+        " { xs.sort_by(|a, b| { FloatOrder::total_cmp(&a[0], &b[0]).then(FloatOrder::total_cmp(&a[1], &b[1])) }); }"
+        " else { xs.sort_by(|a, b| { NumberOrder::total_cmp(&a[0], &b[0]).then(NumberOrder::total_cmp(&a[1], &b[1])) }); } }",
+    },
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
         " use errors::Result; use extents::Extent3d; use fit::{PointSetType, best_fit_plane, best_fit_point};"
@@ -50,10 +55,14 @@ UNIT = Unit(
     },
     structs={("lib", n): "point_set" for n in ("Deviations", "PointSet", "PointLoop")},
     enums={("lib", "PointContainment"): "point_set"},
-    # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open.
+    # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open. `NumberOrder` has the same text. Its
+    # contract is for two numbers.
     rattle_only={
         ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
+        " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
+        ("lib", "NumberOrder"): "trait NumberOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
+        ("lib", "<f64 as NumberOrder>"): "impl NumberOrder for f64 {"
         " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     underived={
@@ -63,6 +72,8 @@ UNIT = Unit(
     not_proved=(
         "that the vertices of `convex_hull` are the exact convex hull, or are not more than the points: the two are false for"
         " the rounded turn test",
+        "the order of the passes of `convex_hull` if a coordinate is a NaN: the bits of a NaN are open, and thus its place in `total_cmp`."
+        " No public function gives it such a point: `tighten` takes only the points with two finite coordinates",
         "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",
         "that the sum in `containment` is the exact winding number: this is false for a diagonal step with a rounded cross product",
     ),

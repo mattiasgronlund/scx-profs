@@ -138,9 +138,16 @@ UNIT = Unit(
     },
     complete=("chain", "search"),
     not_proved=(
-        "`effects`: a limit of the size of the values below which `TooLarge` does not occur, for the measure `Angle`."
-        " The clause `cause` gives the test of the computed reading that fails. The clause `enough` gives a limit for"
-        " `Along`, `Distance` and `AxisOffset`. For `Angle`, `enough` says nothing, because the contract of"
-        " `Trig::atan2` for an interval does not say that the ends are finite for finite operands",
+        "`effects`, the error `TooLarge`: the clause `cause` refuses a wrong `TooLarge` only for the measures, links and"
+        " values of the clause `enough`: usual directions and a limit of the sizes. For larger numbers, the contract accepts"
+        " `TooLarge` for each value, also where the ends of the true reading are finite",
+        "`effects`, the width of the value for `Angle`: `Trig::atan2` promises no width, thus the contract accepts a value"
+        " that is finite and too wide, if it holds the exact result. It thus also accepts a wrong `NoSlope` for `Angle`",
+        "`effects`, the width of the effects for `Angle` and `AxisOffset`: the contract accepts effects that are finite and"
+        " too wide, if they hold the slopes of the exact result. The same is true for `Distance` where the exact length is"
+        " too small for the condition `LongEnough` of the clause `spread`",
+        "`effects`, the width of the value and of the effects for a chain that does not meet the condition `IsFine` of the"
+        " clauses `narrow`, `spread` and `slope`: the contract accepts each finite width. The condition limits the sizes and"
+        " the widths of the prepared links. No clause of `Chain::new` says how wide a prepared link is",
     ),
 )

@@ -52,13 +52,6 @@ UNIT = Unit(
     },
     complete=("loop_flatten",),
     not_proved=(
-        "`flatten_closed_loops`: that the index which the map gives for the key of a point is the corner that"
-        " `Places::add` gave for this same point. Thus the contract says: a changed point has the settled place of some"
-        " corner of a kept loop, and two points with one key at such a corner stay equal. Rattle lacks two laws for"
-        " `ring.iter().map(|&p| corners.add(p)).collect()`. The contract of the closure gives each step: `corners.new` stays"
-        " the same, and `corners.old` becomes the state after `add`. But the `ensures` of `Iterator::collect` has only"
-        " `Collects`, and not `Self-Drop.dropped` of the last iterator. And the `dropped` of a closure is `Unit`, and not"
-        " `new ≡ old` for each capture by `&mut`. With both laws, the map after `collect` is the map after the last `add`",
         "`flatten_closed_loops`: which loop goes when a residual is a NaN. The contract says that a loop which did not settle"
         " goes. Rust takes a loop with a NaN first, because `abs` clears the sign of the NaN, and `total_cmp` puts it above"
         " infinity. Rattle keeps the bits of a NaN open, and thus its place in this order. If all residuals are numbers, the"
@@ -66,5 +59,9 @@ UNIT = Unit(
         "`LoopPlane::of`: how near the centre and the sum are to the exact ones for more than 2^20 corners, or for a corner"
         " above 2^488. The normal is always a unit vector along the computed sum. For corners above 2^242 the length of the"
         " sum can overflow. Then there is no plane, and the loop stays as measured",
+        "`flatten_closed_loops`: how far a point goes for a tolerance that is infinite or above 2^390, for a coordinate of a"
+        " closed line above 2^400, or for more than 2^20 corners of closed lines. For other input the move is at most 24 times"
+        " the tolerance and a part for the rounding. This limit comes from the 500 rounds. The code does not test the move, and"
+        " no result with a move near this limit is known: the largest move that we measured is 3.62 times the tolerance",
     ),
 )

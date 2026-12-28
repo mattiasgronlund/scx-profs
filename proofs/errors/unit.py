@@ -89,6 +89,8 @@ UNIT = Unit(
     not_proved=(
         "`<NumError as Error>::source`, `chain` and `Chain`: they are for the texts for people, which have no copy here. The trait"
         " `Error` of the library needs these texts, and its `source` promises nothing. `NumError::cause` has the promise.",
+        "`try_reserve_total` for a request with `len` up to `MAX_ALLOC_BYTES` that needs more than `MAX_ALLOC_BYTES` bytes: the"
+        " contract does not name the size of `T`, so it accepts `true` for such a request. The contract of `fits` is exact.",
     ),
     complete=("error", "limits", "solve"),
 )
