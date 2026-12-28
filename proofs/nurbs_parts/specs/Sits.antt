@@ -1,0 +1,127 @@
+-- Where the pieces of `parts` are, for an interval: on a span that is not empty, and between the ends of its copy.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌+ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.types use Ivl
+from Rattle.knots.specs.Floats use same_le, trans, weaker
+from Rattle.knots.specs.Knots use IsFinite, IsKnots, IsSpan, knot
+from Rattle.knots.types use Approach, KnotVector
+from Rattle.nurbs_parts.specs.Loses use Has as HasDouble
+from Rattle.nurbs_parts.specs.Parts use Between, Comes, Cuts, IsPlace, Part, Reads
+from Rattle.nurbs_parts.specs.Pieces use InOrder, high_limit, low_limit
+from Rattle.nurbs_parts.specs.Reaches use IvlAt, between_ends, joined_high, joined_low
+from Rattle.nurbs_parts.specs.Shapes use WellPlaced, well_placed
+from Rattle.nurbs_parts.specs.Together use All, Closed, Touch
+from Rattle.ranges.specs.Order use le_same, left_number
+from Rattle.trig.specs.Contracts use Clips, HasBoth
+from RattleFloats.Ieee use Float, le, lt
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+yes : {b : Bool} → b ≡ true → T b
+yes same = subst⁻¹ T same tt
+
+right_number : (x y : Float) → T (le x y) → NotNan y
+right_number _ _ passes = grind_qf
+
+-- At or below the high end of the domain, or the rounded low end plus the period
+abbrev pub InCopy : KnotVector → (p h : Float) → Type 0
+InCopy kv p h = (le h kv.domain.max ≡ true) ⊎ (le h (kv.domain.min +ᶠ p) ≡ true)
+
+-- A piece on the span `i`: finite ends in order, in the copy of the domain, and between the knots of the span
+abbrev pub Sits : KnotVector → (p : Float) → ℕ → Ivl → Type 0
+Sits kv p i x =
+    IsSpan kv.degree kv.knots i × InOrder (x.lo, x.hi) × (le kv.domain.min x.lo ≡ true) × InCopy kv p x.hi
+    × (le (low_limit kv.domain (knot kv.knots i)) x.lo ≡ true) × (le x.hi (high_limit kv.domain (knot kv.knots (suc i))) ≡ true)
+
+either : (P : Float → Type 0) (t : Bool) {x y : Float} → P x → P y → P (cond t x y)
+either P true p _ = p
+either P false _ q = q
+
+clip_low : (x l : Float) → NotNan l → le l (greatest x l) ≡ true
+clip_low x l q = let same = le_same l q in is_true _ (grind_qf only same)
+
+clip_high : (x h : Float) → NotNan h → le (least x h) h ≡ true
+clip_high x h q = let same = le_same h q in is_true _ (grind_qf only same)
+
+pub domain_is : (kv : KnotVector) → IsKnots kv.degree kv.knots kv.domain
+    → IsFinite kv.domain.min × IsFinite kv.domain.max × (lt kv.domain.min kv.domain.max ≡ true)
+domain_is kv sound =
+    let size = sound.2 in
+    ( subst IsFinite (sym sound.5) (sound.3 kv.degree omega)
+    , subst IsFinite (sym sound.6) (sound.3 (length kv.knots - 1 - kv.degree) omega)
+    , sound.7 )
+
+mod _ (kv : KnotVector) (p : Float) (side : Approach) where
+  sits_joined : Closed HasBoth Joins (Sits kv p)
+  sits_joined i x u r (span, (a, b, order), low, high, start, end) (_, (c, d, order'), low', high', start', end') touch made =
+      let (l, l') = joined_low x u r touch made in
+      let (h, h') = joined_high x u r touch made in
+      let (is_low, is_high) = made in
+      ( span
+      , ( subst IsFinite (sym is_low) (either IsFinite _ c a), subst IsFinite (sym is_high) (either IsFinite _ d b)
+        , trans r.lo x.lo r.hi l (trans x.lo x.hi r.hi order h) )
+      , subst (λ z. le kv.domain.min z ≡ true) (sym is_low) (either (λ z. le kv.domain.min z ≡ true) _ low' low)
+      , subst (InCopy kv p) (sym is_high) (either (InCopy kv p) _ high' high)
+      , subst (λ z. le (low_limit kv.domain (knot kv.knots i)) z ≡ true) (sym is_low)
+          (either (λ z. le (low_limit kv.domain (knot kv.knots i)) z ≡ true) _ start' start)
+      , subst (λ z. le z (high_limit kv.domain (knot kv.knots (suc i))) ≡ true) (sym is_high)
+          (either (λ z. le z (high_limit kv.domain (knot kv.knots (suc i))) ≡ true) _ end' end) )
+
+  mod _ (t : Ivl) (lo from to : Float) (F : IsFinite lo) (starts : HasDouble t lo) (sound : IsKnots kv.degree kv.knots kv.domain) where
+    -- The pieces of a range that is in the copy
+    cuts_sit : (u : Ivl) (more : List (ℕ × Ivl)) → le kv.domain.min u.lo ≡ true → InCopy kv p u.hi
+        → Cuts HasBoth Clips Joins (IvlAt t lo) kv side u more → All (Sits kv p) more
+    cuts_sit u more low high (e, ends, tells) k (i, x) has =
+        let (span, order, start, end, begins, stops) = well_placed kv.degree kv.knots kv.domain sound u side e ends more tells k i x has in
+        let start : le u.lo x.lo ≡ true = subst (λ (e : Float × Float). le e.0 x.lo ≡ true) ends start in
+        let end : le x.hi u.hi ≡ true = subst (λ (e : Float × Float). le x.hi e.1 ≡ true) ends end in
+        ( span, order, trans kv.domain.min u.lo x.lo low start
+        , (elim high [ | inl h ↦ inl (trans x.hi u.hi _ end h) | inr h ↦ inr (trans x.hi u.hi _ end h) ])
+        , begins, stops )
+
+    abbrev Within : Float → Type 0
+    Within x = IsFinite x × (le kv.domain.min x ≡ true) × (le x kv.domain.max ≡ true)
+
+    mod _ (from_in : Within from) (to_in : Within to) (Now : Ivl → Type 0)
+        (now_in : (u : Ivl) → Now u → (le kv.domain.min u.lo ≡ true) × InCopy kv p u.hi) where
+      place_in : (x : Float) → IsPlace HasBoth Clips Joins (IvlAt t lo) kv side p from to x → Within x
+      place_in x which =
+          let (A, B, order) = domain_is kv sound in
+          elim which [
+            | inl is ↦ subst Within (sym is) (A, same_le _ A, weaker kv.domain.min kv.domain.max order)
+            | inr (inl is) ↦ subst Within (sym is) (B, weaker kv.domain.min kv.domain.max order, same_le _ B)
+            | inr (inr (inl is)) ↦ subst Within (sym is) from_in
+            | inr (inr (inr is)) ↦ subst Within (sym is) to_in
+          ]
+
+      -- Each piece that `parts` makes of a range that is not in the period sits in the copy.
+      pub parts_sit : (out : List (ℕ × Ivl))
+          → Comes HasBoth Clips Joins (IvlAt t lo) kv side (Reads HasBoth Clips Joins (IvlAt t lo) kv side p from to Now) out → All (Sits kv p) out
+      parts_sit out comes = comes (Sits kv p) sits_joined (λ u more source cuts. elim source [
+          | inl part ↦ elim part.lower [
+            | inr now ↦ let (low, high) = now_in u now in cuts_sit u more low high cuts
+            | inl (w, l, h, (is_low, is_high), (above, under)) ↦
+              let nl = right_number _ _ (yes above) in
+              cuts_sit u more
+                (subst (λ z. le kv.domain.min z ≡ true) (sym is_low) (trans kv.domain.min l _ above (clip_low w.lo l nl)))
+                (subst (InCopy kv p) (sym is_high) (elim under [
+                  | inl less ↦ inl (trans _ h _ (clip_high w.hi h (left_number _ _ (yes less))) less)
+                  | inr less ↦ inr (trans _ h _ (clip_high w.hi h (left_number _ _ (yes less))) less)
+                ]))
+                cuts
+            ]
+          | inr (x, y, X, Y, joins) ↦
+              let (X, low, high) = place_in x X in
+              let (Y, low', high') = place_in y Y in
+              let (_, _, _, _, least_of, most_of) = between_ends t lo kv side F starts x y X Y u joins in
+              cuts_sit u more (least_of kv.domain.min low low') (inl (most_of kv.domain.max high high')) cuts
+        ])

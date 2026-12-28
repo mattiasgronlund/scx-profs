@@ -1,0 +1,98 @@
+-- What a knot vector is, and what the span of a parameter is.
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Rattle.knots.types use Above, Approach, Below, KnotVector, NurbsError
+from Rattle.ranges.types use Extent1d
+from RattleFloats.Ieee use Float, eq, fin, finite, le, lt
+pub from RattleFloats.Value use IsFinite
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use pos
+from native.List use get_or, length
+from std.Bool use false, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The knot `U[i]`, and 0 past the last knot
+abbrev pub knot : List Float → ℕ → Float
+knot knots i = get_or knots i (fin false 0 (pos 0))
+
+abbrev pub Finite : List Float → Type 0
+Finite knots = (i : ℕ) → i < length knots → IsFinite (knot knots i)
+
+abbrev pub Ordered : List Float → Type 0
+Ordered knots = (i j : ℕ) → i ≤ j → j < length knots → le (knot knots i) (knot knots j) ≡ true
+
+-- What `KnotVector::new` checks. With `m + 1` knots, the domain is from `U[p]` to `U[m-p]`, and it is not one value.
+-- No value is there more than `p + 1` times.
+abbrev pub IsKnots : (degree : ℕ) → List Float → Extent1d → Type 0
+IsKnots degree knots domain =
+    (1 ≤ degree) × (degree ≤ 31) × (2 * (degree + 1) ≤ length knots) × Finite knots × Ordered knots
+    × (domain.min ≡ knot knots degree) × (domain.max ≡ knot knots (length knots - 1 - degree))
+    × (lt domain.min domain.max ≡ true)
+    × ((i : ℕ) → i + degree + 1 < length knots → lt (knot knots i) (knot knots (i + degree + 1)) ≡ true)
+
+-- A span of the domain that is not empty: `p <= i < m - p`, and `U[i] < U[i+1]`
+abbrev pub IsSpan : (degree : ℕ) → List Float → ℕ → Type 0
+IsSpan degree knots i =
+    (degree ≤ i) × (i + degree + 2 ≤ length knots) × (lt (knot knots i) (knot knots (suc i)) ≡ true)
+
+-- `u` is after the low knot of a span, on the side that `side` picks. The first span has no low end.
+abbrev pub After : Approach → (low a u : Float) → Type 0
+After Below low a u = (le a low ≡ true) ⊎ (lt a u ≡ true)
+After Above low a u = (le a low ≡ true) ⊎ (le a u ≡ true)
+
+-- And before its high knot. The last span has no high end.
+abbrev pub Before : Approach → (high b u : Float) → Type 0
+Before Below high b u = (le high b ≡ true) ⊎ (le u b ≡ true)
+Before Above high b u = (le high b ≡ true) ⊎ (lt u b ≡ true)
+
+-- The span that `u` is in on the side `side`, where the first and the last span continue outward
+abbrev pub IsSpanOf : (degree : ℕ) → List Float → Extent1d → Float → Approach → ℕ → Type 0
+IsSpanOf degree knots domain u side i =
+    IsSpan degree knots i × After side domain.min (knot knots i) u × Before side domain.max (knot knots (suc i)) u
+
+-- It fails exactly for a parameter that is not finite.
+abbrev pub Spans : (degree : ℕ) → List Float → Extent1d → Float → Approach → Result ℕ NurbsError → Type 0
+Spans degree knots domain u side (Ok i) = IsFinite u × IsSpanOf degree knots domain u side i
+Spans _ _ _ u _ (Err e) = ¬ IsFinite u × (e ≡ NurbsError.ParameterNotFinite u)
+
+-- ---- What the checks say
+
+-- The knots from the front that are not above the first one: all of them, and no more
+abbrev pub IsRun : List Float → ℕ → Type 0
+IsRun knots r =
+    (r ≤ length knots) × (0 < length knots → 1 ≤ r) × ((i : ℕ) → i < r → le (knot knots i) (knot knots 0) ≡ true)
+    × (r < length knots → lt (knot knots 0) (knot knots r) ≡ true)
+
+-- No value is there more than `max` times.
+abbrev pub Spread : List Float → (max : ℕ) → Type 0
+Spread knots max = (i : ℕ) → i + max < length knots → lt (knot knots i) (knot knots (i + max)) ≡ true
+
+-- `times` knots from the knot `start` are one value, and that is more than `max`.
+abbrev pub IsCrowd : List Float → (max start times : ℕ) → Float → Type 0
+IsCrowd knots max start times value =
+    (max < times) × (start + times ≤ length knots) × (value ≡ knot knots start)
+    × ((i : ℕ) → i < times → le (knot knots (start + i)) value ≡ true)
+
+abbrev pub Multiplies : List Float → (max : ℕ) → Result (Unit {0}) NurbsError → Type 0
+Multiplies knots max (Ok _) = Spread knots max
+Multiplies knots max (Err e) =
+    (start : ℕ) × (times : ℕ) × (value : Float) × IsCrowd knots max start times value × (e ≡ NurbsError.Multiplicity value times max)
+
+-- The reason of each refusal is true.
+abbrev pub Refuses : (degree : ℕ) → List Float → NurbsError → Type 0
+Refuses degree knots (NurbsError.Degree d m) = (d ≡ degree) × (m ≡ 31) × ((degree ≡ 0) ⊎ (31 < degree))
+Refuses degree knots (NurbsError.TooFewKnots count needed) =
+    (count ≡ length knots) × (needed ≡ 2 * (degree + 1)) × (count < needed)
+Refuses degree knots (NurbsError.KnotNotFinite i) = (i < length knots) × (¬ IsFinite (knot knots i))
+Refuses degree knots (NurbsError.KnotsDecrease i) = (1 ≤ i) × (i < length knots) × (lt (knot knots i) (knot knots (i - 1)) ≡ true)
+Refuses degree knots (NurbsError.Multiplicity value times max) =
+    (max ≡ degree + 1) × ((start : ℕ) × IsCrowd knots max start times value)
+Refuses degree knots (NurbsError.EmptyDomain value) =
+    (value ≡ knot knots degree) × (eq (knot knots degree) (knot knots (length knots - 1 - degree)) ≡ true)
+Refuses _ _ _ = ⊥
+
+-- The knot vector with this degree and these knots, or a true reason why there is none
+abbrev pub Makes : (degree : ℕ) → List Float → Result KnotVector NurbsError → Type 0
+Makes degree knots (Ok it) = (it.degree ≡ degree) × (it.knots ≡ knots)
+Makes degree knots (Err e) = Refuses degree knots e
