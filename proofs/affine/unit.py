@@ -14,14 +14,14 @@ FRAME2 = ("new", "from_axis", "moved_to", "origin", "x", "y")
 # The functions of `Affine` that `crates/scx-algo/src/geom` does not call
 REST = (
     "reflection", "into_plane_frame", "uniform_scaling", "apply_line", "pivot_displacement",
-    "axis_lengths", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
+    "axis_lengths", "keeps_sizes", "plane_motion", "rigid_plane_axes", "rigid_plane_through", "recentred_pair",
 
 )
 OPERATORS = ("Add", "Sub", "Mul", "Div")
 CERTIFIED = ("gamma", "Verdict::and", "Verdict::is_yes", "Bounded::at_most", "Bounded::above")
 # For `no_overflow`: the file and the name of the law, and the start of each reason
-RANGE = ("specs/WideRange.antt", "no_overflow")
-STEPS = "`Wide` is private, and only `Affine::inverse_wide` uses it. There the proof of the law keeps the exponent of each `Wide` between -2^20 and 2^20, for each map with entries of the type `f64`."
+RANGE = ("specs/WideSums.antt", "exponents_in_range")
+STEPS = "`Wide` is private, and only `Affine::inverse_wide` uses it. For each map with entries of the type `f64`, the law says that each sum there is between -2^20 and 2^20:"
 
 UNIT = Unit(
     name="affine",
@@ -109,24 +109,22 @@ UNIT = Unit(
         ),
     },
     different={
-        ("lib", "Affine::keeps_sizes"): ("math", "`flat_map(entries).all(one)` is one `all` in another here, and `sum` is a `fold`"),
         ("lib", "Affine::apply_axis"): ("math", "it calls `<Vec3 as AxisDirection>::canonical_axis_direction` of the crate, and no unit compares it with `Vec3::canonical_axis_direction`"),
     },
     helpers={
         ("lib", "impl for <Vec3 as AxisDirection>"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "fn <Vec3 as AxisDirection>::canonical_axis_direction"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
         ("lib", "trait AxisDirection"): "`Affine::apply_axis` uses it for `Vec3::canonical_axis_direction`",
-        ("lib", "const TURN_ROUNDINGS"): "`Affine::keeps_sizes` uses it. It has the value `MaybeNan::new(4.0 * f64::EPSILON)`",
     },
     complete=("frame",),
-    # `no_overflow` says that the formulas with 32 bits give the same rows as the formulas with whole numbers, for each map with entries of the type `f64`.
-    # That each sum is in range is in the steps of its proof, and not in its text: for each step there is a bound of the exponents (`Agree`, `Within`).
+    # `exponents_in_range` has a predicate for each call of an operator of `Wide` on the way of `inverse_wide`: the sums of that call are in range.
+    # `rows_are` in the same file says that these calls are those of the formula `wide_rows`, and the contract of `inverse_wide` has that formula.
     no_overflow={
-        ("lib", "Wide::new"): (*RANGE, ("e + k",), f"{STEPS} `new_agrees` has the sum, for the numbers `Wide::new(x, 0)` of the entries, for `Wide::new(1.0, 0)`, and for the result of each operator"),
-        ("lib", "Wide::double_of_product"): (*RANGE, ("self.e + o.e",), f"{STEPS} `double_agrees` has the sum, for the nine products of a cofactor with one over the determinant"),
-        ("lib", "<Wide as Add>::add"): (*RANGE, ("x.e - e",), f"{STEPS} `lined_same` has the difference for the two terms, for the sums of the determinant and, with `difference_agrees`, for the differences of the cofactors (`Sub` calls `Add`)"),
-        ("lib", "<Wide as Mul>::mul"): (*RANGE, ("self.e + o.e",), f"{STEPS} `product_agrees` has the sum, for the products of the cofactors and of the determinant"),
-        ("lib", "<Wide as Div>::div"): (*RANGE, ("self.e - o.e",), f"{STEPS} `quotient_agrees` has the difference, for the one division: one over the determinant"),
+        ("lib", "Wide::new"): (*RANGE, ("e + k",), f"{STEPS} `NewIn` is this sum, for the entries, for 1.0, and in each operator"),
+        ("lib", "Wide::double_of_product"): (*RANGE, ("self.e + o.e",), f"{STEPS} `DoubleIn` is this sum, for the nine products of a cofactor with one over the determinant"),
+        ("lib", "<Wide as Add>::add"): (*RANGE, ("x.e - e",), f"{STEPS} `SumIn` has this difference for the two terms, for the sums of the determinant and for the cofactors (`Sub` calls `Add`)"),
+        ("lib", "<Wide as Mul>::mul"): (*RANGE, ("self.e + o.e",), f"{STEPS} `ProductIn` has this sum, for the products of the cofactors and of the determinant"),
+        ("lib", "<Wide as Div>::div"): (*RANGE, ("self.e - o.e",), f"{STEPS} `QuotientIn` has this difference, for the one division: one over the determinant"),
     },
     not_proved=(
         "`math`: all items that are not of `Affine`",

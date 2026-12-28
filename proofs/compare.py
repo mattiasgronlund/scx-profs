@@ -478,6 +478,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     gives `E` the value of the step before it. `I` is one token. `A`, `B` and so on are names or fields of names, so they have no effect. No one of them is `m`. `E` does not read `p`, and it reads `m` only if `x` is the same name. `E` has no
     block, no closure, no `;`, no `?` and no other jump. The names `m`, `p` and `c` are different. The rule is only for two files without an own function that has the name of a function of `OWN_WALKS`, and without an own item `Vec`, `Option`, `Some` or
     `None`.
+213. `v.iter().all(|p| f(p).into_iter().all(t))` is `v.iter().flat_map(f).all(t)`. The two texts test the items of `v` in their order, and the numbers of each array in their order, and stop at the first one that fails the test. `f` and `t` are
+    names, and each has one binding in the function, before this place and in a block that is still open: `let f = |q: &T| [A, B, ..];` and `let t = |x: U| E;`. `A`, `B` and so on are names or fields of names, so they have no effect.
+    `E` has no block, no closure, no `;`, no assignment, no `?` and no other jump. So the two texts make the same calls in the same order. `p` is one name, and it is not `f` or `t`. The rule is only for two files as in rule 212.
 230. `S { v: { let mut w = Vec::new(); for p in I.iter() { w.push(E); } w }` is `S { v: I.iter().map(|p| E).collect()`, for the first field `v` of a compared struct `S` of the file, where the type of `v` in Rust is
     `Vec<..>`. `collect` calls the closure for one item after the other, and keeps the values in this order. `I` is a name, or a field of one, and Rust has the same `I`, `p` and `E`. `p` is a name or `&` and a name. `E` is
     one operand with no jump, no closure and no `;`. The name `w` has no other place in the function. The rule is only for two files without an own `iter`, `map`, `collect` or `push`, without an own `Vec`, and without `capacity`.
@@ -5977,6 +5980,44 @@ def of_nested_folds(rust, ts, i):  # rule 212
     return ([*head, first, P[","], *ts[last + 9 : stop - 2]], stop) if has_part(rust, head) else None
 
 
+def of_nested_all(f, rust, ts, i):  # rule 213
+    """`.iter().all(|p| g(p).into_iter().all(t))` is `.iter().flat_map(g).all(t)`, by the closures `g` and `t` of the function."""
+    found = holes(ts, i, ".iter().all(|_1| { _2(_1).into_iter().all(_3) })")
+    if not found or len({*found}) != 3:
+        return None
+    _, g, t = found
+    array, test = plain_closure(f, g, i), plain_closure(f, t, i)
+    if not array or not test or array[0] != P["["] or end(array, 0) != len(array):
+        return None
+    parts = split(array[1:-1], P[","])
+    if any(not y or chain_at(y, 0) != len(y) for y in parts) or ({P["{"], P[";"], BAR} | JUMPS) & {*test}:
+        return None
+    if any(x[0] == "p" and x[1].endswith("=") and x[1] not in ("==", "!=", "<=", ">=") for x in test):
+        return None  # An assignment
+    if any(x == ("p", "||") and not has_operand(test, n) and (ts_at(test, n - 1) or ())[:1] not in (("f",), ("i",)) for n, x in enumerate(test)):
+        return None  # A closure
+    out = [*toks(".iter().flat_map("), g, *toks(").all("), t, P[")"]]
+    return (out, i + len(toks(".iter().all(|p| { g(p).into_iter().all(t) })"))) if has_part(rust, out) else None
+
+
+def plain_closure(f, v, i):
+    """The value `E` of the closure `let v = |x: T| E;`, if this is the one binding of `v` in `f`, and its block is open at `i`, or None."""
+    ts = f.body
+    if bound_times(f, v) != 1:
+        return None
+    for k in range(i):
+        if ts[k : k + 4] == [word("let"), v, P["="], BAR] and ts_at(ts, k - 1) in (None, P["{"], P["}"], P[";"]) and block_end(ts, k) > i:
+            close = next((m for m in range(k + 4, i) if ts[m] == BAR), i)
+            head = split(ts[k + 4 : close], P[":"])
+            stop = close + 1
+            while stop < i and ts[stop] != P[";"]:
+                stop = end(ts, stop) if ts[stop] in CLOSE else stop + 1
+            fine = len(head) == 2 and len(head[0]) == 1 and head[0][0][0] == "id" and head[0][0] not in NO_CALL and close + 1 < stop < i
+            value = ts[close + 1 : stop]
+            return (value[1:-1] if value[0] == P["{"] and end(value, 0) == len(value) else value) if fine else None
+    return None
+
+
 def is_slice(f, v):
     """Whether the text of `f` shows that the name `v` is a `&[T]`: a parameter, or the rest that `split_last` or `split_first` gives."""
     if bound_times(f, v) != 1:
@@ -6352,6 +6393,7 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_flattened, unit, file, b, a.body))
             b.body = scan(b.body, functools.partial(of_fold, a.body))
             b.body = scan(b.body, functools.partial(of_nested_folds, a.body))
+            b.body = scan(b.body, functools.partial(of_nested_all, b, a.body))
             b.body = scan(b.body, functools.partial(of_two_loops, b, a.body))
         b.body = scan(b.body, functools.partial(of_named, b, a.body))
         if not re.search(OWN_REDUCE, unit.text[rust_file] + unit.text[file]) and not {"Some", "None", "Option", "Vec"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
@@ -13454,6 +13496,77 @@ GATHERED_WRONG = (
 )
 
 
+# The same for the rule 213.
+NESTED_RUST = """
+pub struct Spot { pub x: f64, pub y: f64 }
+pub fn units(spots: &[Spot], others: &[Spot], low: f64) -> bool {
+    let parts = |s: &Spot| [s.x, s.y];
+    let turned = |s: &Spot| [s.y, s.x];
+    if low > 0.0 {
+        let one = |x: f64| x == low || x.abs() == 1.0;
+        return spots.iter().flat_map(parts).all(one);
+    }
+    others.iter().map(turned).count() > 1
+}
+"""
+NESTED_RATTLE = """use core::num::MaybeNan;
+type Real = MaybeNan<f64>;
+pub struct Spot { pub x: Real, pub y: Real }
+#[total]
+pub fn units(spots: &[Spot], others: &[Spot], low: Real) -> bool {
+    let parts = |s: &Spot| [s.x, s.y];
+    let turned = |s: &Spot| [s.y, s.x];
+    if low > 0.0 {
+        let one = |x: Real| x == low || x.abs() == 1.0;
+        return spots.iter().all(|s| parts(s).into_iter().all(one));
+    }
+    others.iter().map(turned).count() > 1
+}
+"""
+NESTED = Unit(
+    name="nested",
+    generic=True,
+    rust={"nested": "crates/scx-num/src/nested.rs"},
+    rattle={"lib": "proofs/nested/src/lib.rt"},
+    functions={("lib", "units"): "nested"},
+    structs={("lib", "Spot"): "nested"},
+    imports={"nested": {}},
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    text={"nested": NESTED_RUST, "lib": NESTED_RATTLE},
+)
+NESTED_FINE = (
+    (213, "lib", ("|s| parts(s)", "|p| parts(p)")),
+    (213, "lib", ("|s| parts(s).into_iter().all(one)", "|s| { parts(s).into_iter().all(one) }")),
+    (213, "*", ("[s.x, s.y]", "[s.x, s.y, s.x]")),
+    (213, "*", ("x == low ||", "x != low &&")),
+    (213, "**", ("parts", "entries")),
+)
+NESTED_WRONG = (
+    (213, "lib", "parts(s).into_iter()", "turned(s).into_iter()", "the bodies"),
+    (213, "nested", ".flat_map(parts)", ".flat_map(turned)", "the bodies"),
+    (213, "lib", "parts(s).into_iter()", "parts(s).into_iter().rev()", "the bodies"),
+    (213, "lib", "parts(s).into_iter()", "parts(s).into_iter().skip(1)", "the bodies"),
+    (213, "lib", "spots.iter().all(", "spots.iter().rev().all(", "the bodies"),
+    (213, "lib", "spots.iter().all(", "others.iter().all(", "the bodies"),
+    (213, "lib", "spots.iter().all(", "spots.iter().any(", "the bodies"),
+    (213, "lib", ".into_iter().all(one)", ".into_iter().any(one)", "the bodies"),
+    (213, "nested", ".all(one)", ".any(one)", "the bodies"),
+    (213, "nested", ".all(one)", ".all(f64::is_finite)", "the bodies"),
+    (213, "lib", ".all(|s| parts(s).into_iter().all(one))", ".all(|s| !parts(s).into_iter().all(one))", "the bodies"),
+    (213, "lib", "[s.x, s.y]", "[s.x, s.x]", "the bodies"),
+    (213, "nested", "x.abs() == 1.0", "x.abs() == 2.0", "the bodies"),
+    (213, "*", "[s.x, s.y]", "[s.x, s.y + 0.0]", "the bodies"),  # An item that is not a name or a field.
+    (213, "*", "x == low ||", "{ x == low } ||", "the bodies"),
+    (213, "*", "if low > 0.0 {", "let one = low; if low > 0.0 {", "the bodies"),  # Two bindings.
+    (213, "*", "let one = |", "let one = move |", "the bodies"),  # A copy of `t` could have its own captured value.
+    (213, "*", "let one = |", "let mut one = |", "the bodies"),
+    (213, "*", "x.abs() == 1.0", "(|| x.abs() == 1.0)()", "the bodies"),
+    (213, "nested", "pub struct Spot", "pub trait Own { fn flat_map(self); } pub struct Spot", "the bodies"),
+    (213, "nested", "pub struct Spot", "pub struct Vec; pub struct Spot", "units (nested)"),
+)
+
+
 IN_PAIRS_RUST = """
 pub fn placed(mut v: Vec<[f64; 2]>) -> Vec<[f64; 2]> { v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))); v.dedup(); v }
 """
@@ -13762,6 +13875,7 @@ def examples():
         ("183 to 191", STARTED, STARTED_FINE, STARTED_WRONG),
         ("169, 192 to 198, and 207 to 209", JOINED, JOINED_FINE, JOINED_WRONG),
         ("210 to 212", SUMMED, SUMMED_FINE, SUMMED_WRONG),
+        ("213", NESTED, NESTED_FINE, NESTED_WRONG),
         ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
         ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
     )
