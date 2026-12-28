@@ -1,0 +1,150 @@
+-- Operations on doubles that can overflow: what the result is, and that a NaN stays.
+from Prim.Native.Nat use ℕ, ◌^◌
+from Prim.Native.Nat use ◌≤◌ as ◌≤ℕ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg as neg_float, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+use Rattle.fmath_dd.specs.Model as sums
+from Rattle.ranges.specs.Domains use StepDown, StepUp
+from Rattle.ranges.specs.Formulas use zero
+from Rattle.ranges.specs.HugeSteps use part
+from Rattle.ranges.specs.Moves use abs_under
+from RattleFloats.Ieee use Float, binary64, canonicalize, eq, fin, inf, is_nan, nan, round, with_sign
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use Made, round_gives
+from RattleFloats.Proofs.Held use Held, Held-abs
+from RattleFloats.Proofs.Rounding use fl_of_nonneg, grid_of-//
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌
+from RattleFloats.Support.Numbers use pow_pos
+from RattleFloats.Support.Scale use grid, round_val
+from RattleFloats.Value use IsFinite, fl, signed
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from native.Nat use lt_of_not-le
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //-mul, //_nonneg, ℚ_algebra
+use reals.Rational.RatLaws as QL
+use reals.Solver.Order as Ord
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- An operation that can overflow
+
+shape : (s : Bool) (a c : ℕ) → IsFinite (round binary64 s a c) ⊎ (round binary64 s a c ≡ inf s)
+shape s a c = grind only
+
+pub settled : (r : Float) (x : ℚ) → Made binary64 r x → IsFinite r ⊎ ((s : Bool) × (r ≡ inf s))
+settled r x (s, a, c, _, result, _) = elim (shape s a c) [
+    | inl finite ↦ inl (subst⁻¹ IsFinite result finite)
+    | inr over ↦ inr (s, result ∙ over)
+  ]
+
+-- A result of 0 or more does not overflow to -infinity.
+pub above : (r : Float) (x : ℚ) → Made binary64 r x → 𝟘 ≤ x → IsFinite r ⊎ (r ≡ inf false)
+above r x (false, a, c, _, result, _) _ = elim (shape false a c) [
+    | inl finite ↦ inl (subst⁻¹ IsFinite result finite)
+    | inr over ↦ inr (result ∙ over)
+  ]
+above r x (true, a, c, positive, result, is) up =
+    let none = //_nonneg a c in
+    let small : abs (neg (a // c)) ≤ nat (2 ^ 1020) =
+          let least : 𝟘 ≤ nat (2 ^ 1020) = unfold computes in tt in
+          abs_under _ _ (lin (none & least) (reify atom) unfold follows in tt) (lin (up & is & least) (reify atom) unfold follows in tt) in
+    inl (subst⁻¹ IsFinite result (round_gives binary64 true a c positive (inl (in_range _ small))).0)
+
+-- ---- A NaN stays a NaN
+
+pub nan_left : (x y : Float) → is_nan x ≡ true → is_nan (x -ᶠ y) ≡ true
+nan_left (nan _ _ _) (nan _ _ _) _ = refl
+nan_left (nan _ _ _) (inf _) _ = refl
+nan_left (nan _ _ _) (fin _ _ _) _ = refl
+nan_left (inf _) _ never = absurd (grind_qf only never)
+nan_left (fin _ _ _) _ never = absurd (grind_qf only never)
+
+pub nan_right : (x y : Float) → is_nan y ≡ true → is_nan (x +ᶠ y) ≡ true
+nan_right (nan _ _ _) (nan _ _ _) _ = refl
+nan_right (inf _) (nan _ _ _) _ = refl
+nan_right (fin _ _ _) (nan _ _ _) _ = refl
+nan_right _ (inf _) never = absurd (grind_qf only never)
+nan_right _ (fin _ _ _) never = absurd (grind_qf only never)
+
+pub nan_down : (x r : Float) → is_nan x ≡ true → StepDown x r → is_nan r ≡ true
+nan_down (nan s q p) r _ (n, _, same, is) = subst (λ y. is_nan y ≡ true) (sym (is ∙ ap canonicalize same)) refl
+nan_down (inf _) _ never _ = absurd (grind_qf only never)
+nan_down (fin _ _ _) _ never _ = absurd (grind_qf only never)
+
+pub nan_up : (x r : Float) → is_nan x ≡ true → StepUp x r → is_nan r ≡ true
+nan_up (nan s q p) r _ (n, _, same, is) = subst (λ y. is_nan y ≡ true) (sym (is ∙ ap canonicalize same)) refl
+nan_up (inf _) _ never _ = absurd (grind_qf only never)
+nan_up (fin _ _ _) _ never _ = absurd (grind_qf only never)
+
+pub nan_not_zero : (x y : Float) → is_nan y ≡ true → (eq x zero && eq y zero) ≡ false
+nan_not_zero x y is = grind_qf only is
+
+-- ---- NaN and infinity in the error of a sum
+
+-- The sum of a finite number with an infinite one has an error that is a NaN.
+pub lost_right : (x kp : Float) (s : Bool) → IsFinite x → kp ≡ inf s → is_nan (sums.two_sum x (neg_float kp)).1 ≡ true
+lost_right x kp s X is = subst⁻¹ (λ y. is_nan (sums.two_sum x (neg_float y)).1 ≡ true) is (go x s X)
+  where
+    go : (x : Float) (s : Bool) → IsFinite x → is_nan (sums.two_sum x (neg_float (inf s))).1 ≡ true
+    go (fin _ _ _) false _ = refl
+    go (fin _ _ _) true _ = refl
+    go (inf _) _ never = absurd never
+    go (nan _ _ _) _ never = absurd never
+
+-- The same where the second step of the sum overflows
+pub lost_middle : (x m h f : Float) (s : Bool) → IsFinite x → IsFinite m → IsFinite h → f ≡ inf s → is_nan ((x -ᶠ (h -ᶠ f)) +ᶠ (m -ᶠ f)) ≡ true
+lost_middle x m h f s X M H is = subst⁻¹ (λ f. is_nan ((x -ᶠ (h -ᶠ f)) +ᶠ (m -ᶠ f)) ≡ true) is (go x m h s X M H)
+  where
+    go : (x m h : Float) (s : Bool) → IsFinite x → IsFinite m → IsFinite h → is_nan ((x -ᶠ (h -ᶠ inf s)) +ᶠ (m -ᶠ inf s)) ≡ true
+    go (fin _ _ _) (fin _ _ _) (fin _ _ _) false _ _ _ = refl
+    go (fin _ _ _) (fin _ _ _) (fin _ _ _) true _ _ _ = refl
+    go (inf _) _ _ _ never _ _ = absurd never
+    go (nan _ _ _) _ _ _ never _ _ = absurd never
+    go _ (inf _) _ _ _ never _ = absurd never
+    go _ (nan _ _ _) _ _ _ never _ = absurd never
+    go _ _ (inf _) _ _ _ never = absurd never
+    go _ _ (nan _ _ _) _ _ _ never = absurd never
+
+pub unlike : (c : Bool) → c ≡ true → c ≡ false → ⊥
+unlike c one two = grind only (one, two)
+
+-- ---- A result that is a double as an exact number does not overflow below 2^1024.
+
+abbrev pub edge : ℚ
+edge = nat 64 * part
+
+value_finite : (r : Float) (s : Bool) (a c : ℕ) → HasValue r s a c → IsFinite r
+value_finite (fin _ _ _) _ _ _ _ = tt
+value_finite (inf _) _ _ _ never = absurd never
+value_finite (nan _ _ _) _ _ _ never = absurd never
+
+signed_finite : (s : Bool) (r : Float) → IsFinite r → IsFinite (with_sign s r)
+signed_finite _ (fin _ _ _) _ = tt
+signed_finite _ (inf _) never = absurd never
+signed_finite _ (nan _ _ _) never = absurd never
+
+size_signed : (s : Bool) (q : ℚ) → 𝟘 ≤ q → abs (signed s q) ≡ q
+size_signed false q up = Ord.abs_of_nonneg ℚ_algebra q up
+size_signed true q up = Ord.abs-neg ℚ_algebra q ∙ Ord.abs_of_nonneg ℚ_algebra q up
+
+pub held_finite : (r : Float) (q : ℚ) → Made binary64 r q → Held binary64 q → abs q < edge → IsFinite r
+held_finite r q (s, a, c, positive, result, is) held small =
+    let x = a // c in
+    let up : 𝟘 ≤ x = //_nonneg a c in
+    let size : abs q ≡ x = ap abs is ∙ size_signed s x up in
+    let same : fl binary64 x ≡ x = subst (Held binary64) size (Held-abs binary64 q held) in
+    let g = grid binary64 a c in
+    let g_is : x ≡ g // (2 ^ 1074) =
+          sym same ∙ fl_of_nonneg binary64 x up ∙ ap (λ (n : ℕ). n // (2 ^ 1074)) (grid_of-// binary64 a c positive) in
+    let g_val : nat g ≡ x * nat (2 ^ 1074) = lin (//-mul g (2 ^ 1074) (pow_pos 1074) & multiple (nat (2 ^ 1074)) g_is) (reify atom) unfold follows in tt in
+    let below : ¬ (2 ^ 2098 ≤ℕ g) = λ over.
+          let most : nat (2 ^ 1074) * edge ≤ nat (2 ^ 2098) = unfold computes in tt in
+          let P : 𝟘 < nat (2 ^ 1074) = lin (QL.nat_mono 1 (2 ^ 1074) (pow_pos 1074)) (reify atom) unfold follows in tt in
+          small (Ord.mul_cancel ℚ_algebra _ _ _ P (lin (QL.nat_mono _ _ over & most & g_val & size) (reify atom) unfold follows in tt)) in
+    let R = value_finite _ _ _ _ (round_val binary64 a c (lt_of_not-le below)) in
+    subst⁻¹ IsFinite (result ∙ sym (with_sign-round s binary64 false a c)) (signed_finite s _ R)
+
+pub no_nan : (c : Bool) → (c ≡ true → ⊥) → c ≡ false
+no_nan true never = absurd (never refl)
+no_nan false _ = refl
