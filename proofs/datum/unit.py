@@ -62,6 +62,8 @@ UNIT = Unit(
             "Expansion": "scx_num::expansion",
             "gamma": "scx_num::certified",
             "scale_by_pow2": "scx_num::rational",
+            "sqrt": VECTOR3,
+            "two_sum": "scx_num::eft",
         },
         "plane": {"Point3": "scx_num::math", "Vec3": VECTOR3},
     },
