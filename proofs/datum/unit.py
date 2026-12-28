@@ -124,8 +124,6 @@ UNIT = Unit(
         "the contract of `path_directions`: that the calls after the 17 even steps start from the state of the closure after those steps",
         "`parallel` and `off_line`: a limit against the exact numbers for a vector that is not near unit",
         "`plane_onto_line`: a limit for the x axis of the frame against the exact vectors",
-        "`plane_at_angle`: a limit for the x axis of the frame against the exact turned x axis; the contract gives the float formula, and"
-        " an x axis that is near unit and near square to the normal",
         "`plane_new`: that the x axis is within 1e-6 rad of the exact part of `x` square to the normal at any angle; the contract gives a limit"
         " that grows with the length of `x` divided by the length of that part",
         "`plane_new`, `plane_through_points` and `plane_through_line_and_point`: a limit for the exact angle of the vectors that they refuse;"
