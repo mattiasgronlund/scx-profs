@@ -1,0 +1,205 @@
+-- The hull of one span over a part of it: what `piece` promises, and the step from the Bezier points to the curve.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.curve_eval.specs.Blossom use AllPlaces, Bezier, copies_count, FinitePoint, NotEmpty, Part, about, blossom_of, no_homog, of_axis, of_weight, origin_of, part_of, weight_one, widths
+from Rattle.curve_eval.specs.Boxes use Boxed, Numbers, Paired, joins_left, joins_paired, joins_right
+from Rattle.curve_eval.specs.Corners use corner, corner_step, corners_hold
+from Rattle.curve_eval.specs.Curves use Axis, CurveWell, Infinite, all_or, coordinate, control, curve_at, infinite_boxed, of_span, on, side
+from Rattle.curve_eval.specs.Slopes use slope, step_point, unit_width
+from Rattle.curve_eval.specs.Taylor use formula, jets, jets_value
+from Rattle.curve_eval.specs.Triangle use Arg, at_place, beta, alpha, copies, direction, eval_slope, eval_value, tri
+from Rattle.curve_eval.types use Box2, Homog, Hull, NurbsCurve, Point2
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use Holds
+from Rattle.interval.types use Ivl
+from Rattle.mass_patch.specs.Basis use knot
+from Rattle.mass_patch.specs.Lines use inverse_sign
+from Rattle.mass_patch.specs.Partition use On, spline, spline_sum
+from Rattle.mass_series.specs.Sums use sum_same
+from Rattle.mass_slivers.specs.Slivers use at_
+from Rattle.mass_slivers.specs.Spans use IsSpan
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use rat-sub, rat_mono
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from native.List use get_or, length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use In, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul_nonneg
+from reals.Field.Sum use sum, sum-add, sum-scale
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, inv, ◌-◌ as ◌-ᵠ◌, ◌<◌ as ◌<ᵠ◌
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Less : Float → Float → Type 0
+Less a b = val a <ᵠ val b
+
+inverse_nonneg : (l h : ℚ) → l <ᵠ h → 𝟘 ≤ rat {R = ℝ} (inv (h -ᵠ l))
+inverse_nonneg l h less = rat_mono _ _ (inverse_sign l h less)
+
+-- What the blocks promise, for the first `n` points
+abbrev pub QuotientHull : (q : List Homog) (n : ℕ) (r : Box2) → Type 1
+QuotientHull q n r =
+    (g : Axis) → Numbers (side g r) × ((j : ℕ) → j <ℕ n → (y : ℝ) → Holds (part_of (of_axis g) (get_or q j no_homog)) y → Holds (part_of of_weight (get_or q j no_homog)) 𝟙 → Boxed (side g r) y)
+
+abbrev pub DirectHull : (q : List Homog) (scale : Ivl) (n : ℕ) (r : Box2) → Type 1
+DirectHull q scale n r =
+    (g : Axis) → Paired (side g r) × ((j : ℕ) → j <ℕ n → (y m : ℝ) → Holds (part_of (of_axis g) (get_or q j no_homog)) y → Holds scale m → Boxed (side g r) (y * m))
+
+abbrev pub BetweenHull : (q : List Homog) (scale : Ivl) (n : ℕ) (r : Box2) → Type 1
+BetweenHull q scale n r =
+    (g : Axis) → Paired (side g r) × ((j : ℕ) → j <ℕ n → (y0 y1 m : ℝ) → Holds (part_of (of_axis g) (get_or q j no_homog)) y0 → Holds (part_of (of_axis g) (get_or q (suc j) no_homog)) y1 → Holds scale m → Boxed (side g r) ((y1 - y0) * m))
+
+-- THE CONTRACT of `piece`: the boxes hold the curve and its derivative at each place of the range that is on the span.
+abbrev pub HullOver : (c : NurbsCurve) (s : ℕ) (a b : Float) (h : Hull) → Type 1
+HullOver c s a b h =
+    (g : Axis) → Paired (side g h.point) × Paired (side g h.d)
+    × ((x : ℝ) → In (at_ a) (at_ b) x → (u v : Float) → IsSpan c.knots s u v → In (at_ u) (at_ v) x → Boxed (side g h.point) (curve_at g c s x 0) × Boxed (side g h.d) (curve_at g c s x 1))
+
+-- ---- The controls times a number
+
+tri_scaled : (U : ℕ → ℚ) (s p : ℕ) (d : ℕ → ℝ) (n : ℝ) (l : List Arg) (a : ℕ) → tri U s p (λ a. n * d a) l a ≡ n * tri U s p d l a
+tri_scaled U s p d n [] a = refl
+tri_scaled U s p d n (u ∷ l) a =
+    ap (λ z. z * beta U s p d (suc (length l)) a u + tri U s p (λ a. n * d a) l (suc a) * alpha U s p d (suc (length l)) a u) (tri_scaled U s p d n l a)
+      ∙ ap (λ z. n * tri U s p d l a * beta U s p d (suc (length l)) a u + z * alpha U s p d (suc (length l)) a u) (tri_scaled U s p d n l (suc a)) ∙ spread _ _ _ _
+  where
+    spread : (a b c d : ℝ) → n * a * b + n * c * d ≡ n * (a * b + c * d)
+    spread a b c d = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+-- ---- The two factors of a place between a and b
+mod _ (a b x : ℝ) (i : ℝ) (sign : 𝟘 ≤ i) (one_ : i * (b - a) ≡ 𝟙) (low : a ≤ x) (high : x ≤ b) where
+  first : 𝟘 ≤ i * (b - x)
+  first = mul_nonneg _ _ sign (lin high (reify atom) unfold follows in tt)
+  second : 𝟘 ≤ i * (x - a)
+  second = mul_nonneg _ _ sign (lin low (reify atom) unfold follows in tt)
+  whole_ : i * (b - x) + i * (x - a) ≡ 𝟙
+  whole_ = to_≡ (lin (of_≡ one_) (reify atom) unfold follows in tt)
+  place : x ≡ i * (b - x) * a + i * (x - a) * b
+  place = to_≡ (lin (multiple (𝟘 - x) (of_≡ one_)) (reify atom) unfold follows in tt)
+
+-- An interval that has all corners in the wide meaning has the blossom of each place between.
+corners_boxed : (c : NurbsCurve) → CurveWell c → (s : ℕ) (u v : Float) → IsSpan c.knots s u v → (a b : Float) → Less a b → (x : ℝ) → In (at_ a) (at_ b) x → (d : ℕ → ℝ) (e : List Arg) (box : Ivl) (t : ℕ) → t +ℕ length e ≡ c.knots.degree
+    → ((j : ℕ) → j ≤ℕ t → Boxed box (tri (knot c.knots.knots) s c.knots.degree d (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (t -ℕ j) ++ e)) 0))
+    → Boxed box (tri (knot c.knots.knots) s c.knots.degree d (copies (at_place x) t ++ e) 0)
+corners_boxed c (well, _, _, _, _) s u v span a b less x (low, high) d e box t long each =
+    elim (all_or box (λ j. tri (knot c.knots.knots) s c.knots.degree d (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (t -ℕ j) ++ e)) 0) t each) [
+      | inl h ↦ infinite_boxed box _ h
+      | inr ((l, h), all_) ↦
+          let i : ℝ = rat (inv (val b -ᵠ val a)) in
+          let one_ : i * (at_ b - at_ a) ≡ 𝟙 = unit_width (val a) (val b) less in
+          let sign : 𝟘 ≤ i = inverse_nonneg (val a) (val b) less in
+          inr (inr (l, h, corners_hold (knot c.knots.knots) s c.knots.degree d (widths c well s u v span d) (at_ a) (at_ b) _ _ x (first (at_ a) (at_ b) x i sign one_ low high) (second (at_ a) (at_ b) x i sign one_ low high)
+              (whole_ (at_ a) (at_ b) x i sign one_ low high) (place (at_ a) (at_ b) x i sign one_ low high) e box
+              (λ j k sums. subst (λ m. Holds box (tri (knot c.knots.knots) s c.knots.degree d (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) m ++ e)) 0)) {x = t -ℕ j} {y = k} (omega only (sums, long)) (all_ j (omega only (sums, long))))
+              t 0 0 (omega only long))) ]
+
+-- ---- The point
+
+moved_value : (U : ℕ → ℚ) (s p : ℕ) (x : ℝ) → On U s x p → (P : ℕ → ℝ) (o : ℝ) → formula U s x p (λ a. P a - o) 0 ≡ formula U s x p P 0 - o
+moved_value U s p x on_ P o =
+    sum_same _ _ (suc p) (λ a _. spread (jets U s x p a 0) (P a)) ∙ sum-add (λ a. jets U s x p a 0 * P a) (λ a. (𝟘 - o) * jets U s x p a 0) (suc p)
+      ∙ ap (λ z. formula U s x p P 0 + z) (sum-scale (𝟘 - o) (λ a. jets U s x p a 0) (suc p))
+      ∙ last _ _ (sum_same _ _ (suc p) (λ a _. jets_value U s x p a) ∙ spline_sum U s x p on_ p omega)
+  where
+    spread : (j q : ℝ) → j * (q - o) ≡ j * q + (𝟘 - o) * j
+    spread j q = to_≡ (lin tt (reify atom) unfold follows in tt)
+    last : (f z : ℝ) → z ≡ 𝟙 → f + (𝟘 - o) * z ≡ f - o
+    last f z is = to_≡ (lin (multiple (𝟘 - o) (of_≡ is)) (reify atom) unfold follows in tt)
+
+pub value_law : (c : NurbsCurve) → CurveWell c → (s : ℕ) (u v : Float) → IsSpan c.knots s u v → (a b : Float) → Less a b → (x : ℝ) → In (at_ a) (at_ b) x → In (at_ u) (at_ v) x → (o : Point2) (g : Axis) (box : Ivl)
+    → ((j : ℕ) → j ≤ℕ c.knots.degree → Boxed box (blossom_of c s (origin_of o) (of_axis g) (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (c.knots.degree -ℕ j) ++ [])) 0)) → Boxed box (curve_at g c s x 0 - origin_of o g)
+value_law c well s u v span a b less x T' S o g box each =
+    subst (Boxed box) (sym (eval_value (knot c.knots.knots) s c.knots.degree (about c s (origin_of o) (of_axis g)) x span.0) ∙ moved_value (knot c.knots.knots) s c.knots.degree x (on c.knots well.0 s u v span x S) (of_span g c s) (origin_of o g))
+      (corners_boxed c well s u v span a b less x T' (about c s (origin_of o) (of_axis g)) [] box c.knots.degree omega each)
+
+-- ---- The derivative
+
+predecessor : (p : ℕ) → 1 ≤ℕ p → (j : ℕ) × (p ≡ suc j)
+predecessor zero h = absurd (omega only h)
+predecessor (suc j) _ = (j, refl)
+
+moved_slope : (U : ℕ → ℚ) (s j : ℕ) (x : ℝ) → On U s x (suc j) → (P : ℕ → ℝ) (o : ℝ) → formula U s x (suc j) (λ a. P a - o) 1 ≡ formula U s x (suc j) P 1
+moved_slope U s j x on_ P o =
+    slope U s x j on_ (λ a. P a - o) ∙ sum_same _ _ (suc j) (λ a _. ap (λ z. spline U s x j a * z) (same (P (suc a)) (P a) _ _)) ∙ sym (slope U s x j on_ P)
+  where
+    same : (q r n w : ℝ) → (q - o - (r - o)) * n * w ≡ (q - r) * n * w
+    same q r n w = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+pub slope_law : (c : NurbsCurve) → CurveWell c → (s : ℕ) (u v : Float) → IsSpan c.knots s u v → (a b : Float) → Less a b → (x : ℝ) → In (at_ a) (at_ b) x → In (at_ u) (at_ v) x → (o : Point2) (g : Axis) (box : Ivl)
+    → ((j : ℕ) → j ≤ℕ c.knots.degree -ℕ 1
+      → Boxed box (whole c.knots.degree * blossom_of c s (origin_of o) (of_axis g) (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (c.knots.degree -ℕ 1 -ℕ j) ++ (direction ∷ []))) 0))
+    → Boxed box (curve_at g c s x 1)
+slope_law c well s u v span a b less x T' S o g box each =
+    let (j, is) = predecessor c.knots.degree well.1 in
+    let p = c.knots.degree in
+    let U = knot c.knots.knots in
+    let d = about c s (origin_of o) (of_axis g) in
+    subst (Boxed box)
+      (tri_scaled U s p d (whole p) (copies (at_place x) (p -ℕ 1) ++ (direction ∷ [])) 0
+        ∙ ap (λ m. whole p * tri U s p d (copies (at_place x) m ++ (direction ∷ [])) 0) {x = p -ℕ 1} {y = j} (omega only is)
+        ∙ ap (λ q. whole q * tri U s q d (copies (at_place x) j ++ (direction ∷ [])) 0) is
+        ∙ sym (eval_slope U s j d x (omega only (span.0, is)) (subst (On U s x) is (on c.knots well.0 s u v span x S)))
+        ∙ moved_slope U s j x (subst (On U s x) is (on c.knots well.0 s u v span x S)) (of_span g c s) (origin_of o g)
+        ∙ ap (λ q. formula U s x q (of_span g c s) 1) (sym is))
+      (corners_boxed c well s u v span a b less x T' (λ a. whole p * d a) (direction ∷ []) box (p -ℕ 1) (omega only is)
+        (λ j low. subst (Boxed box) (sym (tri_scaled U s p d (whole p) (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (p -ℕ 1 -ℕ j) ++ (direction ∷ []))) 0)) (each j low)))
+
+-- ---- From the blocks
+
+pub point_hull : (c : NurbsCurve) → CurveWell c → (s : ℕ) (u v : Float) → IsSpan c.knots s u v → (a b : Float) (o : Point2) (q : List Homog) → Bezier c s o a b false 0 q → length q ≡ suc c.knots.degree → (r : Box2) → QuotientHull q (length q) r
+    → (g : Axis) (j : ℕ) → j ≤ℕ c.knots.degree → Boxed (side g r) (blossom_of c s (origin_of o) (of_axis g) (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (c.knots.degree -ℕ j) ++ [])) 0)
+point_hull c well s u v span a b o q bezier long r hull g j low =
+    let L = copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (c.knots.degree -ℕ j) ++ []) in
+    let here : (part : Part) → Holds (part_of part (get_or q j no_homog)) (blossom_of c s (origin_of o) part L 0) =
+          λ part. subst (λ m. Holds (part_of part (get_or q j no_homog)) (blossom_of c s (origin_of o) part (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) m ++ [])) 0)) {x = c.knots.degree -ℕ 0 -ℕ j} {y = c.knots.degree -ℕ j} omega
+            (bezier j omega (omega only low) part) in
+    (hull g).1 j (omega only (low, long)) _ (here (of_axis g))
+      (subst (Holds (part_of of_weight (get_or q j no_homog))) (weight_one c well.0 s u v span (origin_of o) L (places j (c.knots.degree -ℕ j)) 0 (omega only (count j (c.knots.degree -ℕ j), low))) (here of_weight))
+  where
+    ends : (k : ℕ) → AllPlaces (copies (at_place (at_ a)) k ++ [])
+    ends zero = tt
+    ends (suc k) = (refl, ends k)
+    places : (j k : ℕ) → AllPlaces (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) k ++ []))
+    places zero k = ends k
+    places (suc j) k = (refl, places j k)
+    count : (j k : ℕ) → length (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) k ++ [])) ≡ j +ℕ k
+    count j k = copies_count _ j _ ∙ ap (λ n. j +ℕ n) (copies_count (at_place (at_ a)) k []) ∙ omega
+
+pub direct_steps : (c : NurbsCurve) → CurveWell c → (s : ℕ) (a b : Float) (o : Point2) (q : List Homog) → Bezier c s o a b true 0 q → length q ≡ suc c.knots.degree -ℕ 1 → (scale : Ivl) → Holds scale (whole c.knots.degree) → (r : Box2) → DirectHull q scale (length q) r
+    → (g : Axis) (j : ℕ) → j ≤ℕ c.knots.degree -ℕ 1 → Boxed (side g r) (whole c.knots.degree * blossom_of c s (origin_of o) (of_axis g) (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (c.knots.degree -ℕ 1 -ℕ j) ++ (direction ∷ []))) 0)
+direct_steps c well s a b o q bezier long scale S r hull g j low =
+    subst (Boxed (side g r)) (turn _ _) ((hull g).1 j (omega only (low, long, well.1)) _ _ (bezier j omega low (of_axis g)) S)
+  where
+    turn : (x y : ℝ) → x * y ≡ y * x
+    turn x y = to_≡ (lin tt (reify atom) unfold follows in tt)
+
+pub between_steps : (c : NurbsCurve) → CurveWell c → (s : ℕ) (u v : Float) → IsSpan c.knots s u v → (a b : Float) → Less a b → (o : Point2) (q : List Homog) → Bezier c s o a b false 0 q → length q ≡ suc c.knots.degree
+    → (scale : Ivl) → Holds scale (whole c.knots.degree * rat (inv (val b -ᵠ val a))) → (r : Box2) → BetweenHull q scale (length q -ℕ 1) r
+    → (g : Axis) (j : ℕ) → j ≤ℕ c.knots.degree -ℕ 1 → Boxed (side g r) (whole c.knots.degree * blossom_of c s (origin_of o) (of_axis g) (copies (at_place (at_ b)) j ++ (copies (at_place (at_ a)) (c.knots.degree -ℕ 1 -ℕ j) ++ (direction ∷ []))) 0)
+between_steps c well s u v span a b less o q bezier long scale S r hull g j low =
+    let p = c.knots.degree in
+    let k = p -ℕ 1 -ℕ j in
+    let d = about c s (origin_of o) (of_axis g) in
+    let at : (m n : ℕ) → m +ℕ n ≡ p → Holds (part_of (of_axis g) (get_or q m no_homog)) (corner (knot c.knots.knots) s p d (widths c well.0 s u v span d) (at_ a) (at_ b) [] m n) =
+          λ m n sums. subst (λ n. Holds (part_of (of_axis g) (get_or q m no_homog)) (blossom_of c s (origin_of o) (of_axis g) (copies (at_place (at_ b)) m ++ (copies (at_place (at_ a)) n ++ [])) 0)) {x = p -ℕ 0 -ℕ m} {y = n} (omega only sums)
+            (bezier m omega (omega only sums) (of_axis g)) in
+    subst (Boxed (side g r)) (solve _ _ _ _ _ (corner_step (knot c.knots.knots) s p d (widths c well.0 s u v span d) (at_ a) (at_ b) j k (omega only (low, well.1))) (unit_width (val a) (val b) less))
+      ((hull g).1 j (omega only (low, long, well.1)) _ _ _ (at j (suc k) (omega only (low, well.1))) (at (suc j) k (omega only (low, well.1))) S)
+  where
+    solve : (e n i w t : ℝ) → e ≡ w * t → i * w ≡ 𝟙 → e * (n * i) ≡ n * t
+    solve e n i w t is one_ = to_≡ (lin (multiple (n * i) (of_≡ is) & multiple (n * t) (of_≡ one_)) (reify atom) unfold follows in tt)
+
+-- ---- One more box in the hull of the steps
+
+pub first_or_joined : (k : ℕ) (old st new : Ivl) → Paired st → Paired old → ((k ≡ 0) × (new ≡ st)) ⊎ (¬ (k ≡ 0) × Joins old st new) → (V : (j : ℕ) → ℝ → Type 1) → ((y : ℝ) → V k y → Boxed st y) → ((j : ℕ) → j <ℕ k → (y : ℝ) → V j y → Boxed old y)
+    → Paired new × ((j : ℕ) → j <ℕ suc k → (y : ℝ) → V j y → Boxed new y)
+first_or_joined k old st new ps po (inl (none_, is)) V here before =
+    ( subst Paired (sym is) ps, λ j low y h. subst (λ b. Boxed b y) (sym is) (here y (subst (λ j. V j y) {x = j} {y = k} (omega only (low, none_)) h)) )
+first_or_joined k old st new ps po (inr (_, joins)) V here before =
+    ( joins_paired old st new joins po
+    , λ j low y h. let cases : (j <ℕ k) ⊎ (j ≡ k) = omega in
+        elim cases [ | inl less ↦ joins_left old st new y joins (before j less y h) | inr is ↦ joins_right old st new y joins po (here y (subst (λ j. V j y) is h)) ] )

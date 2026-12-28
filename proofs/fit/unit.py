@@ -41,9 +41,9 @@ UNIT = Unit(
     },
     complete=("fit",),
     not_proved=(
-        "How near the fitted line and plane are to the best ones when the solver makes its 50 sweeps and no sum above the diagonal is below 1e-12"
-        " (`NeverSettled`): the solver then does not sort its values. The clause says that this is possible only for a sum of the squared"
-        " distances from the centroid above about 2^24 (`Large`). No proof says that it occurs, or that it does not occur, above this limit",
+        "How near the fitted line and plane are to the best ones for a set with a coordinate above 2^200, or of more than 2^32 points. The promises have the case that no sum"
+        " above the diagonal is below 1e-12 in the 50 sweeps of the solver (`NeverSettled`), but only for such a set (`Large`). For each other"
+        " set the solver settles, also when the code enlarges the scatter matrix (`always_settles` in `lemmas/Fitted.antt`)",
         "A limit that is only relative to the spread for a set that is far from the origin: the rounding of the centroid adds n (2^-52 n M)² to"
         " the limits `leftover` and `fit_error`, for `n` points and the largest coordinate `M`. The limits also have an absolute part of about"
         " 2^-897, thus they say nothing for a set of a size below about 2^-450",

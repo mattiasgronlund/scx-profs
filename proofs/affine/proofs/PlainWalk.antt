@@ -1,0 +1,129 @@
+-- The loop of `is_plain` over a `flat_map`: what is left of the iterator, and why the loop ends.
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Traits.Iterator use Flattening, Flattens, Fuses, Lifted, Mapping, Maps, Refills, Runs, YieldsFirst, YieldsFirstRef, begins, turns
+from Rattle.affine.specs.Wide use plain_entry, plain_vector, plain_vectors
+from Rattle.vectors.types use Vec3
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub entries : List (Vec3 Float) → List Float
+entries [] = []
+entries (v ∷ l) = (v.x ∷ v.y ∷ v.z ∷ []) ++ entries l
+
+abbrev pub plain_all : List Float → Bool
+plain_all [] = true
+plain_all (x ∷ l) = plain_entry x && plain_all l
+
+pub entries_plain : (l : List (Vec3 Float)) → plain_all (entries l) ≡ plain_vectors l
+entries_plain [] = refl
+entries_plain (v ∷ l) = by_parts (plain_entry v.x) (plain_entry v.y) (plain_entry v.z) ∙ ap (λ b. plain_vector v && b) (entries_plain l)
+  where
+    by_parts : (a b c : Bool) → (a && (b && (c && plain_all (entries l)))) ≡ ((a && (b && c)) && plain_all (entries l))
+    by_parts true true _ = refl
+    by_parts true false _ = refl
+    by_parts false _ _ = refl
+
+abbrev in_part : Option (List Float) → List Float
+in_part none = []
+in_part (some it) = it
+
+mod _ {F : Type 0} where
+  abbrev in_vectors : Option (Mapping (List (Vec3 Float)) F) → List Float
+  in_vectors none = []
+  in_vectors (some it) = entries it.source
+
+  abbrev pub vectors_left : Option (Mapping (List (Vec3 Float)) F) → ℕ
+  vectors_left none = 0
+  vectors_left (some it) = length it.source
+
+  -- The entries that the iterator did not give yet.
+  abbrev pub entries_left : Flattening (Mapping (List (Vec3 Float)) F) (List Float) → List Float
+  entries_left it = in_part it.front ++ (in_vectors it.source ++ in_part it.back)
+
+part_gives {ℓ} : (before : Option (List Float)) (x : Float) (after : Option (List Float))
+    → Fuses (Lifted {ℓ} YieldsFirst) before (some x) after → in_part before ≡ x ∷ in_part after
+part_gives none _ _ step = absurd (grind only step.lower.0)
+part_gives (some it) x after (next, step, is) = step.lower ∙ ap (λ it. x ∷ in_part it) (sym is)
+
+part_ends {ℓ} : (before after : Option (List Float))
+    → Fuses (Lifted {ℓ} YieldsFirst) before none after → (in_part before ≡ []) × (after ≡ none)
+part_ends none _ step = (refl, step.lower.1)
+part_ends (some it) _ (next, step, is) = (step.lower.0, is)
+
+mod _ {ℓ} {F : Type 0} (post : F → RefValue (Vec3 Float) → List Float → F → Type ℓ)
+    (gives_all : (f : F) (v : RefValue (Vec3 Float)) (made : List Float) (g : F) → post f v made g → made ≡ v.now.x ∷ v.now.y ∷ v.now.z ∷ []) where
+  vector_gives : (before : Option (Mapping (List (Vec3 Float)) F)) (x : List Float) (after : Option (Mapping (List (Vec3 Float)) F))
+      → Fuses (Maps (Lifted {ℓ} YieldsFirstRef) post) before (some x) after
+      → (in_vectors before ≡ x ++ in_vectors after) × (vectors_left before ≡ suc (vectors_left after))
+  vector_gives none _ _ step = absurd (grind only step.lower.0)
+  vector_gives (some it) x after (next, (l, step, called), is) =
+      (ap entries step.lower ∙ (λ i. sym (gives_all _ l x _ called) i ++ entries next.source) ∙ ap (λ it. x ++ in_vectors it) (sym is),
+        ap length step.lower ∙ ap (λ it. suc (vectors_left it)) (sym is))
+
+  vector_ends : (before after : Option (Mapping (List (Vec3 Float)) F))
+      → Fuses (Maps (Lifted {ℓ} YieldsFirstRef) post) before none after → (in_vectors before ≡ []) × (after ≡ none)
+  vector_ends none _ step = (refl, step.lower.1)
+  vector_ends (some it) _ (next, (step, _), is) = (ap entries step.lower.0, is)
+
+  refilled : {source : Option (Mapping (List (Vec3 Float)) F)} {near : Option (List Float)}
+      {rest : Option (Mapping (List (Vec3 Float)) F)} {f : Unit {0}} {kept : Option (List Float)}
+      → Runs (Fuses (Maps (Lifted {ℓ} YieldsFirstRef) post)) (Refills (Lifted {ℓ} YieldsFirst) (λ (c : List Float) made. made ≡ c))
+          source tt near rest f kept
+      → (in_part near ++ in_vectors source ≡ in_part kept ++ in_vectors rest) × (vectors_left rest ≤ vectors_left source)
+  refilled begins = (refl, omega)
+  refilled (turns rest f kept x after g next runs step (stopped, made, is_made, is_next)) =
+      let (same, fewer) = refilled runs in
+      let (parts, one) = vector_gives rest x after step in
+      (same ∙ (λ i. (part_ends kept stopped.0 stopped.1).0 i ++ parts i)
+          ∙ ap (λ it. it ++ in_vectors after) (sym is_made) ∙ ap (λ it. in_part it ++ in_vectors after) (sym is_next),
+        omega only (fewer, one))
+
+  abbrev pub Walk : Flattening (Mapping (List (Vec3 Float)) F) (List Float) → Option Float → Flattening (Mapping (List (Vec3 Float)) F) (List Float) → Type ℓ
+  Walk = Flattens (Lifted {ℓ} YieldsFirst) (λ (c : List Float) made. made ≡ c) (Maps (Lifted {ℓ} YieldsFirstRef) post)
+
+  entry_next : (before : Flattening (Mapping (List (Vec3 Float)) F) (List Float)) (x : Float) (after : Flattening (Mapping (List (Vec3 Float)) F) (List Float))
+      → Walk before (some x) after
+      → (entries_left before ≡ x ∷ entries_left after) × (vectors_left after.source ≤ vectors_left before.source)
+  entry_next before x after (rest, kept, runs, how) =
+      let (same, fewer) = refilled runs in
+      let whole : entries_left before ≡ in_part kept ++ (in_vectors rest ++ in_part before.back) =
+        sym (append_assoc (in_part before.front) (in_vectors before.source) (in_part before.back))
+          ∙ ap (λ it. it ++ in_part before.back) same ∙ append_assoc (in_part kept) (in_vectors rest) (in_part before.back) in
+      elim how [
+        | inl (_, step, source_is, back_is) ↦
+            (whole ∙ (λ i. part_gives kept x after.front step i ++ (in_vectors (sym source_is i) ++ in_part (sym back_is i))),
+              subst (λ it. vectors_left it ≤ vectors_left before.source) (sym source_is) fewer)
+        | inr (near, source, far) ↦
+            let (no_part, front_is) = part_ends kept after.front near in
+            let (no_vector, source_is) = vector_ends rest after.source source in
+            (whole ∙ (λ i. no_part i ++ (no_vector i ++ part_gives before.back x after.back far i))
+                ∙ (λ i. x ∷ (in_part (sym front_is i) ++ (in_vectors (sym source_is i) ++ in_part after.back))),
+              subst (λ it. vectors_left it ≤ vectors_left before.source) (sym source_is) omega)
+      ]
+
+  entry_none : (before after : Flattening (Mapping (List (Vec3 Float)) F) (List Float)) → Walk before none after → entries_left before ≡ []
+  entry_none before after (rest, kept, runs, how) =
+      let (same, _) = refilled runs in
+      elim how [
+        | inl more ↦ absurd (more.0 refl)
+        | inr (near, source, far) ↦
+            sym (append_assoc (in_part before.front) (in_vectors before.source) (in_part before.back))
+              ∙ ap (λ it. it ++ in_part before.back) same
+              ∙ (λ i. ((part_ends kept after.front near).0 i ++ (vector_ends rest after.source source).0 i) ++ (part_ends before.back after.back far).0 i)
+      ]
+
+  pub entry_step : (before : Flattening (Mapping (List (Vec3 Float)) F) (List Float)) (x : Float) (after : Flattening (Mapping (List (Vec3 Float)) F) (List Float))
+      (got : Option Float) → got ≡ some x → Walk before got after
+      → (entries_left before ≡ x ∷ entries_left after) × (vectors_left after.source ≤ vectors_left before.source)
+  entry_step before x after got is step = entry_next before x after (subst (λ it. Walk before it after) is step)
+
+  pub entry_end : (before after : Flattening (Mapping (List (Vec3 Float)) F) (List Float)) (got : Option Float) → got ≡ none → Walk before got after
+      → entries_left before ≡ []
+  entry_end before after got is step = entry_none before after (subst (λ it. Walk before it after) is step)

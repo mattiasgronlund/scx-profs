@@ -7,6 +7,11 @@
 //! that leaves `z B(z) - ln(1 + z)`, accurate there too. From 16 the Stirling series serves.
 //! Below -1/2, among the poles and the zeros between them, the accurate phase does it all
 //! (some hundred times slower).
+//!
+//! The code here follows a version with a proof (research note 70, section 4.2b, says where it is
+//! and what it covers), so the names, the expressions and the order of the operations stay as they
+//! are. Each value of a double-double phase is the double nearest to the true value. The last
+//! phase in `accurate` has a proof too.
 
 use super::accurate;
 use super::dd::{self, at, round_if, round_scaled_if};

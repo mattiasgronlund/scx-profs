@@ -1,0 +1,242 @@
+-- From the areas and the reaches of all faces to the range that the volume gets for its caps and its seams: the loop of `prepare` and `caps_bound`.
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, Holds, HoldsQ
+from Rattle.interval.specs.Laws use AddsQ
+from Rattle.interval.specs.Reals use from_above, from_below
+from Rattle.interval.specs.Rounded use IsNumber, Multiplies, NotFinite, Whole
+from Rattle.interval.types use Ivl
+from Rattle.mass_strip.specs.Ends use below_high, finite?, holds_zero, most_mono
+from Rattle.mass_strip.specs.Carrying use carry_mul, carry_point
+from Rattle.mass_strip.specs.Lost use lost_first, lost_holds, lost_left, lost_second
+from Rattle.mass_strip.specs.Passed use Point, Runs, nil
+from Rattle.mass_strip.specs.Total use whole_far
+from Rattle.mass_strip.types use capped-Walked as Walked
+from Rattle.mass_sum.specs.Bounds use BoundsCaps, Carries
+from RattleFloats.Ieee use Float, fin, inf, is_nan, lt, nan, with_sign
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+use RattleFloats.Solve.Real as SR
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use rat, ◌≤±◌
+from reals.Field.RatField use rat-neg
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, ℚ, 𝟘, ◌*◌, ◌+◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_trans
+from reals.Solver.Order use abs_nonneg, abs-≤, ≤_refl
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the loop does
+
+pub record Sum : Type 0 where
+  pub areas : Ivl
+  pub reach : Float
+
+-- The largest of `r` and of all reaches in the list
+abbrev pub taller : Float → List Float → Float
+taller r [] = r
+taller r (x ∷ l) = taller (greatest r x) l
+
+-- One face: its areas times the size of its weight, and its reaches
+pub record AddsFace (s : Sum) (f : Walked) (t : Sum) : Type 0 where
+  pub both : Ivl
+  pub size : Ivl
+  pub part : Ivl
+  pub both_is : AddsQ f.caps f.between both
+  pub size_is : Point (with_sign false f.weight) size
+  pub part_is : Multiplies both size part
+  pub areas : AddsQ s.areas part t.areas
+  pub reach : t.reach ≡ taller (greatest s.reach f.far) f.strips
+
+abbrev pub nothing_yet : Sum
+nothing_yet = record { areas = nil; reach = lit 0 }
+
+-- ---- What the range promises
+
+-- `h` is not above the largest one of the reaches `l`.
+abbrev pub Under : ℚ → List Float → Type 0
+Under h [] = ⊥
+Under h (x ∷ l) = AtMostQ x h ⊎ Under h l
+
+abbrev pub AllNumbers : List Float → Type 0
+AllNumbers [] = Unit {0}
+AllNumbers (x ∷ l) = IsNumber x × AllNumbers l
+
+-- A flux `v` with an area in `area`, at places of the height `h` at most
+abbrev pub Limited : (area : Ivl) (reaches : List Float) (v : ℝ) → Type 0
+Limited area reaches v = ((q h : ℚ) × HoldsQ area q × Under h reaches × (𝟘 ≤ q) × (𝟘 ≤ h) × v ≤± rat (h * q)) ⊎ Whole area
+
+-- The flux `x` of the caps and of the seams of all faces: `u` through the caps of a face, in the reach of its strips, and `v` between the sides of its lines, in the reach
+-- `far` that `seams` returns. A flux has the weight of its face.
+abbrev pub Fluxes : List Walked → ℝ → Type 1
+Fluxes [] x = x ≡ R.𝟘
+Fluxes (f ∷ fs) x = (u : ℝ) × (v : ℝ) × (y : ℝ) × Limited f.caps (f.far ∷ f.strips) u × Limited f.between (f.far ∷ []) v × Fluxes fs y
+    × (x ≡ R.◌+◌ (R.◌*◌ (rat (val f.weight)) (R.◌+◌ u v)) y)
+
+abbrev pub Fair : List Walked → Type 0
+Fair [] = Unit {0}
+Fair (f ∷ fs) = IsFinite f.weight × AllNumbers (f.far ∷ f.strips) × Fair fs
+
+-- The numbers of the faces, as the code can have them: a reach that is a NaN comes only with an area that is the whole line. `seams_hold` gives this for `seams`.
+abbrev pub Sound : List Walked → Type 0
+Sound [] = Unit {0}
+Sound (f ∷ fs) = IsFinite f.weight × (AllNumbers (f.far ∷ f.strips) ⊎ Whole f.between) × Sound fs
+
+-- THE PROMISE: the range holds the weighted flux through all caps and all that is between the sides of the lines, of all faces together.
+abbrev pub HoldsCorners : List Walked → Ivl → Type 1
+HoldsCorners faces result = Sound faces → (x : ℝ) → Fluxes faces x → Holds result x
+
+-- ---- The proof
+
+up_one : (x y : Float) (h : ℚ) → IsNumber x → IsNumber y → IsNumber (greatest x y) × (AtMostQ x h ⊎ AtMostQ y h → AtMostQ (greatest x y) h)
+unfolding AtMostQ
+up_one (nan _ _ _) _ h n _ = absurd (n tt)
+up_one _ (nan _ _ _) h _ n = absurd (n tt)
+up_one (inf false) (inf false) h n m = ((λ k. k), λ _. tt)
+up_one (inf false) (inf true) h n m = ((λ k. k), λ _. tt)
+up_one (inf false) (fin _ _ _) h n m = ((λ k. k), λ _. tt)
+up_one (inf true) (inf false) h n m = ((λ k. k), λ _. tt)
+up_one (inf true) (inf true) h n m = ((λ k. k), λ which. elim which [ | inl k ↦ k | inr k ↦ k ])
+up_one (inf true) (fin _ _ _) h n m = ((λ k. k), λ which. elim which [ | inl k ↦ absurd k | inr k ↦ k ])
+up_one (fin _ _ _) (inf false) h n m = ((λ k. k), λ _. tt)
+up_one (fin _ _ _) (inf true) h n m = ((λ k. k), λ which. elim which [ | inl k ↦ k | inr k ↦ absurd k ])
+up_one (fin s a e) (fin t b f) h n m = go (lt (fin t b f) (fin s a e)) refl
+  where
+    go : (z : Bool) → lt (fin t b f) (fin s a e) ≡ z → IsNumber (cond (z || false) (fin s a e) (fin t b f))
+        × ((h ≤ val (fin s a e)) ⊎ (h ≤ val (fin t b f)) → AtMostQ (cond (z || false) (fin s a e) (fin t b f)) h)
+    go true is = ((λ k. k), λ which. elim which [
+        | inl k ↦ k
+        | inr k ↦ lin (k & (lt_iff (fin t b f) (fin s a e) tt tt).0 (subst T (sym is) tt)) (reify atom) unfold follows in tt ])
+    go false is = ((λ k. k), λ which. elim which [
+        | inl k ↦ ≤_trans _ _ _ k (ℚ_algebra.stable _ _ (λ less. subst T is ((lt_iff (fin t b f) (fin s a e) tt tt).1 less)))
+        | inr k ↦ k ])
+
+up_all : (r : Float) (l : List Float) (h : ℚ) → IsNumber r → AllNumbers l → IsNumber (taller r l) × (AtMostQ r h ⊎ Under h l → AtMostQ (taller r l) h)
+up_all r [] h n _ = (n, λ which. elim which [ | inl k ↦ k | inr never ↦ absurd never ])
+up_all r (x ∷ l) h n (m, more) =
+    let (one, up) = up_one r x h n m in
+    let (two, high) = up_all (greatest r x) l h one more in
+    (two, λ which. elim which [
+      | inl k ↦ high (inl (up (inl k)))
+      | inr (inl k) ↦ high (inl (up (inr k)))
+      | inr (inr k) ↦ high (inr k) ])
+
+face_up : (s t : Sum) (f : Walked) (h : ℚ) → AddsFace s f t → AllNumbers (f.far ∷ f.strips) → IsNumber s.reach → IsNumber t.reach × (AtMostQ s.reach h ⊎ Under h (f.far ∷ f.strips) → AtMostQ t.reach h)
+face_up s t f h one all_ n = subst (λ z. IsNumber z × (AtMostQ s.reach h ⊎ Under h (f.far ∷ f.strips) → AtMostQ z h)) (sym one.reach) (up_all s.reach (f.far ∷ f.strips) h n all_)
+
+-- The reach of the state does not become less, and it is a number.
+reach_up : (s r : Sum) (fs : List Walked) (h : ℚ) → Runs AddsFace s fs r → Fair fs → IsNumber s.reach → IsNumber r.reach × (AtMostQ s.reach h → AtMostQ r.reach h)
+reach_up s r [] h is _ n = subst (λ (r : Sum). IsNumber r.reach × (AtMostQ s.reach h → AtMostQ r.reach h)) is.lower (n, λ k. k)
+reach_up s r (f ∷ fs) h (t, one, rest) (_, all_, more) n =
+    let (m, up) = face_up s t f h one all_ n in
+    let (m', up') = reach_up t r fs h rest more m in
+    (m', λ k. up' (up (inl k)))
+
+lost_all : (s r : Sum) (fs : List Walked) → Runs AddsFace s fs r → Whole s.areas → Whole r.areas
+lost_all s r [] is w = subst (λ (r : Sum). Whole r.areas) is.lower w
+lost_all s r (f ∷ fs) (t, one, rest) w = lost_all t r fs rest (lost_first _ _ _ one.areas w)
+
+both_low : (x y : ℚ) → 𝟘 ≤ x → 𝟘 ≤ y → 𝟘 ≤ x * y
+both_low x y h k = lin (h ✕ k) (reify atom) unfold follows in tt
+
+more_near : (x : ℝ) (a b q : ℚ) → 𝟘 ≤ q → a ≤ b → x ≤± rat (a * q) → x ≤± rat (b * q)
+more_near x a b q q₊ up near = reals.Field.Size.≤±_more _ _ _ near (rat_mono _ _ (lin (q₊ ✕ up) (reify atom) unfold follows in tt))
+
+flip : (q : ℚ) → rat {R = ℝ} (Q.neg q) ≡ R.neg (rat q)
+unfolding Q.neg R.neg reals.Field.RatField.ℚ_field
+flip q = rat-neg ℝ q
+
+real_size : (w : ℚ) → rat {R = ℝ} w ≤± rat (abs w)
+real_size w =
+    ( subst (λ z. R.◌≤◌ z (rat w)) (flip (abs w)) (rat_mono _ _ (lin (reals.Solver.Order.neg-≤-abs ℚ_algebra w) (reify atom) unfold follows in tt))
+    , rat_mono _ _ (reals.Solver.Order.≤-abs ℚ_algebra w) )
+
+scaled : (w : ℚ) (u v : ℝ) (m p q : ℚ) → u ≤± rat (m * p) → v ≤± rat (m * q) → R.◌*◌ (rat w) (R.◌+◌ u v) ≤± rat (m * ((p + q) * abs w))
+scaled w u v m p q h k =
+    subst (λ z. R.◌*◌ (rat w) (R.◌+◌ u v) ≤± z) (sym (rat-mul _ _) ∙ ap rat (go (abs w) m p q))
+      (reals.Field.Size.≤±-mul (rat w) (rat (abs w)) (R.◌+◌ u v) (rat (m * p + m * q)) (real_size w) (subst (λ z. R.◌+◌ u v ≤± z) (sym (rat-add _ _)) (add_ _ _ _ _ h k)))
+  where
+    go : (w m p q : ℚ) → w * (m * p + m * q) ≡ m * ((p + q) * w)
+    go w m p q = RattleFloats.Solve.Rat.ring (reify atom) unfold RattleFloats.Solve.Rat.alike in tt
+    add_ : (x y a b : ℝ) → x ≤± a → y ≤± b → R.◌+◌ x y ≤± R.◌+◌ a b
+    add_ x y a b (l, h) (l', h') = (SR.lin (SR.◌&◌ l l') (reify SR.atom) unfold SR.follows in tt, SR.lin (SR.◌&◌ h h') (reify SR.atom) unfold SR.follows in tt)
+
+-- The numbers of one face
+face_num : (s t : Sum) (f : Walked) (a : ℚ) (u v : ℝ) → AddsFace s f t → IsFinite f.weight → HoldsQ s.areas a → Limited f.caps (f.far ∷ f.strips) u → Limited f.between (f.far ∷ []) v
+    → ((d : ℚ) × (𝟘 ≤ d) × HoldsQ t.areas (a + d) × ((m : ℚ) → ((h : ℚ) → Under h (f.far ∷ f.strips) → h ≤ m) → R.◌*◌ (rat (val f.weight)) (R.◌+◌ u v) ≤± rat (m * d))) ⊎ Whole t.areas
+face_num s t f a u v one fine held (inr lost) _ = inr (lost_second _ _ _ one.areas (lost_left _ _ _ one.part_is (lost_first _ _ _ one.both_is lost)))
+face_num s t f a u v one fine held _ (inr lost) = inr (lost_second _ _ _ one.areas (lost_left _ _ _ one.part_is (lost_second _ _ _ one.both_is lost)))
+face_num s t f a u v one fine held (inl (p, h, hp, under, p₊, h₊, near)) (inl (q, k, hq, under', q₊, k₊, near')) =
+    let (size_fine, size_val) = RattleFloats.Proofs.FloatOps.abs_val f.weight fine in
+    let size_held : Carries one.size (abs (val f.weight)) = subst (Carries one.size) size_val (carry_point one.size _ one.size_is.0 one.size_is.1) in
+    let part_held = carry_mul _ _ _ (p + q) _ one.part_is (inl (one.both_is.0 p q hp hq)) size_held in
+    inl ((p + q) * abs (val f.weight), both_low _ _ (sum_low p q p₊ q₊) (abs_nonneg ℚ_algebra _), one.areas.0 a _ held part_held
+      , λ m all_. scaled (val f.weight) u v m p q (more_near u h m p p₊ (all_ h under) near) (more_near v k m q q₊ (all_ k (only_far under')) near'))
+  where
+    sum_low : (p q : ℚ) → 𝟘 ≤ p → 𝟘 ≤ q → 𝟘 ≤ p + q
+    sum_low p q h k = lin (h & k) (reify atom) unfold follows in tt
+    only_far : Under k (f.far ∷ []) → Under k (f.far ∷ f.strips)
+    only_far (inl h) = inl h
+    only_far (inr never) = absurd never
+
+run_num : (s r : Sum) (fs : List Walked) (a : ℚ) (x : ℝ) → Runs AddsFace s fs r → Fair fs → IsNumber s.reach → HoldsQ s.areas a → Fluxes fs x
+    → ((d : ℚ) × (𝟘 ≤ d) × HoldsQ r.areas (a + d) × (IsFinite r.reach → x ≤± rat (val r.reach * d))) ⊎ Whole r.areas
+run_num s r [] a x is fair n held x_is =
+    inl (𝟘, ≤_refl ℚ_algebra _, subst (λ (r : Sum). HoldsQ r.areas (a + 𝟘)) is.lower (subst (HoldsQ s.areas) (go a) held), λ _. subst (λ z. z ≤± rat (val r.reach * 𝟘)) (sym x_is) (subst (λ z. ◌≤±◌ {R = ℝ} R.𝟘 (rat z)) (sym (none _)) nought))
+  where
+    go : (a : ℚ) → a ≡ a + 𝟘
+    go a = RattleFloats.Solve.Rat.ring (reify atom) unfold RattleFloats.Solve.Rat.alike in tt
+    none : (m : ℚ) → m * 𝟘 ≡ 𝟘
+    none m = RattleFloats.Solve.Rat.ring (reify atom) unfold RattleFloats.Solve.Rat.alike in tt
+    nought : R.𝟘 {R = ℝ} ≤± rat 𝟘
+    nought = (SR.lin tt (reify SR.atom) unfold SR.follows in tt, SR.lin tt (reify SR.atom) unfold SR.follows in tt)
+run_num s r (f ∷ fs) a x (t, one, rest) (fine, all_, more) n held (u, v, y, cap, seam, others, x_is) = elim (face_num s t f a u v one fine held cap seam) [
+    | inr lost ↦ inr (lost_all t r fs rest lost)
+    | inl (d, d₊, held', near) ↦ elim (run_num t r fs (a + d) y rest more (face_up s t f 𝟘 one all_ n).0 held' others) [
+        | inr lost ↦ inr lost
+        | inl (e, e₊, held2, near2) ↦ inl (d + e, sum_low d e d₊ e₊, subst (HoldsQ r.areas) (join a d e) held2, λ far.
+            subst (λ z. z ≤± rat (val r.reach * (d + e))) (sym x_is) (subst (λ z. R.◌+◌ (R.◌*◌ (rat (val f.weight)) (R.◌+◌ u v)) y ≤± z) (sym (rat-add _ _) ∙ ap rat (split (val r.reach) d e))
+              (add_ _ _ _ _ (near (val r.reach) λ h under. below_high r.reach h far ((reach_up t r fs h rest more (face_up s t f h one all_ n).0).1 ((face_up s t f h one all_ n).1 (inr under)))) (near2 far)))) ] ]
+  where
+    sum_low : (p q : ℚ) → 𝟘 ≤ p → 𝟘 ≤ q → 𝟘 ≤ p + q
+    sum_low p q h k = lin (h & k) (reify atom) unfold follows in tt
+    join : (a d e : ℚ) → a + d + e ≡ a + (d + e)
+    join a d e = RattleFloats.Solve.Rat.ring (reify atom) unfold RattleFloats.Solve.Rat.alike in tt
+    split : (m d e : ℚ) → m * d + m * e ≡ m * (d + e)
+    split m d e = RattleFloats.Solve.Rat.ring (reify atom) unfold RattleFloats.Solve.Rat.alike in tt
+    add_ : (x y a b : ℝ) → x ≤± a → y ≤± b → R.◌+◌ x y ≤± R.◌+◌ a b
+    add_ x y a b (l, h) (l', h') = (SR.lin (SR.◌&◌ l l') (reify SR.atom) unfold SR.follows in tt, SR.lin (SR.◌&◌ h h') (reify SR.atom) unfold SR.follows in tt)
+
+sound_or_lost : (s r : Sum) (fs : List Walked) → Runs AddsFace s fs r → Sound fs → Fair fs ⊎ Whole r.areas
+sound_or_lost s r [] _ _ = inl tt
+sound_or_lost s r (f ∷ fs) (t, one, rest) (fine, inr lost, _) = inr (lost_all t r fs rest (lost_second _ _ _ one.areas (lost_left _ _ _ one.part_is (lost_second _ _ _ one.both_is lost))))
+sound_or_lost s r (f ∷ fs) (t, one, rest) (fine, inl all_, more) = elim (sound_or_lost t r fs rest more) [ | inl fair ↦ inl (fine, all_, fair) | inr lost ↦ inr lost ]
+
+pub corners_law : (faces : List Walked) (r : Sum) (result : Ivl) → Runs AddsFace nothing_yet faces r → BoundsCaps r.areas r.reach result → (Whole r.areas → Whole result) → HoldsCorners faces result
+corners_law faces r result runs (far, near) gone sound x fluxes = elim (sound_or_lost nothing_yet r faces runs sound) [
+    | inr lost ↦ lost_holds result (gone lost) x
+    | inl fair ↦ elim (finite? r.reach) [
+    | inr not ↦ lost_holds result (far not) x
+    | inl fine ↦ elim (run_num nothing_yet r faces 𝟘 x runs fair (λ h. h) (holds_zero nil refl refl) fluxes) [
+        | inr lost ↦ lost_holds result (gone lost) x
+        | inl (d, d₊, held, small) ↦
+            let m = val r.reach * d in
+            let (l, h) = small fine in
+            let m₊ : 𝟘 ≤ m = RattleFloats.Proofs.Real.rat_reflects _ _ (twice _ (reals.Field.FieldLaws.≤_trans _ _ _ l h)) in
+            let held' : HoldsQ r.areas d = subst (HoldsQ r.areas) (go d) held in
+            ( from_below result.lo x (λ no. no (Q.neg m, (near d (Q.neg m) (inl held') (subst (λ z. z ≤ m) (sym (reals.Solver.Order.abs-neg ℚ_algebra m ∙ reals.Solver.Order.abs_of_nonneg ℚ_algebra m m₊)) (≤_refl ℚ_algebra _))).0, subst (λ z. R.◌≤◌ z x) (sym (flip m)) l))
+            , from_above result.hi x (λ no. no (m, (near d m (inl held') (subst (λ z. z ≤ m) (sym (reals.Solver.Order.abs_of_nonneg ℚ_algebra m m₊)) (≤_refl ℚ_algebra _))).1, h)) ) ] ] ]
+  where
+    go : (d : ℚ) → 𝟘 + d ≡ d
+    go d = RattleFloats.Solve.Rat.ring (reify atom) unfold RattleFloats.Solve.Rat.alike in tt
+    twice : (r : ℝ) → R.◌≤◌ (R.neg r) r → R.◌≤◌ (rat 𝟘) r
+    twice r h = SR.lin h (reify SR.atom) unfold SR.follows in tt

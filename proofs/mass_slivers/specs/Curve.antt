@@ -1,0 +1,169 @@
+-- THE PREMISE `HoldsPath` FOR A NURBS TRIM: a hull over all spans that the box meets holds both sides of each knot inside the box, thus also a corner of the trim.
+--
+-- `Trim` is the curve: on each span that is not empty it is one formula with a derivative. Two formulas agree at the knot between them, but their derivatives can be different.
+-- `Spanwise` is THE NAMED PREMISE ON THE CODE, AND IT IS OPEN: the first range holds the formula of each span on its part of the box, and the second range holds the derivative of the formula of
+-- each span that has a length in the box. Its place in the code is `patch::coeffs2` (crates/scx-mass/src/patch.rs): for a box on one span, `centred_in`. For a box across a knot,
+-- `Curve2::enclose_derivs_over` (crates/scx-curve/src/curve.rs), thus `NurbsCurve::pieces` with `jet_span` and `run_hull` (crates/scx-nurbs/src/eval_over.rs), and
+-- `hull_with` (crates/scx-curve/src/hull.rs). A pcurve on a chart (`OnChart::jet_through`) is not in it.
+--
+-- `curve_law` is the theorem: `Spanwise` gives `HoldsPath`. The path of `HoldsPath` can have a corner anywhere, and the theorem finds the span on the correct side of it.
+from RattleGenerated.Prelude use ThisTarget
+mod Curve ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.interval.specs.Holding use AtLeast, AtMost, Holds
+from Rattle.interval.types use Ivl
+from Rattle.mass_joins.specs.Joins use Apart, KnotsWell
+from Rattle.mass_joins.types use knots-KnotVector as KnotVector
+from Rattle.mass_slivers.specs.Slivers use HoldsPath, at_
+from Rattle.mass_slivers.specs.Spans use IsSpan
+from RattleFloats.Ieee use Float, fin, inf, nan
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Value use IsFinite, val
+from native.List use get_elem?, length
+from reals.Analysis.Continuous use HasDeriv, HasDeriv-narrow
+from reals.Analysis.DerivUnique use DerivAt-of_HasDeriv, DerivAt-unique, LimitPoint-In
+from reals.Analysis.Rules use HasDeriv-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_field
+from reals.Field.CompleteField use In, rat, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, not-≤_of_<, ≤_of_<, ≤_of_not-lt, ≤_refl, ≤_stable, ≤_trans
+from reals.Field.Size use ≤_cases
+from reals.Rational.Rat use ◌<◌ as ◌q<◌, ◌≤◌ as ◌q≤◌
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some, some_inj
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Trim (kv : KnotVector) (U V : ℝ → ℝ) : Type 1 where
+  pub u : ℕ → ℝ → ℝ
+  pub u' : ℕ → ℝ → ℝ
+  pub v : ℕ → ℝ → ℝ
+  pub on_span : (i : ℕ) (c d : Float) → IsSpan kv i c d → (t : ℝ) → In (at_ c) (at_ d) t → (U t ≡ u i t) × (V t ≡ v i t)
+  pub deriv : (i : ℕ) (c d : Float) → IsSpan kv i c d → HasDeriv (at_ c) (at_ d) (u i) (u' i)
+
+pub record Spanwise (kv : KnotVector) (U V : ℝ → ℝ) (trim : Trim kv U V) (a b : Float) (r : List (List Ivl)) : Type 1 where
+  pub place : (ru rv : Ivl) → get_elem? r 0 ≡ some (ru ∷ rv ∷ []) → (i : ℕ) (c d : Float) → IsSpan kv i c d → (t : ℝ) → In (at_ c) (at_ d) t → In (at_ a) (at_ b) t
+      → Holds ru (trim.u i t) × Holds rv (trim.v i t)
+  pub slope : (row : List Ivl) (rd : Ivl) → get_elem? r 1 ≡ some row → get_elem? row 0 ≡ some rd → (i : ℕ) (c d : Float) → IsSpan kv i c d → val a q< val d → val c q< val b
+      → (t : ℝ) → In (at_ c) (at_ d) t → In (at_ a) (at_ b) t → Holds rd (trim.u' i t)
+
+-- ---- A span that has the place
+
+item : {A : Type 0} (l : List A) (i : ℕ) → i <ℕ length l → (x : A) × (get_elem? l i ≡ some x)
+item [] i few = absurd (omega only few)
+item (x ∷ l) zero few = (x, refl)
+item (_ ∷ l) (suc i) few = item l i (omega only few)
+
+in_range : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ some x → i <ℕ length l
+in_range [] i x is = absurd (grind only is)
+in_range (_ ∷ l) zero x is = omega
+in_range (_ ∷ l) (suc i) x is = omega only (in_range l i x is)
+
+abbrev Neighbours : (l : List Float) (i j : ℕ) (P : Float → Float → Type 0) → Type 0
+Neighbours l i j P = (k : ℕ) × (c : Float) × (d : Float) × (i ≤ℕ k) × (k <ℕ j) × (get_elem? l k ≡ some c) × (get_elem? l (suc k) ≡ some d) × P c d
+
+-- The place is on or above the low knot, and below the high knot.
+abbrev Above_ : ℝ → Float → Float → Type 0
+Above_ t c d = (at_ c ≤ t) × ¬ (at_ d ≤ t)
+
+-- The place is above the low knot, and on or below the high knot.
+abbrev Below_ : ℝ → Float → Float → Type 0
+Below_ t c d = ¬ (t ≤ at_ c) × (t ≤ at_ d)
+
+find_above : (l : List Float) (t : ℝ) (n i : ℕ) (a b : Float) → get_elem? l i ≡ some a → get_elem? l (i + n) ≡ some b → at_ a ≤ t → ¬ (at_ b ≤ t) → ¬ ¬ Neighbours l i (i + n) (Above_ t)
+find_above l t zero i a b at_a at_b low high none = high (subst (λ (f : Float). at_ f ≤ t) (some_inj.0 (sym at_a ∙ subst (λ k. get_elem? l k ≡ some b) (let is : i + 0 ≡ i = omega in is) at_b)) low)
+find_above l t (suc n) i a b at_a at_b low high none =
+    let long = in_range l (i + suc n) b at_b in
+    let (c, at_c) = item l (suc i) (omega only long) in
+    let next : ¬ (at_ c ≤ t) = λ h. find_above l t n (suc i) c b at_c (subst (λ k. get_elem? l k ≡ some b) (let is : i + suc n ≡ suc i + n = omega in is) at_b) h high
+          λ (k, x, y, from_, to, one, two, p). none (k, x, y, omega only from_, omega only to, one, two, p) in
+    none (i, a, c, omega, omega, at_a, at_c, (low, next))
+
+find_below : (l : List Float) (t : ℝ) (n i : ℕ) (a b : Float) → get_elem? l i ≡ some a → get_elem? l (i + n) ≡ some b → ¬ (t ≤ at_ a) → t ≤ at_ b → ¬ ¬ Neighbours l i (i + n) (Below_ t)
+find_below l t zero i a b at_a at_b low high none = low (subst (λ (f : Float). t ≤ at_ f) (some_inj.0 (sym (subst (λ k. get_elem? l k ≡ some b) (let is : i + 0 ≡ i = omega in is) at_b) ∙ at_a)) high)
+find_below l t (suc n) i a b at_a at_b low high none =
+    let long = in_range l (i + suc n) b at_b in
+    let (c, at_c) = item l (suc i) (omega only long) in
+    let next : ¬ ¬ (t ≤ at_ c) = λ h. find_below l t n (suc i) c b at_c (subst (λ k. get_elem? l k ≡ some b) (let is : i + suc n ≡ suc i + n = omega in is) at_b) h high
+          λ (k, x, y, from_, to, one, two, p). none (k, x, y, omega only from_, omega only to, one, two, p) in
+    none (i, a, c, omega, omega, at_a, at_c, (low, ≤_stable _ _ next))
+
+abbrev OnOne : (kv : KnotVector) (P : Float → Float → Type 0) → Type 0
+OnOne kv P = (i : ℕ) × (c : Float) × (d : Float) × IsSpan kv i c d × P c d
+
+last_is : (kv : KnotVector) → KnotsWell kv → kv.degree + (length kv.knots - suc (kv.degree + kv.degree)) ≡ length kv.knots - suc kv.degree
+last_is kv (_, _, few, _, _) = omega only few
+
+above_span : (kv : KnotVector) (t : ℝ) → KnotsWell kv → at_ kv.domain.min ≤ t → ¬ (at_ kv.domain.max ≤ t) → ¬ ¬ OnOne kv (Above_ t)
+above_span kv t well low high none =
+    find_above kv.knots t (length kv.knots - suc (kv.degree + kv.degree)) kv.degree kv.domain.min kv.domain.max well.1 (subst (λ k. get_elem? kv.knots k ≡ some kv.domain.max) (sym (last_is kv well)) well.3) low high
+      λ (i, c, d, from_, to, one, two, (p, q)). none (i, c, d, (from_, omega only (to, well.2), one, two, λ h. q (≤_trans _ _ _ (rat_mono _ _ h) p)), (p, q))
+
+below_span : (kv : KnotVector) (t : ℝ) → KnotsWell kv → ¬ (t ≤ at_ kv.domain.min) → t ≤ at_ kv.domain.max → ¬ ¬ OnOne kv (Below_ t)
+below_span kv t well low high none =
+    find_below kv.knots t (length kv.knots - suc (kv.degree + kv.degree)) kv.degree kv.domain.min kv.domain.max well.1 (subst (λ k. get_elem? kv.knots k ≡ some kv.domain.max) (sym (last_is kv well)) well.3) low high
+      λ (i, c, d, from_, to, one, two, (p, q)). none (i, c, d, (from_, omega only (to, well.2), one, two, λ h. p (≤_trans _ _ _ q (rat_mono _ _ h))), (p, q))
+
+-- ---- The derivative on one side
+
+-- Two functions that are one on a range with a length have one derivative there, also at its ends.
+agree : (l h t : ℝ) (f f' g g' : ℝ → ℝ) → l < h → In l h t → HasDeriv l h f f' → HasDeriv l h g g' → ((x : ℝ) → In l h x → f x ≡ g x) → f' t ≡ g' t
+agree l h t f f' g g' lh T' df dg same =
+    DerivAt-unique (λ x (_ : In l h x). g x) t T' (f' t) (g' t) (LimitPoint-In l h t lh T')
+      (DerivAt-of_HasDeriv l h g f' (HasDeriv-same l h f f' g f' same (λ _ _. refl) df) t T') (DerivAt-of_HasDeriv l h g g' dg t T')
+
+holds_stable : (i : Ivl) (x : ℝ) → ¬ ¬ Holds i x → Holds i x
+unfolding AtLeast AtMost
+holds_stable i x h = (low i.lo (λ no. h λ k. no k.0), high i.hi (λ no. h λ k. no k.1))
+  where
+    low : (e : Float) → ¬ ¬ AtLeast e x → AtLeast e x
+    low (fin _ _ _) h = ≤_stable _ _ h
+    low (inf true) h = tt
+    low (inf false) h = h (λ k. k)
+    low (nan _ _ _) h = tt
+    high : (e : Float) → ¬ ¬ AtMost e x → AtMost e x
+    high (fin _ _ _) h = ≤_stable _ _ h
+    high (inf false) h = tt
+    high (inf true) h = h (λ k. k)
+    high (nan _ _ _) h = tt
+
+-- The derivative of the path at `t` is that of the formula of a span that has a length `l` to `h` at `t`.
+one_side : (kv : KnotVector) (U V : ℝ → ℝ) (trim : Trim kv U V) (i : ℕ) (c d : Float) (p q l h t : ℝ) (U' : ℝ → ℝ) → IsSpan kv i c d → HasDeriv p q U U' → p ≤ l → h ≤ q → at_ c ≤ l → h ≤ at_ d → l < h → In l h t
+    → U' t ≡ trim.u' i t
+one_side kv U V trim i c d p q l h t U' span deriv pl hq cl hd lh T' =
+    agree l h t U U' (trim.u i) (trim.u' i) lh T' (HasDeriv-narrow p q l h U U' pl hq deriv) (HasDeriv-narrow (at_ c) (at_ d) l h _ _ cl hd (trim.deriv i c d span))
+      λ x (lx, xh). (trim.on_span i c d span x (≤_trans _ _ _ cl lx, ≤_trans _ _ _ xh hd)).0
+
+-- THE THEOREM
+pub curve_law : (kv : KnotVector) (U V : ℝ → ℝ) (trim : Trim kv U V) (a b : Float) (r : List (List Ivl)) → KnotsWell kv → Apart a b → val kv.domain.min q≤ val a → val b q≤ val kv.domain.max
+    → Spanwise kv U V trim a b r → HoldsPath U V a b r
+curve_law kv U V trim a b r well apart from_ to s = record { place = place; slope = slope }
+  where
+    place : (u v : Ivl) → get_elem? r 0 ≡ some (u ∷ v ∷ []) → (t : ℝ) → In (at_ a) (at_ b) t → Holds u (U t) × Holds v (V t)
+    place u v is t (at, tb) =
+        ( holds_stable u (U t) (λ none. some_span λ i c d span T'. none (subst (Holds u) (sym (trim.on_span i c d span t T').0) (s.place u v is i c d span t T' (at, tb)).0))
+        , holds_stable v (V t) (λ none. some_span λ i c d span T'. none (subst (Holds v) (sym (trim.on_span i c d span t T').1) (s.place u v is i c d span t T' (at, tb)).1)) )
+      where
+        some_span : ¬ ((i : ℕ) (c d : Float) → IsSpan kv i c d → In (at_ c) (at_ d) t → ⊥)
+        some_span each =
+            let inner : ¬ ¬ (at_ kv.domain.max ≤ t) = λ low. above_span kv t well (≤_trans _ _ _ (rat_mono _ _ from_) at) low λ (i, c, d, span, (p, q)). q (≤_stable _ _ λ no'. each i c d span (p, ≤_of_not-lt _ _ λ less. no' (≤_of_< _ _ less))) in
+            below_span kv t well (λ h. well.4.2 (RattleFloats.Proofs.Real.rat_reflects _ _ (≤_trans _ _ _ (≤_stable _ _ inner) h))) (≤_trans _ _ _ tb (rat_mono _ _ to))
+              λ (i, c, d, span, (p, q)). each i c d span (≤_of_not-lt _ _ (λ less. p (≤_of_< _ _ less)), q)
+    slope : (row : List Ivl) (du : Ivl) → get_elem? r 1 ≡ some row → get_elem? row 0 ≡ some du → (p q : ℝ) (U' : ℝ → ℝ) → at_ a ≤ p → p < q → q ≤ at_ b → HasDeriv p q U U' → (t : ℝ) → In p q t → Holds du (U' t)
+    slope row du is is' p q U' ap pq qb deriv t (pt, tq) = holds_stable du (U' t) λ none.
+        let T' : In (at_ a) (at_ b) t = (≤_trans _ _ _ ap pt, ≤_trans _ _ _ tq qb) in
+        let end_ : q ≤ t = ≤_of_not-lt _ _ λ less. above_span kv t well (≤_trans _ _ _ (rat_mono _ _ from_) T'.0) (λ h. not-≤_of_< _ _ less (≤_trans _ _ _ qb (≤_trans _ _ _ (rat_mono _ _ to) h)))
+              λ (i, c, d, span, (ct, td)).
+                let near : ¬ (t < at_ d) = λ td'. none (subst (Holds du) (sym (≤_cases q (at_ d) (reals.Field.Size.≡_stable _ _)
+                          (λ qd. one_side kv U V trim i c d p q t q t U' span deriv pt (≤_refl _) ct qd less (≤_refl _, ≤_of_< _ _ less))
+                          (λ dq. one_side kv U V trim i c d p q t (at_ d) t U' span deriv pt dq ct (≤_refl _) td' (≤_refl _, ≤_of_< _ _ td'))))
+                        (s.slope row du is is' i c d span (λ h. td (≤_trans _ _ _ (rat_mono _ _ h) T'.0)) (λ h. not-≤_of_< _ _ less (≤_trans _ _ _ qb (≤_trans _ _ _ (rat_mono _ _ h) ct))) t (ct, ≤_of_< _ _ td') T')) in
+                td (≤_of_not-lt _ _ near) in
+        let pt' : p < t = <_of_<_of_≤ _ _ _ pq end_ in
+        below_span kv t well (λ h. not-≤_of_< _ _ pt' (≤_trans _ _ _ h (≤_trans _ _ _ (rat_mono _ _ from_) ap))) (≤_trans _ _ _ T'.1 (rat_mono _ _ to))
+          λ (i, c, d, span, (ct, td)).
+            let near : ¬ (at_ c < t) = λ ct'. none (subst (Holds du) (sym (≤_cases p (at_ c) (reals.Field.Size.≡_stable _ _)
+                      (λ pc. one_side kv U V trim i c d p q (at_ c) t t U' span deriv pc tq (≤_refl _) td ct' (≤_of_< _ _ ct', ≤_refl _))
+                      (λ cp. one_side kv U V trim i c d p q p t t U' span deriv (≤_refl _) tq cp td pt' (≤_of_< _ _ pt', ≤_refl _))))
+                    (s.slope row du is is' i c d span (λ h. not-≤_of_< _ _ pt' (≤_trans _ _ _ td (≤_trans _ _ _ (rat_mono _ _ h) ap))) (λ h. ct (≤_trans _ _ _ T'.1 (rat_mono _ _ h))) t (≤_of_< _ _ ct', td) T')) in
+            ct (≤_of_not-lt _ _ near)
