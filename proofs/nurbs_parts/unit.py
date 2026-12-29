@@ -3,7 +3,7 @@
 from units import Unit
 
 OVER = (
-    "add", "at_value", "merge", "pieces", "NurbsSurface::origin", "NurbsSurface::over_pieces", "NurbsSurface::parts", "NurbsSurface::piece_less",
+    "add", "at_value", "merge", "next", "pieces", "NurbsSurface::origin", "NurbsSurface::over_pieces", "NurbsSurface::parts", "NurbsSurface::piece_less",
     "NurbsSurface::point_less", "NurbsSurface::point_over", "NurbsSurface::point_piece",
 )
 SURFACE = ("copies_met", "degree", "domain", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "points", "turns_to", "weighted_points", "weights")
@@ -31,9 +31,9 @@ UNIT = Unit(
     # - Weights that are finite and above 0: `check_weights` in the two.
     # `from_valid_parts` and `set_point` are only for the crate, and they check nothing: their callers must give the same.
     structs={("lib", "NurbsSurface"): "surface", ("lib", "Rational"): "surface"},
-    helpers={
-        ("lib", "fn next"): "the closure `next` of `merge`, with the same body. Its parameter `&dyn Fn(usize) -> bool` has no contract in Rattle. Thus the"
-        " function has a type for `on`, and it gets `had` and `compared` as arguments",
+    lifted={
+        ("eval_over", "merge", "next"): "fn next<T: Ranged, C: FnMut(), F: Fn(usize) -> bool>(had: &mut Peekable<IntoIter<(usize, T)>>, compared: &mut C, on: F)"
+        " -> Option<(usize, T)>",
     },
     enums={("lib", "ParamAxis"): "surface"},
     consts={("lib", "MOST_COPIES"): "surface", ("lib", "FULL"): "eval_over", ("lib", "SMALL"): "eval_over"},
@@ -89,7 +89,7 @@ UNIT = Unit(
     },
     fixed={},
     heads={
-        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use basis_over::{about, basis_at, join, moved, tensor}; use extents::Extent2d; use interval::Ring;'
+        "lib": '#![targets("x86_64-linux")] use core::num::MaybeNan; use core::num::casts::FloatCast; use std::iter::Peekable; use std::marker::Unconditional; use std::vec::IntoIter; use basis_over::{about, basis_at, join, moved, tensor}; use extents::Extent2d; use interval::Ring;'
         " use knots::{Approach, KnotVector}; use nurbs_net::Net; use ranges::{FloatTests, ParamDomain}; use trig::Ranged; type Real = MaybeNan<f64>; impl<const D: usize> NurbsSurface<D> {}"
     },
     # Each function of `eval_over.rs` that a point needs has a copy. `parts` has a proof for `Ivl` in `specs/Promise.antt` and `specs/Every.antt`.
