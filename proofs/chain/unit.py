@@ -38,7 +38,7 @@ UNIT = Unit(
             "Point3": "scx_num::vector3d",
             "UnitVec3": "scx_num::vector3d",
             "Vec3": "scx_num::vector3d",
-            "union_find": "scx_num",
+            "union_find": "scx_base",
         }
     },
     fixed={

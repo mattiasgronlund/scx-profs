@@ -812,23 +812,145 @@ impl PseudoBox {
         self.face_normal_separates(other, limit) || other.face_normal_separates(self, limit)
     }
 
-    // True exactly when the two projections succeed and `are_disjoint` is true for them. `apart` and `no_common`: the promises of
-    // `are_disjoint` hold for the two projected boxes, and no condition is necessary. The exact projections of the two boxes can
-    // have a common point: for two segments that cross at the origin and the plane point (4e4, -3e4, 0), the result can be `true`.
-    // `shadows` gives the condition that excludes this: the exact projections are near the projected boxes, within 4/5 of the limit.
-    // For a parallel or a perspective projection, it is sufficient to know this for the 8 corners (`straight_near`).
+    // True exactly when the rounded gap between the spans along `n` passes the test for the limit.
+    #[total]
+    fn apart_along(&self, other: &Self, n: Vec3, limit: Real) -> bool
+        ensures { result ≡ specs.apart_along self.now other.now n limit }
+    {
+        let (lo, hi) = self.span_along(n);
+        let (other_lo, other_hi) = other.span_along(n);
+        is_clear((other_lo - hi).max(lo - other_hi), n, limit)
+    }
+
+    // The rounded ends of `n · (x - eye)` over the points `x` of the box.
+    #[total]
+    fn span_from(&self, eye: Point3, n: Vec3) -> (Real, Real)
+        ensures { result ≡ specs.span_from self.now eye n }
+    {
+        let at = n.dot(eye.to_vec());
+        let (lo, hi) = self.span_along(n);
+        (lo - at, hi - at)
+    }
+
+    // `Some(true)` or `Some(false)` exactly when the rounded span is clear of 0 on that side.
+    #[total]
+    fn side_of(&self, eye: Point3, n: Vec3, limit: Real) -> Option<bool>
+        ensures { result ≡ specs.side_of self.now eye n limit }
+    {
+        let (lo, hi) = self.span_from(eye, n);
+        if is_clear(lo, n, limit) {
+            Some(true)
+        } else if is_clear(-hi, n, limit) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    // True exactly when one of the 12 planes through the eye and an edge of this box passes the test.
+    #[total]
+    fn edge_separates(
+        &self,
+        other: &Self,
+        eye: Point3,
+        normal: Vec3,
+        facing: bool,
+        limit: Real,
+    ) -> bool
+        ensures { result ≡ specs.edge_separates self.now other.now eye normal facing limit }
+    {
+        let [b0, b1, b2] = self.basis.vectors;
+        let [r0, r1, r2, r3, r4, r5, _, r7] =
+            self.corners().map(|c| -> Vec3 ensures { result ≡ specs.gap c eye.now } { c - eye });
+        // the ends of `other` nearest to and farthest from the plane through the eye across `n`
+        let ends = |n: Vec3| -> (Real, Real) ensures { result ≡ specs.near_far other.now eye.now n } {
+            let (lo, hi) = other.span_from(eye, n);
+            if lo > 0.0 { (lo, hi) } else { (hi, lo) }
+        };
+        let (_, depth) = ends(normal);
+        [
+            (r0, b0),
+            (r3, b0),
+            (r4, b0),
+            (r7, b0),
+            (r0, b1),
+            (r1, b1),
+            (r4, b1),
+            (r5, b1),
+            (r0, b2),
+            (r1, b2),
+            (r2, b2),
+            (r3, b2),
+        ]
+        .into_iter()
+        .any(|q|
+            ensures {
+                result ≡ specs.edge_splits self.now other.now eye.now (specs.near_far ends.now.other.now ends.now.eye.now) normal.now depth.now
+                  facing.now limit.now q
+            }
+        {
+            let (r, b) = q;
+            let n = r.cross(b);
+            let (gap, end) = ends(n);
+            // The two ends have one sign if the plane does not cut `other`. It touches this
+            // box. In the image, half of the gap comes on each side of the turned plane.
+            gap * end > 0.0 && {
+                let n = n - normal * (HALF * gap / depth);
+                match (self.side_of(eye, n, limit), other.side_of(eye, n, limit)) {
+                    (Some(s), Some(t)) => (s == t) != facing,
+                    _ => false,
+                }
+            }
+        })
+    }
+
+    // The exact formula of the tests. `images`: after `true`, no point is the exact image of a point of `self` and of a point of
+    // `other`. This is for all points of the two exact boxes, not only for the corners, and for the exact values of the normal, of the
+    // eye and of the view point. `specs.Sound` is true for each box that this crate makes. `specs.UnitView` is a condition only on the
+    // normal of a parallel projection: the square of its length is 1 within 2^-49, as `Vec3::normalized` makes it. There is no
+    // condition on the sizes: the limit covers the rounding for all finite numbers, and the result is `false` for the other numbers.
+    // For a rotation, `specs.IsImage` says only that a point and its image have the same height along the axis. This is true for a
+    // turn about the axis into a half plane, and also for a linear projection to the plane of `axis` and `x_axis`.
     #[total]
     pub fn are_project_disjoint(&self, other: &Self, proj: &Projection) -> bool
-        ensures { result ≡ specs.both_disjoint (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
-        ensures no_common { result ≡ true → specs.NoCommon (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
-        ensures apart { result ≡ true → specs.BothClear (specs.projected self.now proj.now) (specs.projected other.now proj.now) }
-        ensures shadows {
-            result ≡ true → specs.ShadowsApart self.now other.now (specs.projected self.now proj.now) (specs.projected other.now proj.now)
+        ensures { result ≡ specs.sights_apart self.now other.now proj.now }
+        ensures images {
+            result ≡ true → specs.Sound self.now → specs.Sound other.now → specs.UnitView proj.now
+            → specs.ImagesApart self.now other.now proj.now
         }
     {
-        match (self.project_to_plane(proj), other.project_to_plane(proj)) {
-            (Ok(this), Ok(that)) => this.are_disjoint(&that),
-            _ => false,
+        let reach = self.reach() + other.reach();
+        // 64 u = 32 EPSILON; upstream's limit applies where it is larger
+        let limit = |size: Real| -> Real ensures { result ≡ specs.sight_limit size } {
+            EFF_ZERO.max(THIRTY_TWO * EPSILON * size)
+        };
+        match *proj {
+            Projection::Parallel { normal, .. } => {
+                let [a0, a1, a2] = self.basis.vectors;
+                let [b0, b1, b2] = other.basis.vectors;
+                [a0, a1, a2, b0, b1, b2].into_iter().any(|b|
+                    ensures { result ≡ specs.apart_along self.now other.now (specs.cross normal.now.field-0 b) (specs.sight_limit reach.now) }
+                {
+                    self.apart_along(other, normal.cross(b), limit(reach))
+                })
+            }
+            Projection::Perspective { point, normal, eye } => {
+                let to_plane = point - eye;
+                let depth = normal.dot(to_plane).abs();
+                let seen = is_clear(depth, *normal, limit(to_plane.max_dimension()));
+                let limit = limit(reach + eye.max_dimension());
+                match (
+                    self.side_of(eye, *normal, limit),
+                    other.side_of(eye, *normal, limit),
+                ) {
+                    (Some(s), Some(t)) if seen => {
+                        self.edge_separates(other, eye, *normal, s == t, limit)
+                            || other.edge_separates(self, eye, *normal, s == t, limit)
+                    }
+                    _ => false,
+                }
+            }
+            Projection::Rotation { axis, .. } => self.apart_along(other, *axis, limit(reach)),
         }
     }
 
@@ -1164,6 +1286,14 @@ impl PseudoBox {
         }
         Extent3d::hull(self.corners())
     }
+}
+
+// True exactly when `gap` is finite and not below the limit times the largest field of `n`, or 1.
+#[total]
+fn is_clear(gap: Real, n: Vec3, limit: Real) -> bool
+    ensures { result ≡ specs.is_clear gap n limit }
+{
+    gap < INFINITY && gap >= limit * n.max_dimension().max(ONE)
 }
 
 #[total]

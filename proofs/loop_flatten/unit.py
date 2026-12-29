@@ -20,7 +20,7 @@ UNIT = Unit(
     imports={
         "loop_flatten": {
             "HashMap": "std::collections",
-            "FixedState": "scx_num::hash",
+            "FixedState": "scx_base::hash",
             "Point3": "scx_num::vector3d",
             "Vec3": "scx_num::vector3d",
         }

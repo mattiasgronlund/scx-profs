@@ -1,0 +1,232 @@
+-- The ball of `smallest`, for finite points of a size of at most 2 ^ 200: its parts are finite, no float distance of a
+-- point is above the radius, and the radius is at most twice the radius of each exact ball that holds the points.
+mod BallFrame where
+
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.geom.crate.proofs.BallFarthest use farthest2_fine, size_not_low, smaller_radius, square_of, zero_square
+from Rattle.geom.crate.proofs.BallNear use after, distance_facts, exact_apart, float_from
+from Rattle.geom.crate.proofs.BallScaleNumbers use AllLow, InSize, IsLow, Upto, all_low, encloses_numbers, greatest_val, low_and, low_swapped, number_fin, sub_upto
+from Rattle.geom.crate.proofs.BallScaleRest use AllFinite, IsRadius, Under, finite_square, reach, zero_radius
+from Rattle.geom.crate.proofs.BallSpace use parts_length, sum3, sum_length
+from Rattle.geom.specs use AtNumbers, AllIn, EachPoint, IsEnclosing, distance, farthest, distance2, farthest2, largest_from, smaller_about, square, with_center
+from Rattle.geom.specs.Lemmas.FloatSigns use holds
+from Rattle.geom.specs.Lemmas.Nils use nil_distance, nil_gap, nil_square, nil_sum
+from Rattle.geom.types use ball-Ball as Ball
+from Rattle.vectors.specs use FiniteP, gap, length_squared, zero
+from Rattle.vectors.specs.Lemmas.Limits use square_fits
+from Rattle.vectors.types use Point3
+from RattleFloats.Ieee use Float, fin, inf, le, nan
+from RattleFloats.Proofs.FloatOps use le_iff, val-zero
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Some
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Signs use IsSize, huge, sized
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use abs, nat, ℚ, ℚ_set, 𝟘, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_dec, ≤_prop
+use reals.Solver.Order as Ord
+from std.Bool use Bool, Bool-set, cond, false, false≢true, true
+from std.List use List, Perm, Permᴰ, [], foldr, ◌∷◌
+use std.List.Perm
+from std.List.Perm use foldr-eq
+use std.List.Permᴰ
+from std.Logic use inl, inr, ∥∥₁_elim
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Each point of a list
+
+pub each_move : {P : Point3 Float → Type 0} {xs ys : List (Point3 Float)} → Permᴰ xs ys → EachPoint P xs → EachPoint P ys
+each_move Permᴰ.nil _ = tt
+each_move {P} (Permᴰ.cons e rest) (one, more) = (subst P e one, each_move rest more)
+each_move {P} (Permᴰ.swap down up) (one, (two, more)) = (subst P up two, (subst P down one, more))
+each_move (Permᴰ.trans one other) all = each_move other (each_move one all)
+
+each_prop : {P : Point3 Float → Type 0} → ((p : Point3 Float) → IsProp (P p)) → (ps : List (Point3 Float)) → IsProp (EachPoint P ps)
+each_prop one [] = hlevel
+each_prop one (p ∷ ps) = hlevel (one p, each_prop one ps)
+
+pub each_moved : {P : Point3 Float → Type 0} → ((p : Point3 Float) → IsProp (P p)) → (xs ys : List (Point3 Float)) → Perm xs ys → EachPoint P xs → EachPoint P ys
+each_moved one xs ys moved all = ∥∥₁_elim moved (each_prop one ys) λ d. each_move d all
+
+pub each_map : {P R : Point3 Float → Type 0} → ((p : Point3 Float) → P p → R p) → (ps : List (Point3 Float)) → EachPoint P ps → EachPoint R ps
+each_map one [] _ = tt
+each_map one (p ∷ ps) (here, rest) = (one p here, each_map one ps rest)
+
+pub each_both : {P R : Point3 Float → Type 0} → (ps : List (Point3 Float)) → EachPoint P ps → EachPoint R ps → EachPoint (λ p. P p × R p) ps
+each_both [] _ _ = tt
+each_both (p ∷ ps) (a, one) (b, two) = ((a, b), each_both ps one two)
+
+-- ---- The parts of the ball
+
+-- No float distance is above the radius
+abbrev pub IsNear : Ball → Point3 Float → Type 0
+IsNear b p = IsFinite (length_squared (gap p b.center)) × (val (distance p b.center) ≤ val b.radius)
+
+-- Each coordinate is 0
+abbrev pub IsNil : Point3 Float → Type 0
+IsNil p = (val p.x ≡ 𝟘) × (val p.y ≡ 𝟘) × (val p.z ≡ 𝟘)
+
+pub record Framed (ps : List (Point3 Float)) (b : Ball) : Type 0 where
+  pub center : FiniteP b.center
+  pub radius : IsRadius b.radius
+  pub finite : IsFinite b.radius
+  pub up : 𝟘 ≤ val b.radius
+  pub near : EachPoint (IsNear b) ps
+  -- For points that are all 0
+  pub nil : EachPoint IsNil ps → IsNil b.center × (val b.radius ≡ 𝟘)
+  -- The radius is at most twice as large as it must be
+  pub twice : (x : ℚ) → (y : ℚ) → (z : ℚ) → (r : ℚ) → 𝟘 ≤ r → AllIn x y z r ps → val b.radius ≤ after (nat 2 Q.* r)
+
+-- ---- The radius about the first point
+
+abbrev IsUnder : Point3 Float → ℚ → Point3 Float → Type 0
+IsUnder c m p = IsFinite (distance p c) × (val (distance p c) ≤ m)
+
+farthest_most : (c : Point3 Float) (m : ℚ) (far : Float) (ps : List (Point3 Float)) → IsFinite far → val far ≤ m → EachPoint (IsUnder c m) ps
+    → IsFinite (farthest c far ps) × (val (farthest c far ps) ≤ m)
+farthest_most c m far [] F most _ = (F, most)
+farthest_most c m far (p ∷ ps) F most ((D, under), rest) =
+    let (G, _, _, both) = greatest_val far (distance p c) F D in
+    farthest_most c m (greatest far (distance p c)) ps G (both m most under) rest
+
+-- The distances of two low points
+low_gap : (p q : Point3 Float) → IsLow p → IsLow q → IsFinite (length_squared (gap p q))
+unfolding IsLow InSize Upto
+low_gap p q (px, py, pz) (qx, qy, qz) =
+    let wide : nat (2 ^ 201) ≤ nat (2 ^ 509) = lin (//_nonneg 1 1) (reify atom) unfold follows in tt in
+    let (X, x) = sub_upto 200 p.x q.x omega px qx in
+    let (Y, y) = sub_upto 200 p.y q.y omega py qy in
+    let (Z, z) = sub_upto 200 p.z q.z omega pz qz in
+    square_fits (gap p q) (X, Y, Z) (lin (x & wide) (reify atom) unfold follows in tt, lin (y & wide) (reify atom) unfold follows in tt, lin (z & wide) (reify atom) unfold follows in tt)
+
+low_distance : (c p : Point3 Float) → IsLow c → IsLow p → IsUnder c (nat (2 ^ 203)) p
+unfolding IsLow InSize Upto
+low_distance c p lc lp =
+    let G = low_gap p c lp lc in
+    let ((cx, x), (cy, y), (cz, z)) = lc in
+    let ((px, u), (py, v), (pz, w)) = lp in
+    let part : (a b : ℚ) → abs a ≤ nat (2 ^ 200) → abs b ≤ nat (2 ^ 200) → abs (a Q.- b) ≤ nat (2 ^ 201) = λ a b one two.
+      Ord.abs-≤ ℚ_algebra _ _ (lin (one & two & Ord.≤-abs ℚ_algebra a & Ord.neg-≤-abs ℚ_algebra b) (reify atom) unfold follows in tt)
+        (lin (one & two & Ord.neg-≤-abs ℚ_algebra a & Ord.≤-abs ℚ_algebra b) (reify atom) unfold follows in tt) in
+    let far : exact_apart p c ≤ square (7 // 4 Q.* nat (2 ^ 201)) = parts_length _ _ _ _ (part _ _ u x) (part _ _ v y) (part _ _ w z) in
+    let (_, D, _, _, _) = distance_facts p c G in
+    (D, lin (float_from p c _ G (lin (//_nonneg 1 1) (reify atom) unfold follows in tt) far) (reify atom) unfold follows in tt)
+
+low_distances : (c : Point3 Float) (ps : List (Point3 Float)) → IsLow c → AllLow ps → EachPoint (IsUnder c (nat (2 ^ 203))) ps
+low_distances c [] _ _ = tt
+low_distances c (p ∷ ps) lc (here, rest) = (low_distance c p lc here, low_distances c ps lc rest)
+
+-- Two points in an exact ball are at most twice its radius apart
+twice_apart : (p q : Point3 Float) (x y z r : ℚ) → 𝟘 ≤ r → EachPoint (λ p. square (val p.x Q.- x) Q.+ square (val p.y Q.- y) Q.+ square (val p.z Q.- z) ≤ square r) (p ∷ q ∷ [])
+    → exact_apart p q ≤ square (nat 2 Q.* r)
+twice_apart p q x y z r up (one, (two, _)) =
+    let back : sum3 (x Q.- val q.x) (y Q.- val q.y) (z Q.- val q.z) ≤ square r = lin two (reify atom) unfold follows in tt in
+    lin (sum_length _ _ _ _ _ _ r r up up one back) (reify atom) unfold follows in tt
+
+twice_distances : (c : Point3 Float) (ps : List (Point3 Float)) (x y z r : ℚ) → 𝟘 ≤ r → IsLow c → AllLow ps → AllIn x y z r (c ∷ []) → AllIn x y z r ps
+    → EachPoint (IsUnder c (after (nat 2 Q.* r))) ps
+twice_distances c [] x y z r up lc _ _ _ = tt
+twice_distances c (p ∷ ps) x y z r up lc (lp, low) (first, _) (here, all) =
+    let G = low_gap p c lp lc in
+    let (_, D, _, _, _) = distance_facts p c G in
+    ((D, float_from p c (nat 2 Q.* r) G (lin up (reify atom) unfold follows in tt) (twice_apart p c x y z r up (here, (first, tt)))),
+      twice_distances c ps x y z r up lc low (first, tt) all)
+
+-- ---- The ball
+
+zero_val : val zero ≡ 𝟘
+zero_val = val-zero false (pos 0)
+
+-- The points of a list whose distances are not above a finite radius
+each_near : (b : Ball) (ps : List (Point3 Float)) → AtNumbers b.center → IsFinite b.radius → AllFinite ps → Under b.center b.radius ps → EachPoint (IsNear b) ps
+each_near b [] _ _ _ _ = tt
+each_near b (p ∷ ps) at R (fine, all) (here, rest) =
+    let G = finite_square p b.center b.radius fine at R here in
+    let (_, D, _, _, _) = distance_facts p b.center G in
+    ((G, (le_iff (distance p b.center) b.radius D R).0 (holds _ here)), each_near b ps at R all rest)
+
+abbrev IsMade : Ball → List (Point3 Float) → Type 0
+IsMade b ps = AtNumbers b.center × IsRadius b.radius × Under b.center b.radius ps
+
+made_at : (c : Point3 Float) (ps : List (Point3 Float)) → AtNumbers c → AllFinite ps → IsMade (with_center c ps) ps
+made_at c ps at all = let (r, _, under) = reach c zero ps at all zero_radius in (at, r, under)
+
+-- The one with the smaller radius, if the first one has a finite radius
+smaller : (a c : Point3 Float) (ps : List (Point3 Float)) → IsMade (with_center a ps) ps → IsMade (with_center c ps) ps → IsFinite (with_center a ps).radius
+    → IsMade (smaller_about a c ps) ps × IsFinite (smaller_about a c ps).radius × (val (smaller_about a c ps).radius ≤ val (with_center a ps).radius)
+smaller a c ps one two A = go (le (farthest2 a ps) (farthest2 c ps)) refl
+  where
+    below : (x y : Float) → IsFinite x → IsSize y → le y x ≡ true → IsFinite y × (val y ≤ val x)
+    below (fin _ _ _) _ _ huge never = absurd (false≢true never)
+    below (inf _) _ never huge _ = absurd never
+    below (nan _ _ _) _ never huge _ = absurd never
+    below x y X (sized m e) order = (tt, (le_iff y x tt X).0 (holds _ order))
+    go : (t : Bool) → le (farthest2 a ps) (farthest2 c ps) ≡ t
+        → let b = cond t (with_center a ps) (with_center c ps) in IsMade b ps × IsFinite b.radius × (val b.radius ≤ val (with_center a ps).radius)
+    go true _ = (one, A, Ord.≤_refl ℚ_algebra _)
+    go false is = let (B, h) = below (with_center a ps).radius (with_center c ps).radius A two.1.0 (smaller_radius a c ps is) in (two, B, h)
+
+-- ---- Points that are all 0
+
+-- Then the ball about the first point is the one of radius 0
+nil_far : (c : Point3 Float) (far : Float) (ps : List (Point3 Float)) → far ≡ zero → FiniteP c → IsNil c → AllLow ps → EachPoint IsNil ps → farthest c far ps ≡ zero
+unfolding IsLow InSize Upto
+nil_far c far [] is _ _ _ _ = is
+nil_far c far (p ∷ ps) is (X, Y, Z) (x, y, z) (((px, _), (py, _), (pz, _)), low) ((u, v, w), rest) =
+    let none = nil_distance p c (nil_gap p.x c.x px X (u ∙ sym x)) (nil_gap p.y c.y py Y (v ∙ sym y)) (nil_gap p.z c.z pz Z (w ∙ sym z)) in
+    nil_far c (greatest far (distance p c)) ps (ap₂ greatest is none ∙ refl) (X, Y, Z) (x, y, z) low rest
+
+nil_far2 : (c : Point3 Float) (far : Float) (ps : List (Point3 Float)) → far ≡ zero → FiniteP c → IsNil c → AllLow ps → EachPoint IsNil ps
+    → largest_from (λ p. distance2 p c) far ps ≡ zero
+unfolding IsLow InSize Upto
+nil_far2 c far [] is _ _ _ _ = is
+nil_far2 c far (p ∷ ps) is (X, Y, Z) (x, y, z) (((px, _), (py, _), (pz, _)), low) ((u, v, w), rest) =
+    let none = zero_square (distance2 p c) (square_of (gap p c))
+      (nil_sum _ _ (nil_sum _ _ (nil_square _ (nil_gap p.x c.x px X (u ∙ sym x))) (nil_square _ (nil_gap p.y c.y py Y (v ∙ sym y)))) (nil_square _ (nil_gap p.z c.z pz Z (w ∙ sym z)))) in
+    nil_far2 c (greatest far (distance2 p c)) ps (ap₂ greatest is none ∙ refl) (X, Y, Z) (x, y, z) low rest
+
+nil_prop : (p : Point3 Float) → IsProp (IsNil p)
+nil_prop p = hlevel (ℚ_set (val p.x) 𝟘, ℚ_set (val p.y) 𝟘, ℚ_set (val p.z) 𝟘)
+
+finite_prop : (a : Float) → IsProp (IsFinite a)
+finite_prop (fin _ _ _) = hlevel
+finite_prop _ = hlevel
+
+-- ---- The ball of `smallest`
+
+pub framed : (ps : List (Point3 Float)) (b : Ball) → foldr low_and true ps ≡ true → IsEnclosing ps (Some b) → Framed ps b
+unfolding IsLow InSize Upto
+framed ps b low (first, rest, moved, loops, made, is) =
+    let order = first ∷ rest in
+    let about = with_center first order in
+    let other = with_center loops.center order in
+    let (fine, lows) = all_low order (foldr-eq Bool-set low_and low_swapped moved true ∙ low) in
+    let ((X, x), (Y, y), (Z, z)) = lows.0 in
+    let one = made_at first order (number_fin _ X, number_fin _ Y, number_fin _ Z) fine in
+    let two = made_at loops.center order (encloses_numbers order loops lows made) fine in
+    let far = farthest_most first (nat (2 ^ 203)) zero order tt (lin (zero_val & //_nonneg 1 1) (reify atom) unfold follows in tt) (low_distances first order lows.0 lows) in
+    let (M, R, less) = smaller first loops.center order one two far.0 in
+    let c = smaller_about first loops.center order in
+    let near = each_near c order M.0 R fine M.2 in
+    let (_, D, d0, _, _) = distance_facts first c.center near.0.0 in
+    subst (Framed ps) (sym is) record {
+      center = (distance_facts first c.center near.0.0).0.1;
+      radius = M.1;
+      finite = R;
+      up = lin (d0 & near.0.1) (reify atom) unfold follows in tt;
+      near = each_moved (λ p. hlevel (finite_prop (length_squared (gap p c.center)), ≤_prop (val (distance p c.center)) (val c.radius))) order ps moved near;
+      nil = λ all.
+        let back = each_moved nil_prop ps order (Perm.symm moved) all in
+        let none : about.radius ≡ zero = nil_far first zero order refl (X, Y, Z) back.0 lows back in
+        let none2 : farthest2 first order ≡ zero = nil_far2 first zero order refl (X, Y, Z) back.0 lows back in
+        let same : c ≡ about = ap (λ t. cond t about other)
+          (ap (λ r. le r (farthest2 loops.center order)) none2 ∙ size_not_low (farthest2 loops.center order) (farthest2_fine loops.center order).0) in
+        (subst (λ b. IsNil b.center) (sym same) back.0, ap (λ b. val b.radius) same ∙ ap val none ∙ zero_val);
+      twice = λ x y z r up all.
+        let back = each_moved (λ p. ≤_prop _ _) ps order (Perm.symm moved) all in
+        let most = farthest_most first (after (nat 2 Q.* r)) zero order tt (lin (zero_val & up) (reify atom) unfold follows in tt)
+          (twice_distances first order x y z r up lows.0 lows (back.0, tt) back) in
+        lin (less & most.1) (reify atom) unfold follows in tt
+    }
