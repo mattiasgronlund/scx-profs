@@ -234,7 +234,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     function: then `units.py` fixes its text.
 108. At the start of a Rust body, `const { assert!(..) };` has no effect: the compiler evaluates it, and a program that it refuses does not run.
 109. `let x: T = E;` is `let x = E;`, also for a pattern `(a, b)`, where `T` only has `f64`, `bool`, `Vec`, tuples and arrays. `E` then has the
-    type `T` without that help: when `T` is `[X; N]` and `E` writes lists, one list has `N` items, it has no function of `GUESSED`, no `new` and no `None`, and the Rust file has no `f32`.
+    type `T` without that help: when `T` has an array, `E` writes it with the same number of items, also in
+    the two branches of an `if`. When `T` is `Vec<X>`, `E` is `vec![F; n]`, where `F` is a float literal or an array of them, and has the type `X`. `E` has no function of `GUESSED`, no `new`, `with_capacity`, `None` or empty list, and the Rust file has no `f32`.
 110. `let mut l = X; for p in I { let Some(q) = l.next() else { break }; B }` is `for (p, q) in I.zip(X) { B }`, where `I` ends with
     `.iter()` or `.iter_mut()`, `l` has no other use, and `X` and `I` have no closure, `?` or macro. `zip` also asks `I` first, and then `X`.
     `X` can be `v.into_iter()` for `v`: `zip` calls that function. The rest of `X` can live longer in Rattle, which has no effect
@@ -4305,6 +4306,27 @@ def is_kind(t):
     return is_kind(x[0]) and (len(x) == 1 or len(x) == 2 and len(x[1]) == 1 and x[1][0][0] == "i")
 
 
+def writes(value, kind):
+    """Whether `value` writes each array of the type `kind`, also in the two branches of an `if`, or `vec![E; n]`. The type can decide what a call gives."""
+    if P["["] not in kind and word("Vec") not in kind:
+        return True
+    if kind[0] == word("Vec"):
+        parts = split(value[3:-1], P[";"]) if starts(value, 0, "vec![") and end(value, 2) == len(value) else []
+        return len(parts) == 2 and shape(parts[0]) == kind[2:-1]
+    if kind[0] != P["["] or kind[-2][0] != "i" or kind[-3] != P[";"] or not value:
+        return False
+    if value[0] == word("if"):
+        k = find(value, (P["{"],), 0)
+        j = end(value, k)
+        return starts(value, j, "else {") and end(value, j + 1) == len(value) and writes(value[k + 1 : j - 1], kind) and writes(value[j + 2 : -1], kind)
+    if value[0] != P["["] or end(value, 0) != len(value):
+        return False
+    if value[-3] == P[";"]:
+        return value[-2] == kind[-2] and writes(value[1:-3], kind[1:-3])
+    parts = [x for x in split(value[1:-1], P[","]) if x]
+    return len(parts) == kind[-2][1] and all(writes(x, kind[1:-3]) for x in parts)
+
+
 def of_floats(ts, i):  # rule 109
     """`let x: T = E;` is `let x = E;`, where `T` only has `f64`, `bool`, `Vec`, tuples and arrays."""
     n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
@@ -4321,16 +4343,14 @@ def of_floats(ts, i):  # rule 109
     marks = [*toks("()[],;<>"), word("f64"), word("bool"), word("Vec")]
     if not all(t in marks or t[0] == "i" for t in kind) or not {word("f64"), word("bool")} & {*kind}:
         return None
-    if not is_kind(kind) or any(t in (word("new"), word("None")) or guessed(value, m) for m, t in enumerate(value)):
+    if not is_kind(kind) or any(t in (word("new"), word("with_capacity"), word("None")) or guessed(value, m) for m, t in enumerate(value)):
         return None
     if value and shape(value) not in (None, kind):  # rule 80
         return None
     if names and (kind[0] != P["("] or len(split(kind[1:-1], P[","])) != len(split(names, P[","]))):
         return None
-    if kind[0] == P["["] and kind[-2][0] == "i":  # The lists that `value` writes: one of them has this number of items.
-        lists = [split(value[m + 1 : end(value, m) - 1], P[","]) for m, t in enumerate(value) if t == P["["] and not has_operand(value, m)]
-        if lists and kind[-2][1] not in [x[0][-1][1] if x[0][-2:-1] == [P[";"]] else len([y for y in x if y]) for x in lists]:
-            return None
+    if any(value[m : m + 2] == toks("[]") for m in range(len(value))) or not writes(value, kind):  # Else the type can decide what `value` is.
+        return None
     return ts[i:n], j
 
 
@@ -8882,11 +8902,18 @@ def last_index(ts, t):
 
 
 def no_effect(kind, ts, lo, hi):
-    """For a generic unit: the last comma of a list outside a body, and the `pub` of a field."""
+    """For a generic unit: the tokens that change no value. No other form of such a token gives another text that compiles.
+
+    They are the last comma of a list, the `pub` or `pub(..)` of a field, the `'static` of the type of a constant, and the name of the level of a trait.
+    """
     if kind in ("struct", "enum"):
-        return {i for i in range(lo, hi) if ts[i] == word("pub") or ts[i] == P[","] and (ts[i + 1] in CLOSE.values() or ts[i + 1] == word("ghost"))}
+        out = {i for i in range(lo, hi) if ts[i] == word("pub") or ts[i] == P[","] and (ts[i + 1] in CLOSE.values() or ts[i + 1] == word("ghost"))}
+        return out | {i + 2 for i in range(lo, hi - 3) if starts(list(ts[i : i + 4]), 0, "pub(") and ts[i + 2] in map(word, ("crate", "super")) and ts[i + 3] == P[")"]}
+    if kind == "const":
+        return {lo + 4} if starts(list(ts[lo + 2 : lo + 5]), 0, ": &'static") else set()
     if kind in ("trait", "impl for"):  # The span ends before the body: the last comma after `where`.
-        return {hi - 1} if ts[hi - 1] == P[","] and ts[hi] == P["{"] else set()
+        out = {hi - 1} if ts[hi - 1] == P[","] and ts[hi] == P["{"] else set()
+        return out | {i + 2 for i in range(lo, hi - 3) if kind == "trait" and starts(list(ts[i : i + 2]), 0, "<level") and ts[i + 3] in (P[","], ("p", ">"))}  # rule 92
     if kind not in ("fn", "signature"):
         return set()
     out, i = set(), lo
@@ -8908,7 +8935,61 @@ def no_effect(kind, ts, lo, hi):
     out |= {lo + n for n in range(len(head)) if head[n] == P["&"] and ts_at(head, n - 1) == P[":"] and ts_at(head, n + 1) in lent}  # rule 103
     if kind == "fn" and any(starts(list(ts[i : i + 4]), 0, ": [fn(") for i in range(lo, hi)):  # rule 197
         out |= {i for i in range(lo, hi) if starts(list(ts[i : i + 4]), 0, ",]; for")}
+    out |= {i for i in range(lo, hi - 1) if ts[i] == P[","] and ts[i + 1] == P["}"]}
     return out | {lo + i for i in last_commas(list(ts[lo:hi]))}
+
+
+def lent_term(ts, i):
+    """Is `ts[i]` the `*` of `*a += *b;` or of `|a, b| a + *b)`? Without it, each text that compiles adds the same `f64`: `b` is then `&f64`."""
+    near = list(ts[max(i - 8, 0) : i + 3])
+    k = min(i, 8)
+    if ts[i] != ("p", "*") or ts[i + 1][0] != "id":
+        return False
+    if near[k - 4 : k - 3] == [("p", "*")] and near[k - 2 : k] == toks("+=") and near[k + 2] == P[";"]:
+        return True
+    a, b = near[k - 2], near[k + 1]
+    return k >= 7 and near[k - 7 : k + 3] == [BAR, a, P[","], b, BAR, a, ("p", "+"), ("p", "*"), b, P[")"]]
+
+
+def lent_arrays(unit, file, name, ts, lo, hi):  # rule 87
+    """The place of `n` in each parameter `p: [T; n]` of Rattle that is `p: impl IntoIterator<Item = T>` in Rust: the calls decide `n`."""
+    rust = unit.functions.get((file, name))
+    head = signature(list(ts[lo:hi])) if rust else []
+    out = set()
+    for i in range(len(head) - 4):
+        if head[i][0] == "id" and head[i + 1 : i + 3] == [P[":"], P["["]]:
+            j = end(head, i + 2)
+            other = one(unit, rust, "fn", name).ts
+            given = [n for n in range(len(other) - 2) if other[n : n + 2] == [head[i], P[":"]]]
+            lent = given and (starts(other, given[0] + 2, "impl IntoIterator<Item =") or any(starts(other, n, ": IntoIterator<Item =") and other[n - 1] == other[given[0] + 2] for n in range(1, len(other))))
+            if lent and head[j - 3] == P[";"] and head[j - 2][0] == "i":
+                out.add(lo + j - 2)
+    return out
+
+
+def signature(ts):
+    """The tokens before the first contract or the body."""
+    return ts[: next((i for i, t in enumerate(ts) if t == P["{"] or t in CONTRACT), len(ts))]
+
+
+def same_bits(unit, made, file, name, seen=()):
+    """Has the constant `name` the same value in the two texts, or else each constant that uses it? No other text can use it then."""
+    try:
+        if GenericValue(unit, file).constant(name) == GenericValue(made, file).constant(name):
+            return True
+    except Differs:
+        return False
+    if name in seen or any(word(name) in lex(text, unit.generic and f not in unit.plain)[0] for f, text in unit.text.items() if f != file):
+        return False
+    ts = lex(unit.text[file], True)[0]
+    consts = [x for x in items(unit.text[file], file in unit.rattle, True) if x.kind == "const"]
+    users = set()
+    for i in (i for i, t in enumerate(ts) if t == word(name)):
+        found = [x.name for x in consts if x.span[0] <= i < x.span[1]]
+        if not found:
+            return False
+        users |= set(found) - {name}
+    return bool(users) and all(same_bits(unit, made, file, x, (*seen, name)) for x in sorted(users))
 
 
 def changes(unit, used):
@@ -8995,6 +9076,7 @@ def changes(unit, used):
                     j = end(ts, n + 4)
                     skip |= {*range(n + 5, j - 1), *((j,) if ts[j] == P[";"] else ())}
                     n = end(ts, n + 1) + 1
+        counts = lent_arrays(unit, file, name, ts, lo, hi) if unit.generic and kind == "fn" and file in unit.rattle else set()
         for i in range(lo, hi):
             last = {"const": (P["]"], P[")"], P["}"]), "struct": (P["}"],)}.get(kind, ())
             last_comma = ts[i] == P[","] and ts[i + 1] in last  # It has no effect.
@@ -9002,10 +9084,10 @@ def changes(unit, used):
                 continue
             a, b = at[i]
             kind_, value = ts[i][:2]
-            new = [""]
+            new = [] if unit.generic and kind == "fn" and lent_term(ts, i) else [""]
             if kind_ == "id":
                 new.append("other" if value not in ("other", "_other") else "another")  # `_x` can be `x` in a signature.
-            elif kind_ == "i":
+            elif kind_ == "i" and i not in counts:
                 new.append(str(value + 1))
             elif kind_ == "k":
                 new += [f"{value + 1}{ts[i][2]}", f"{value}{'i32' if ts[i][2] != 'i32' else 'u64'}"]
@@ -9015,7 +9097,8 @@ def changes(unit, used):
                 new.append(SWAP[value])
             for n in new:
                 line = text.count("\n", 0, a) + 1
-                yield file, f"{file}:{line}: `{text[a:b]}` -> `{n}`", text[:a] + " " + n + " " + text[b:], name
+                more = repr(2 * real(value) or 1.0) if unit.generic and kind == "const" and kind_ == "f" and n else ""
+                yield file, f"{file}:{line}: `{text[a:b]}` -> `{n}`", text[:a] + " " + n + " " + text[b:], name, more and text[:a] + " " + more + " " + text[b:]
 
 
 def differs(unit, only, used):
@@ -9033,15 +9116,20 @@ def refused(unit, used, change):
     """Gives the change if [`compare`] accepts it.
 
     The check of the changed item goes first. Its difference is one of the differences of the unit, thus a change that it refuses needs no other check.
+    A float of a constant can change and all values stay the same, because an operation rounds: then the double of the float must be refused.
     """
-    n, (file, what, text, name) = change
+    n, (file, what, text, name, more) = change
     made = unit.changed(file, text)
     short = differs(made, name, used)
     if short and n % BOTH:
         return None
     if differs(made, "", ()):
         return None
-    return f"{what}: only the short check refuses it" if short else what
+    if short:
+        return f"{what}: only the short check refuses it"
+    if more and same_bits(unit, made, file, name):
+        return f"{what}, and its double" if not differs(unit.changed(file, more), "", ()) else None
+    return what
 
 
 # One small text for each language, with each form of the rules 22 to 34.
@@ -10628,6 +10716,7 @@ LATER_FINE = (
     (109, "lib", ("let far: Real =", "let far =")),
     (109, "later", ("let far =", "let far: f64 =")),
     (109, "lib", ("let ends: [Real; 2] = [a, b];", "let ends = [a, b];")),
+    (109, "*", ("= [a, b]; v[1]", "= if a > b { [a, b] } else { [b, a] }; v[1]")),
     (110, "lib", ("else { break }; *a = b;", "else { break; }; *a = b;")),
     (0, "*", ("pub struct Count { n: usize, done: bool }", "pub struct Count { n: usize, done: bool, summed: u64 }")),
     (111, "later", ("pub struct Count", "#[repr(align(32))] pub struct Count")),
@@ -10824,6 +10913,8 @@ LATER_WRONG = (
     (109, "lib", "let (a, b): (Real, Real) =", "let (a, b): (Real, Real, Real) =", "the bodies"),
     (109, "lib", "let ends: [Real; 2] =", "let ends: [Real; 3] =", "the bodies"),
     (109, "lib", "let ends: [Real; 2] =", "let ends: [Real 2] =", "the bodies"),
+    (109, "*", "= [a, b]; v[1]", "= if a > b { [a, b] } else { [b] }; v[1]", "the bodies"),
+    (109, "*", "= [a, b]; v[1]", "= v.first_chunk().copied().unwrap(); v[1]", "the bodies"),
     (0, "*", "{ c.count(2) +", "{ c.n.count() +", "`count` can be `Held::count`"),
     (0, "*", "{ c.count(2) +", "{ let c = near(1.0); c.count() +", "`count` can be `Held::count`"),
     (0, "*", "{ c.count(2) +", "{ let t = summed; c.count(2) +", "`summed` is"),
@@ -15504,6 +15595,119 @@ def lent_heads():
     return good
 
 
+# The changes that the self-test makes: it leaves out a change only if the change has no effect.
+UNMOVED_RUST = """
+const OP: &str = "unmoved";
+const SMALL: f64 = 277.0 / 14336.0;
+const LIMIT: f64 = 3.0;
+pub(crate) struct Part { pub(crate) low: f64, pub(crate) high: f64 }
+pub trait Rated { fn rated(&self) -> f64; }
+pub fn highest(v: impl IntoIterator<Item = f64>) -> f64 { let mut n = 0.0; for x in v { n = x.max(n); } n }
+pub fn owed(v: &[f64; 2]) -> f64 { let mut debt = [0.0; 2]; for (total, more) in debt.iter_mut().zip(v) { *total += more; } debt[0] * SMALL + LIMIT }
+pub fn pairs(v: &[f64; 2]) -> usize { let mut out: Vec<[f64; 2]> = Vec::with_capacity(1); out.push([v[1], v[0]]); out.len() }
+pub fn part(low: f64) -> Part { Part { low, high: low + 1.0, } }
+"""
+UNMOVED_RATTLE = """use core::num::MaybeNan; type Real = MaybeNan<f64>;
+const OP: &'static str = "unmoved";
+const C277: Real = 277.0;
+const C14336: Real = 14336.0;
+const SMALL: Real = C277 / C14336;
+const LIMIT: Real = 3.0;
+#[derive(Drop)]
+pub(crate) struct Part { pub(crate) low: Real, pub(crate) high: Real }
+pub trait Rated<level m> { ghost says: { Self → Type m }; fn rated(&self) -> Real; }
+#[total]
+pub fn highest(v: [Real; 2]) -> Real { let mut n: Real = 0.0; for x in v { n = x.max(n); } n }
+#[total]
+pub fn owed(v: &[Real; 2]) -> Real { let mut debt: [Real; 2] = [0.0; 2]; for (total, more) in debt.iter_mut().zip(v) { *total += *more; } debt[0] * SMALL + LIMIT }
+#[total]
+pub fn pairs(v: &[Real; 2]) -> usize { let mut out: Vec<[Real; 2]> = Vec::with_capacity(1); out.push([v[1], v[0]]); out.len() }
+#[total]
+pub fn part(low: Real) -> Part { Part { low, high: low + 1.0, } }
+"""
+UNMOVED = Unit(
+    name="unmoved",
+    imports={},
+    fixed={},
+    generic=True,
+    rust={"unmoved": "crates/scx-algo/src/unmoved.rs"},
+    rattle={"lib": "proofs/unmoved/src/lib.rt"},
+    functions={("lib", n): "unmoved" for n in ("highest", "owed", "pairs", "part")},
+    consts={("lib", "OP"): "unmoved"},
+    structs={("lib", "Part"): "unmoved"},
+    traits={("lib", "Rated"): ("unmoved", ("rated",), ())},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    text={"unmoved": UNMOVED_RUST, "lib": UNMOVED_RATTLE},
+)
+
+
+def unmoved():
+    """The self-test refuses each change that it makes, and it leaves out only the changes without an effect: the answer for each change."""
+    global LINKED, CONSTS, STRUCTS
+    before = LINKED, CONSTS, STRUCTS
+    LINKED, CONSTS, STRUCTS = LINKED | linked([UNMOVED]), CONSTS | linked_consts([UNMOVED]), STRUCTS | {"Part"}
+    ALL.append(UNMOVED)
+    try:
+        return of_changes()
+    finally:
+        ALL.remove(UNMOVED)
+        LINKED, CONSTS, STRUCTS = before
+
+
+def of_changes():
+    used = compare(UNMOVED)
+    every = list(changes(UNMOVED, used))
+    good = [refused(UNMOVED, used, (0, x)) is None for x in every]
+    lines = {f: x.split("\n") for f, x in UNMOVED.text.items()}
+
+    def made(text, what):
+        """Is `what` a change of the line that has `text`?"""
+        return any(w.endswith(f": {what}") and text in lines[f][int(w.split(":")[1]) - 1] for f, w, *_ in every)
+
+    out = [
+        ("pub(crate) low: Real", "`crate` -> `other`"),
+        ("pub(crate) low: f64", "`crate` -> ``"),
+        ("&'static str", "`'static` -> ``"),
+        ("trait Rated<level m>", "`m` -> `other`"),
+        ("highest(v: [Real; 2])", "`2` -> `3`"),
+        ("Part { low, high: low + 1.0, }", "`,` -> `;`"),
+    ]
+    still = [
+        ("pub(crate) low: Real", "`low` -> `other`"),
+        ("pub(crate) low: Real", "`Real` -> `other`"),
+        ("&'static str", "`str` -> `other`"),
+        ("trait Rated<level m>", "`rated` -> `other`"),
+        ("highest(v: [Real; 2])", "`Real` -> `other`"),
+        ("owed(v: &[Real; 2])", "`2` -> `3`"),
+        ("*total += *more;", "`*` -> `/`"),
+        ("*total += *more;", "`more` -> `other`"),
+        ("Part { low, high: low + 1.0, }", "`,` -> ``"),
+        ("LIMIT: Real", "`3.0` -> `3.0000000000000004`"),
+        ("out: Vec<[Real; 2]>", "`2` -> `3`"),  # rule 109: the length of the items of an empty list.
+    ]
+    good += [not made(*x) for x in out] + [made(*x) for x in still]
+    stars = [w for f, w, *_ in every if w.endswith(": `*` -> ``") and "*total += *more;" in lines[f][int(w.split(":")[1]) - 1]]
+    commas = [w for f, w, *_ in every if w.endswith(": `,` -> ``") and "high: low + 1.0, }" in lines[f][int(w.split(":")[1]) - 1]]
+    good += [len(stars) == 2, len(commas) == 2]  # Not the `*` of `*more`, and not the last comma of the two texts.
+
+    def bits(old, new, name, unit=UNMOVED):
+        assert unit.text["lib"].count(old) == 1
+        return same_bits(unit, unit.changed("lib", unit.text["lib"].replace(old, new)), "lib", name)
+
+    more = UNMOVED.changed("lib", UNMOVED_RATTLE.replace("* SMALL + LIMIT", "* SMALL + LIMIT * C14336"))
+    good += [
+        bits("= 14336.0", "= 14336.000000000002", "C14336"),  # The quotient has the same bits.
+        not bits("= 277.0", "= 277.00000000000006", "C277"),  # It has not.
+        not bits("= 14336.0", "= 28672.0", "C14336"),
+        not bits("= 3.0", "= 3.0000000000000004", "LIMIT"),  # A function uses it.
+        not bits("= 14336.0", "= 14336.000000000002", "C14336", more),
+        differs(UNMOVED.changed("lib", UNMOVED_RATTLE.replace("= 277.0", "= 277.00000000000006")), "", ()),
+        differs(UNMOVED.changed("lib", UNMOVED_RATTLE.replace("= 14336.0", "= 28672.0")), "", ()),
+        not differs(UNMOVED.changed("lib", UNMOVED_RATTLE.replace("= 14336.0", "= 14336.000000000002")), "", ()),
+    ]
+    return good
+
+
 SQUARED_RUST = """
 use scx_num::binomial::binomials;
 pub struct Grid { n: usize, c: Vec<f64> }
@@ -15636,6 +15840,8 @@ def examples():
     print(f"self-test of the texts in `units.py` for the rules 184 to 189: 4 questions, {methods_[-4:].count(False)} errors")
     methods_ += (heads := lent_heads())
     print(f"self-test of the heads of rule 237: {len(heads)} texts, {heads.count(False)} errors")
+    methods_ += (same := unmoved())
+    print(f"self-test of the changes of the self-test: {len(same)} questions, {same.count(False)} errors")
     methods_ += only_known()
     print(f"self-test of `replaced/known.py`: 14 texts, {methods_[-14:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
@@ -15701,7 +15907,7 @@ def example(rules, unit, fine, wrong):
 def self_test(unit):
     unit = lifted(unit)
     used = compare(unit)
-    alone = [n for n in sorted({name for *_, name in changes(unit, used)}) if differs(unit, n, used)]
+    alone = [n for n in sorted({name for *_, name, _ in changes(unit, used)}) if differs(unit, n, used)]
     if alone:  # Else the short check refuses each change of the item for a reason that is not the change.
         print(f"self-test of {unit.name}: the short check refuses the text without a change: {', '.join(alone)}")
         return False
