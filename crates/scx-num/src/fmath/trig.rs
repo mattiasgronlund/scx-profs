@@ -1,20 +1,23 @@
 // Written for solidcorex. Apache-2.0.
-//! The slow paths of `sin`, `cos`, `sin_cos` and `tan` (the fast ones are in `wave`), and the
-//! kernels of `sind` and `cosd`.
+//! The paths of `sin`, `cos`, `sin_cos` and `tan` for the arguments that their fast paths
+//! (in `wave`) leave: `sin_rare`, `cos_rare`, `sin_cos_rare` and `tan_rare`. They take every
+//! argument. `degrees` uses the two kernels here for `sind` and `cosd`.
 //!
-//! `proofs/fmath_trig_rare` has a copy of all that is here, with a proof: each value that [`sin_if`],
-//! [`cos_if`], [`sin_cos_if`] and [`tan_if`] give is the double nearest to the true value.
-//! `proofs/fmath_trig_last` has the last phase. `proofs/compare.py` keeps the two texts the same.
+//! They follow a version with a proof (research note 70, section 4.3, says where it is), so the
+//! names, the expressions and the order of the operations stay as they are. Each value that
+//! [`sin_if`], [`cos_if`], [`sin_cos_if`] and [`tan_if`] give is the double nearest to the true
+//! value. For the other arguments, the last phase in `accurate` has a proof too.
 //!
 //! Reduction to `x = n pi/2 + y` with `|y| <= pi/4` (a hair over is harmless): below
 //! `2^20` by Cody-Waite with `pi/2` in four pieces (152 bits); above, by Payne-Hanek with
 //! a 192-bit window of the bits of `2/pi` and exact integer products. `y` is a
-//! double-double within `2^-102 |y|` plus `2^-127.3` of the true reduced argument
+//! double-double within `2^-102 |y|` plus `2^-127` of the true reduced argument
 //! (Cody-Waite: the one rounded sum `ae + be - k PIO2_4`, below `2^-52 |y| + 2^-84`, and
 //! the `2^-137` of `k` times `PIO2_4`'s rounding; Payne-Hanek: the fraction truncated to
 //! 128 bits of a quadrant, and the window's end). No double lies closer than `2^-60.89`
 //! to a multiple of `pi/2` (at `6381956970095103 2^797`; Muller, "Elementary Functions",
-//! ch. 11), so `y` is within `2^-66.4 |y|` (the largest seen: `2^-68.2`).
+//! ch. 11). The proof uses only `|y| >= 2^-63`, so `y` is within `2^-63.9 |y|` (the largest
+//! seen: `2^-68.2`).
 //!
 //! Kernels: `y = i/64 + h` with `|h| <= 1/128`; `sin` and `cos` of `i/64` come from a
 //! double-double table, and of `h` from short series.
@@ -164,7 +167,8 @@ fn small_cosine(t2: (f64, f64)) -> (f64, f64) {
 /// `sin(a + t) = sin a + sin a (cos t - 1) + cos a sin t`,
 /// `cos(a + t) = cos a + cos a (cos t - 1) - sin a sin t`.
 ///
-/// Error, relative to `sin y` and `cos y` of the double-double `y`, below `2^-82.6`.
+/// Error, relative to `sin y` and `cos y` of the double-double `y`: the proof has `2^-82.4` for
+/// the sine and `2^-83.5` for the cosine. By hand it is below `2^-82.6` for the two.
 /// With `u = fl(t^2)`, `sin t - t = t^3 (-1/6 + w)` and `cos t - 1 = t^2 (-1/2 + v)`,
 /// `w` and `v` in doubles: both within `2^-51.2` of themselves (four roundings), so
 /// `sin t` within `2^-85.9 |t|` (`|w| <= 2^-20.9`, `t^2/6 <= 2^-16.6`) and `cos t - 1`
@@ -249,10 +253,9 @@ fn round_quadrant(q: u64, y: (f64, f64), pair: (f64, f64)) -> Option<f64> {
     slow(q, y)
 }
 
-/// [`quadrant`] by [`precise`]. The test's radius is
-/// twice the bound: [`precise`]'s `2^-82.6`, with the reduction's `2^-102 |y|` relative
-/// (moving `sin y` and `cos y` by no more, relatively) and `2^-127.3` absolute (by no
-/// more, absolutely).
+/// [`quadrant`] by [`precise`]. The test's radius is nearly twice the bound: [`precise`]'s
+/// `2^-82.4`, with the reduction's `2^-102 |y|` relative (moving `sin y` and `cos y` by no
+/// more, relatively) and `2^-127` absolute (by no more, absolutely).
 #[inline]
 fn slow(q: u64, y: (f64, f64)) -> Option<f64> {
     let p = Precise::new(y);
@@ -262,14 +265,15 @@ fn slow(q: u64, y: (f64, f64)) -> Option<f64> {
 
 /// `2^-81.5`.
 pub(super) const PRECISE_ERR: f64 = 2.9245251020114406e-25;
-/// `2^-126`, over twice the reduction's absolute error.
+/// `2^-126`, twice the reduction's absolute error.
 const RED_ABS: f64 = 1.1754943508222875e-38;
 
 /// Below this, `sin x` rounds to `x` and `cos x` to 1.
 const TINY: f64 = 7.450580596923828e-9; // 2^-27
 
-/// `sin(x)` where the rounding test of `wave::sin` fails, and for the arguments that it does
+/// `sin(x)`, where the rounding test of `wave::sin` fails, and for the arguments that it does
 /// not take.
+#[cold]
 #[inline(never)]
 pub(super) fn sin_rare(x: f64) -> f64 {
     match sin_if(x) {
@@ -292,6 +296,7 @@ fn sin_if(x: f64) -> Option<f64> {
 }
 
 /// `cos(x)`, as `sin(x + pi/2)`, like [`sin_rare`].
+#[cold]
 #[inline(never)]
 pub(super) fn cos_rare(x: f64) -> f64 {
     match cos_if(x) {
@@ -315,9 +320,9 @@ fn cos_if(x: f64) -> Option<f64> {
 
 /// The rounding-test constant for [`fast_sin`] and [`fast_cos`]: `1 + 2^-6`, good for
 /// `eps < 2^-54 (1 - (1 + 2^-53)/(1 + 2^-6)) = 2^-60.02` ([`dd::rounds_to_hi`]). Against
-/// the true value their error is at most `2^-62` for the fast kernel plus the reduction's
-/// `2^-66.4`, so `2^-61.93`: a margin of 3.8 (the largest seen: `2^-65.4`). The test
-/// fails, and the double-double kernel runs, for about 1.5% of arguments in `[-4, 4]`.
+/// the true value their error is at most `2^-61.3` for the fast kernel plus the reduction's
+/// `2^-63.9`. The proof takes `2^-61` for the two: a margin of 1.9 (the largest seen: `2^-65.4`).
+/// The test fails for about 1.5% of arguments in `[-4, 4]`.
 pub(super) const FAST_TEST: f64 = 1.015_625;
 
 /// The table index, the offset and the two short series shared by [`fast_sin`] and
@@ -342,8 +347,8 @@ fn fast_parts(y: (f64, f64)) -> (usize, f64, f64, f64) {
 /// `sin y` as an unevaluated `hi + lo` (`|lo|` near `ulp(hi)/2`), for the reduced `y`,
 /// in doubles but for one exact product:
 /// `sin(a + h) = sin a + cos a h + sin a dc + cos a ds`, with `cos a h` exact and the rest, below
-/// `2^-13.7 |sin y|`, summed plainly. Relative error at most `2^-62`: `2^-64.1` from the eight
-/// roundings of the small terms, `2^-64.9` from `dc` (times `sin a <= 2 |sin y|`), `2^-66.7` from
+/// `2^-13.7 |sin y|`, summed plainly. The proof has a relative error of `2^-61.3`. By hand it is
+/// at most `2^-62`: `2^-64.1` from the eight roundings of the small terms, `2^-64.9` from `dc` (times `sin a <= 2 |sin y|`), `2^-66.7` from
 /// `ds`, `2^-67` from the dropped `sl dc`, and the table's `2^-106`.
 #[inline]
 pub(super) fn fast_sin(y: (f64, f64)) -> (f64, f64) {
@@ -357,8 +362,8 @@ pub(super) fn fast_sin(y: (f64, f64)) -> (f64, f64) {
 }
 
 /// `cos y` as [`fast_sin`] gives `sin y`:
-/// `cos(a + h) = cos a - sin a h + cos a dc - sin a ds`, with `sin a h` exact. Relative error at
-/// most `2^-63`: the small terms are below `2^-14.5 |cos y|` (`cos y >= 0.7`), their six roundings
+/// `cos(a + h) = cos a - sin a h + cos a dc - sin a ds`, with `sin a h` exact. The proof has a
+/// relative error of `2^-62.2`. By hand it is at most `2^-63`: the small terms are below `2^-14.5 |cos y|` (`cos y >= 0.7`), their six roundings
 /// `2^-64.9`, `dc` `2^-65.4`, the rest below `2^-68`.
 #[inline]
 pub(super) fn fast_cos(y: (f64, f64)) -> (f64, f64) {
@@ -371,6 +376,7 @@ pub(super) fn fast_cos(y: (f64, f64)) -> (f64, f64) {
 }
 
 /// `(sin x, cos x)`, like [`sin_rare`].
+#[cold]
 #[inline(never)]
 pub(super) fn sin_cos_rare(x: f64) -> (f64, f64) {
     let (sin, cos) = sin_cos_if(x);
@@ -404,6 +410,7 @@ fn sin_cos_if(x: f64) -> (Option<f64>, Option<f64>) {
 }
 
 /// `tan(x)`, for the same arguments as [`sin_rare`].
+#[cold]
 #[inline(never)]
 pub(super) fn tan_rare(x: f64) -> f64 {
     match tan_if(x) {
@@ -423,8 +430,9 @@ fn ratio(n: u64, s: (f64, f64), c: (f64, f64)) -> (f64, f64) {
 }
 
 /// `tan(x)`, like [`sin_if`]: `sin y / cos y` or `-cos y / sin y` by the fast kernel when its test
-/// passes ([`FAST_TEST`]: the fast pair's `2^-62` and `2^-63`, the division's `2^-104` and the
-/// reduction's `2^-66.4` give `2^-61.2`, a margin of 2.3), else by [`precise`].
+/// passes ([`FAST_TEST`]: the fast pair's `2^-61.3` and `2^-62.2`, the division's `2^-104` and the
+/// reduction's error are below the `2^-60.09` that the proof takes, a margin of 1.05), else by
+/// [`precise`].
 #[inline]
 fn tan_if(x: f64) -> Option<f64> {
     if !x.is_finite() {
@@ -445,10 +453,11 @@ fn tan_if(x: f64) -> Option<f64> {
 const TAN_REL: f64 = 5.849050204022881e-25;
 const TAN_ABS: f64 = 2.350988701644575e-38;
 
-/// [`tan_if`] by [`precise`]: each half within `2^-82.6`, the quotient within `2^-81.6`; the
-/// reduction's error moves `tan` by at most `2.2` times its relative error in `y`, which
-/// `2^-127.3` absolute makes at most `2.2 2^-127.3 (1 + tan^2)` absolute (`|tan y|/|y| <=
-/// 1 + tan^2 y` and `|cot y|/|y| <= 1 + cot^2 y`). Twice each. `|tan x|` lies in
+/// [`tan_if`] by [`precise`]: the sine within `2^-82.4` and the cosine within `2^-83.5`, the
+/// quotient within `2^-81.6`; the reduction's error moves `tan` by at most `2.25` times its
+/// relative error in `y`, which `2^-127` absolute makes at most `2.25 2^-127 (1 + tan^2)`
+/// absolute (`|tan y|/|y| <= 1 + tan^2 y` and `|cot y|/|y| <= 1 + cot^2 y`). The radius has twice
+/// the first, and 1.7 times the second, which is what the proof needs. `|tan x|` lies in
 /// `[2^-61, 2^61]`, so the result is normal.
 #[inline]
 fn tan_slow(n: u64, y: (f64, f64)) -> Option<f64> {
@@ -461,9 +470,10 @@ fn tan_slow(n: u64, y: (f64, f64)) -> Option<f64> {
 mod tests {
     use super::super::fast_check::{Stats, count, hard_cases, log_uniform, ulps, uniform};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
-    /// `cos`, `sin`, `sin_cos` and `tan` against their slow paths alone, bit for bit.
+    /// `cos_rare`, `sin_rare`, `sin_cos_rare` and `tan_rare` against their slow paths alone, bit
+    /// for bit.
     fn check(x: f64, st: &mut Stats) {
         let (s, c) = sin_cos_rare(x);
         for (quarters, got, paired) in [(1, cos_rare(x), c), (0, sin_rare(x), s)] {
