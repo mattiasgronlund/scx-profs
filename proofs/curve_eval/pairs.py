@@ -1,5 +1,5 @@
 # Written for solidcorex. Apache-2.0.
-"""What `compare_mass.py` compares of `curve_eval`: the ranges of a curve's derivatives, at the commit of the repair of `hodograph_boxes`.
+"""What `compare_mass.py` compares of `curve_eval`: the ranges of a curve's derivatives, at a commit of SCX `main`.
 
 Rust has one function for a curve with or without weights, of any dimension. Rattle has the case of the dimension 2, without weights but where a function says so. Rust blocks
 and closures with a loop are functions in Rattle: then the long function has a `Cut` or the full text of the block, and the block has its own pair."""
@@ -27,7 +27,7 @@ RUNS = "`pieces` joins the runs of whole spans only for `K` 0 or 1. The run then
 SPREAD = "The proof does not use the answer of `spread`: the premise is that the formulas of two spans agree at the knot, and `specs/Agree.antt` proves it from the count of the knots"
 
 CRATE = Crate(
-    commit="887b3d89c9",
+    commit="cabbc1efc0",
     rust={
         "hull": "crates/scx-curve/src/hull.rs",
         "ccurve": "crates/scx-curve/src/curve.rs",
@@ -899,9 +899,9 @@ CRATE = Crate(
                 Diff("Option<Vec<[Ivl; D]>>", "Option<Vec<Box2>> where (): Capacity<L>,", BOTH + ". `Capacity` has the capacities of `Ser`"),
                 Diff("!(lo < hi && lo.is_finite() && hi.is_finite()) ||", "", "`centre_in` of `mass_joins` has this test"),
                 Diff("TOP", "TOP()", "Rattle has a function for the associated constant"),
-                Diff("let knots = kv.knots(); if knot_inside(knots, lo, hi) { return None; } let m = 0.5 * lo + 0.5 * hi;",
+                Diff("let knots = kv.knots(); if knot_inside(knots, lo, hi) { return None; } let m = short_of(0.5 * lo + 0.5 * hi, lo, hi);",
                      "let (m, _) = centre_in(kv, lo, hi)?; let knots = kv.knots();",
-                     "A TRUE DIFFERENCE: `centre_in` has the text of SCX #1029, `m = short_of(0.5 * lo + 0.5 * hi, lo, hi)`. In the text of this commit `m` can be `hi`, thus the span can be the wrong one. The proof is about the repaired text"),
+                     "`centre_in` of `mass_joins` has these lines, with its own pair there. It also finds the span, which the next lines find again"),
                 Diff("let points = c.weighted_points().unwrap_or_else(|| c.points()); let weights = c.weights();", "let points = c.points();", WEIGHTS),
                 Diff(Cut("let o = match weights {", "None => [0.0; D], };", "0f16e5a2d09061c1"), "", WEIGHTS + ": `o` is 0"),
                 Diff(Cut("let zero = Ivl::from(0.0); let mut cs =", "*slot = *slot + x * val; } } } }", "9ca2d90786b1fef5"), "let (cx, cy) = power_form(points, first, &nb)?;", BLOCK),

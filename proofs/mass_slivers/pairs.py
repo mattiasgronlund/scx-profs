@@ -1,11 +1,11 @@
 # Written for solidcorex. Apache-2.0.
-"""What `compare_mass.py` compares of `mass_slivers`: `slivers` of a span cell, at the commit of SCX #1020."""
+"""What `compare_mass.py` compares of `mass_slivers`: `slivers` of a span cell, at a commit of SCX `main`."""
 from compare_mass import Const, Crate, Diff, Pair
 
 NAMED = "a pattern in the parameters is a name in Rattle, and the first line of the body has the pattern"
 
 CRATE = Crate(
-    commit="2734e06d2c",
+    commit="cabbc1efc0",
     rust={"enclose": "crates/scx-mass/src/enclose.rs", "surface": "crates/scx-nurbs-surface/src/surface.rs"},
     rattle={"lib": "src/lib.rt"},
     consts=(Const("MAX_PATCHES", "enclose", "lib"),),
@@ -48,7 +48,7 @@ CRATE = Crate(
                     if b0.is_none() && b1.is_none() {
                         return None;
                     }
-                    let net = patch::net_of(f.face.surface())?;
+                    let net = f.face.surface().net()?;
                     let p = f.pieces.get(piece).copied()?;
                     let flux = self.set.flux;""",
                     "let ((b0, b1), (t0, t1), (s0, s1)) = (brackets, cell, s);",
