@@ -1,28 +1,31 @@
 -- What the functions promise that is not only a formula.
 from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 
+from Rattle.arcs2d.specs use IsUnit
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌, ◌/◌
 from Rattle.core.specs.Traits.Cmp use IsSorted
 from Rattle.errors.types use NumError
-from Rattle.extents.specs use Valid3, hull3
+from Rattle.extents.specs use Valid3, contains3, hull3
 from Rattle.extents.types use Extent3d
 from Rattle.fit.specs use BestPlane, fit_of
 from Rattle.fit.types use PlaneFit, PointSetType
-from Rattle.geom.specs use IsNumber
-from Rattle.point_set.specs.Formulas use along, area_along, at, before, box_over, distinct, first, flattened, hull_of, inward, origin, second, tightened, turn
-from Rattle.point_set.types use Deviations, PointSet
+from Rattle.geom.specs use IsNumber, last_point, not_a_number, segment_distance
+from Rattle.point_set.specs.Formulas use Turns, Within, along, area_between, at, before, box_over, closed, distinct, first, flattened, hull_of, inward, turns_left, least_normal, origin, past, plain, second, tightened
+from Rattle.point_set.types use Deviations, PointContainment, PointSet
 from Rattle.pseudo_box.specs use HoldsAll, ValidBox, bounding, xy_area
 from Rattle.pseudo_box.types use BoxBasis, PseudoBox
 from Rattle.ranges.specs use IfSome
-from Rattle.vectors.specs use IsFrame, has_unit, third, unit
+from Rattle.vectors.specs use IsFrame, closer_than, has_unit, third, unit
 from Rattle.vectors.types use Point3, UnitVec3, Vec3
-from RattleFloats.Ieee use Float, lt
+from RattleFloats.Ieee use Float, le, lt
+from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from RattleIntegers.Integer use ℤ, negsuc, pos
 from RattleOwnership.References use MutValue
-from native.List use get_elem?, length
-from std.Bool use cond, false, true
-from std.List use List, Mem, Perm, [], ◌++◌, ◌∷◌
+from native.List use get_elem?, length, take
+from reals.Rational.Rat use abs, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, Mem, Perm, [], map, ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 use Rattle.vectors.specs as vector
@@ -80,18 +83,64 @@ WithNormal points tol normal s =
 
 -- ---- The loop
 
+-- On one axis, each exact number from `a` to `b` is more than `tol` from `c`. `t` is the part of the way from `a` to `b`.
+-- No rounding is in this. An infinity or a NaN has no exact number.
+abbrev pub IsBeyond : (tol c a b : Float) → Type 0
+IsBeyond tol c a b =
+    IsFinite tol → IsFinite c → IsFinite a → IsFinite b → (t : ℚ) → 𝟘 ≤ℚ t → t ≤ℚ 𝟙 → val tol <ℚ abs ((𝟙 -ℚ t) *ℚ val a +ℚ t *ℚ val b -ℚ val c)
+
+-- The float test of the code for one axis, and what it says of the exact numbers.
+abbrev pub IsPast : (tol c a b : Float) → Type 0
+IsPast tol c a b = (past (a - c) (b - c) tol ≡ true) × IsBeyond tol c a b
+
+-- Each exact point of the segment from `a` to `b` is more than `tol` from `c` along one axis, the same axis for all of them.
+abbrev pub PastOnAnAxis : (tol : Float) (c a b : Point3 Float) → Type 0
+PastOnAnAxis tol c a b = IsPast tol c.x a.x b.x ⊎ (IsPast tol c.y a.y b.y ⊎ IsPast tol c.z a.z b.z)
+
+-- `c` is not near `b`, and its float distance to the segment from `a` to `b` is not at most `tol`.
+abbrev pub IsMeasuredClear : (tol : Float) (c a b : Point3 Float) → Type 0
+IsMeasuredClear tol c a b = (closer_than b tol c ≡ false) × (le (segment_distance a b c).0 tol ≡ false)
+
+-- Each segment, from `a` along the points, is more than `tol` from `c`: by its exact numbers along an axis, or by its float distance.
+abbrev pub IsClear : (tol : Float) (c a : Point3 Float) → List (Point3 Float) → Type 0
+IsClear tol c a [] = Unit {0}
+IsClear tol c a (b ∷ rest) = (PastOnAnAxis tol c a b ⊎ IsMeasuredClear tol c a b) × IsClear tol c b rest
+
+-- The segments of the closed loop, of which the first one starts at the last point.
+abbrev pub IsClearOfLoop : (tol : Float) (c : Point3 Float) → List (Point3 Float) → Type 0
+IsClearOfLoop tol c [] = Unit {0}
+IsClearOfLoop tol c (p ∷ ps) = IsClear tol c (last_point p ps) (p ∷ ps)
+
+-- For a point in the box that `tol` makes larger, each answer other than `OnBoundary` needs that no point and no segment is within `tol`.
+abbrev pub HasClearSegments : (tol : Float) → Option Extent3d → List (Point3 Float) → Point3 Float → PointContainment → Type 0
+HasClearSegments tol bbox points c answer =
+    (box : Extent3d) → bbox ≡ Some box → contains3 box c tol ≡ true → (answer ≡ PointContainment.OnBoundary → ⊥) → IsClearOfLoop tol c points
+
+-- ---- The loop
+
 abbrev pub IsQuadrant : ℤ → Type 0
 IsQuadrant (pos n) = n ≤ 3
 IsQuadrant (negsuc _) = ⊥
 
 -- ---- The hull
 
--- Each three consecutive points of the list pass the float test of a left turn.
+-- The two numbers of the point are finite.
+abbrev pub IsPlace : List Float → Type 0
+IsPlace p = IsFinite (first p) × IsFinite (second p)
+
+abbrev pub AllPlaces : List (List Float) → Type 0
+AllPlaces = Every IsPlace
+
+-- `r` tells whether the exact turn from `o` over `a` to `b` is to the left. For a point that is not finite, `orient2d` promises nothing.
+abbrev pub Decides : (o a b : List Float) → Bool → Type 0
+Decides o a b r = IsPlace o → IsPlace a → IsPlace b → r ≡ turns_left o a b
+
+-- Each three consecutive points of the list make an exact turn to the left.
 abbrev pub Chain : List (List Float) → Type 0
-Chain (o ∷ a ∷ b ∷ rest) = (lt origin (turn o a b) ≡ true) × Chain (a ∷ b ∷ rest)
+Chain (o ∷ a ∷ b ∷ rest) = Decides o a b true × Chain (a ∷ b ∷ rest)
 Chain _ = Unit {0}
 
--- The hull goes from `a` to `z` and back to `a`. The float test holds at each vertex but `a` and `z`.
+-- The hull goes from `a` to `z` and back to `a`. The exact turn is to the left at each vertex but `a` and `z`; `Encloses` has these two.
 abbrev pub Round : List (List Float) → Type 0
 Round r =
     (a : List Float) × (z : List Float) × (middle : List (List Float)) × (upper : List (List Float))
@@ -112,39 +161,71 @@ InOrder = IsSorted before
 abbrev pub HasSamePairs : MutValue (List (List Float)) → Type 0
 HasSamePairs xs = Perm xs.old xs.new
 
--- The vertices are exactly those that the two passes leave of the points in the order of `before`, without equal neighbours. If a
--- number is a NaN, the order is open. Each vertex is one of the points. A point can be a vertex two times, but the hull has less
--- than twice as many vertices as points.
+-- No point of `points` is outside the closed polygon `r`: each one is on the left of each edge, or on its line. If `r` has three
+-- vertices or more, the turn is to the left at each vertex, also at the first one and at the last one. The turns are exact.
+abbrev pub Encloses : (points r : List (List Float)) → Type 0
+Encloses points r = Every (Within (closed r)) points × (3 ≤ length r → Turns (r ++ take 2 r))
+
+-- `ordered` has the points in the order of `before`, with `-0.0` made `0.0`; if a number is a NaN, the order is open. The hull of
+-- less than three different points is these points. For more points it goes round. If all points are finite, the vertices are exactly
+-- those that the two passes leave, and no point is outside. Each vertex is one of the points. The hull has less than twice as many
+-- vertices as points.
 abbrev pub HullOf : List (List Float) → List (List Float) → Type 0
 HullOf points r =
-    Every (λ v. Mem v points) r × ((length r ≤ length points) ⊎ (length r + 2 ≤ 2 * length points))
-    × ((length r < 3) ⊎ Round r)
-    × (ordered : List (List Float)) × Perm points ordered × (AllNumbers points → InOrder ordered) × (r ≡ hull_of (distinct ordered))
+    Every (λ v. Mem v (map plain points)) r × ((length r ≤ length points) ⊎ (length r + 2 ≤ 2 * length points))
+    × (ordered : List (List Float)) × Perm (map plain points) ordered × (AllNumbers points → InOrder ordered)
+    × (((length (distinct ordered) < 3) × (r ≡ distinct ordered)) ⊎ ((3 ≤ length (distinct ordered)) × Round r))
+    × (AllPlaces points → r ≡ hull_of (distinct ordered)) × (AllPlaces points → Encloses points r)
 
 -- ---- The least rectangle
 
--- `e` is the edge from the vertex `i` to the next one, divided by a `hypot` of it.
+-- The direction, or two NaN if there is none.
+abbrev pub or_nans : Option (List Float) → List Float
+or_nans (Some d) = d
+or_nans None = not_a_number ∷ not_a_number ∷ []
+
+-- `e` is the direction of the vector `dx`, `dy`. `size` is a `hypot` of it. A `size` below the least normal number has few digits,
+-- so `unit_2d` gives the direction of such a vector.
+abbrev pub IsHeading : (dx dy size : Float) → List Float → Type 0
+IsHeading dx dy size e =
+    cond (lt size least_normal) ((d : Option (List Float)) × IsUnit (dx ∷ dy ∷ []) d × (e ≡ or_nans d)) (e ≡ (dx / size) ∷ (dy / size) ∷ [])
+
+-- `e` is the direction of the edge from the vertex `i` to the next one.
 abbrev pub IsEdge : (hull : List (List Float)) (m i : ℕ) → List Float → Type 0
 IsEdge hull m i e =
     let dx = first (at hull m (suc i)) - first (at hull m i) in
     let dy = second (at hull m (suc i)) - second (at hull m i) in
-    (size : Float) × vector.IsHypot (record { x = dx; y = dy }) size × (e ≡ (dx / size) ∷ (dy / size) ∷ [])
+    (size : Float) × vector.IsHypot (record { x = dx; y = dy }) size × IsHeading dx dy size e
 
--- `area` is the float area of the rectangle along the edge `i` to the vertices `far` and `back` along the edge and `top` across it.
--- For each of the three, the next vertex does not go farther.
-abbrev pub IsRectangle : (hull : List (List Float)) (m i : ℕ) → List Float → Float → Type 0
-IsRectangle hull m i e area =
-    (far : ℕ) × (top : ℕ) × (back : ℕ)
-    × (lt (along (at hull m far) e) (along (at hull m (suc far)) e) ≡ false)
-    × (lt (along (at hull m top) (inward e)) (along (at hull m (suc top)) (inward e)) ≡ false)
-    × (lt (along (at hull m (suc back)) e) (along (at hull m back) e) ≡ false)
-    × (area ≡ area_along hull m i e far top back)
+-- A walk from `start` over the vertices with the keys `f` ends at `r`. No key from `start` to `r` is larger than the one at `r`. For
+-- `m` vertices counted round, the walk makes less than one round, and neither of the next two keys is larger.
+abbrev pub Climbs : (f : ℕ → Float) (m start r : ℕ) → Type 0
+Climbs f m start r =
+    (start ≤ r) × ((i : ℕ) → start ≤ i → i ≤ r → lt (f r) (f i) ≡ false)
+    × (2 ≤ m → ((i : ℕ) → f (i + m) ≡ f i) → (r < start + m) × (lt (f r) (f (r + 1)) ≡ false) × (lt (f r) (f (r + 2)) ≡ false))
+
+-- `x` is the place of a vertex along `d`, and no vertex of the hull goes farther.
+abbrev pub IsFarthest : (hull : List (List Float)) → List Float → Float → Type 0
+IsFarthest hull d x = ((p : List Float) × Mem p hull × (x ≡ along p d)) × Every (λ q. lt x (along q d) ≡ false) hull
+
+-- `x` is the place of a vertex along `d`, and no vertex of the hull stays farther back.
+abbrev pub IsNearest : (hull : List (List Float)) → List Float → Float → Type 0
+IsNearest hull d x = ((p : List Float) × Mem p hull × (x ≡ along p d)) × Every (λ q. lt (along q d) x ≡ false) hull
+
+-- `area` is the float area of the rectangle along `e` around all vertices: from `back` to `far` along `e`, and from `low` to `top`
+-- across it.
+abbrev pub IsRectangle : (hull : List (List Float)) → List Float → Float → Type 0
+IsRectangle hull e area =
+    (far : Float) × (back : Float) × (top : Float) × (low : Float)
+    × IsFarthest hull e far × IsNearest hull e back × IsFarthest hull (inward e) top × IsNearest hull (inward e) low
+    × (area ≡ area_between far back top low)
 
 -- `e` is the direction of one of the first `n` edges, `area` is its float area, and no area of the other edges is less.
+-- A NaN is not less than a number, and nothing is less than a NaN.
 abbrev pub Least : (hull : List (List Float)) (m n : ℕ) → Float → List Float → Type 0
 Least hull m n area e =
-    ((k : ℕ) × (k < n) × IsEdge hull m k e × IsRectangle hull m k e area)
-    × ((j : ℕ) → j < n → (d : List Float) × (other : Float) × IsEdge hull m j d × IsRectangle hull m j d other × (lt other area ≡ false))
+    ((k : ℕ) × (k < n) × IsEdge hull m k e × IsRectangle hull e area)
+    × ((j : ℕ) → j < n → (d : List Float) × (other : Float) × IsEdge hull m j d × IsRectangle hull d other × (lt other area ≡ false))
 
 -- A hull of two points has one edge, and with fewer there is none.
 abbrev pub DirectionOf : List (List Float) → Option (List Float) → Type 0

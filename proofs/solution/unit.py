@@ -34,6 +34,7 @@ UNIT = Unit(
             ("lib", "Solution::parameters_match"): "solution",
             ("lib", "Solution::is_equal"): "solution",
             ("lib", "identical"): "solution",
+            ("lib", "Solution::same_place"): "solution",
             ("lib", "Solution::classify_end"): "solution",
             ("lib", "Solution::object_for_parameter"): "solution",
             ("lib", "Solution::parameter_interval"): "solution",

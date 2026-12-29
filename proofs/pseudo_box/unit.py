@@ -53,6 +53,10 @@ UNIT = Unit(
         ("lib", "PseudoBox::reach"): "pseudo_box",
         ("lib", "PseudoBox::face_normal_separates"): "pseudo_box",
         ("lib", "PseudoBox::are_disjoint"): "pseudo_box",
+        ("lib", "PseudoBox::apart_along"): "pseudo_box",
+        ("lib", "PseudoBox::span_from"): "pseudo_box",
+        ("lib", "PseudoBox::side_of"): "pseudo_box",
+        ("lib", "PseudoBox::edge_separates"): "pseudo_box",
         ("lib", "PseudoBox::are_project_disjoint"): "pseudo_box",
         ("lib", "PseudoBox::is_contained_by"): "pseudo_box",
         ("lib", "PseudoBox::planes"): "pseudo_box",
@@ -63,6 +67,7 @@ UNIT = Unit(
         ("lib", "PseudoBox::edges"): "pseudo_box",
         ("lib", "PseudoBox::project_to_plane"): "pseudo_box",
         ("lib", "PseudoBox::circumscribing_extent"): "pseudo_box",
+        ("lib", "is_clear"): "pseudo_box",
         ("lib", "axis_index"): "pseudo_box",
         ("lib", "add_rotated_edge_extrema"): "pseudo_box",
     },
@@ -99,13 +104,16 @@ UNIT = Unit(
         ("lib", "PseudoBox::lengths"): ("map(|i| -> Real",),
         ("lib", "PseudoBox::planar"): ("flat = |d: Real| -> bool",),
         ("lib", "PseudoBox::span_along"): ("ends = |b: Vec3, i: &Extent1d| -> (Real, Real)",),
+        ("lib", "PseudoBox::edge_separates"): ("map(|c| -> Vec3", "ends = |n: Vec3| -> (Real, Real)"),
+        ("lib", "PseudoBox::are_project_disjoint"): ("limit = |size: Real| -> Real",),
         ("lib", "PseudoBox::planes"): ("pair = |normal: Vec3, a: Vec3, b: Vec3, far: Vec3| -> (Plane, Plane)",),
         ("lib", "PseudoBox::project_to_plane"): ("unit = |v: Vec3| -> Vec3",),
     },
     complete=("pseudo_box",),
     not_proved=(
-        "`are_project_disjoint` can give `true` for two boxes with a common point, because no part of its limit is for the rounding error"
-        " of the projection. The clause `shadows` gives the condition that excludes this, but there is no proof of when it is true.",
+        "For `Projection::Rotation`, the clause `images` of `are_project_disjoint` uses only the heights along the axis, which the projection"
+        " keeps. The comments do not say clearly if the projection is a turn about the axis or a linear projection.",
+        "`are_project_disjoint` can give `false` for two images with no common point. The proof does not say when it gives `true`.",
         "The clauses `apart_unit` and `ideal` of `are_disjoint` need basis vectors with a length near 1. `BoxBasis::new` does not give"
         " them for a vector with a length near 1e-162, because the square of the length is not exact there.",
     ),

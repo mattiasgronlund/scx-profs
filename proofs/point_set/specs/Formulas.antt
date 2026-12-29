@@ -14,12 +14,15 @@ from Rattle.point_set.types use PointContainment
 from Rattle.pseudo_box.specs use basis_of, bounding, xy_area
 from Rattle.pseudo_box.types use PseudoBox
 from Rattle.vectors.specs use closer_than, cross, dot, gap, plus, scaled
-from Rattle.vectors.types use Point3, UnitVec3, Vec3
+from Rattle.predicates.specs.Determinants use turn2
+from Rattle.vectors.types use Point2, Point3, UnitVec3, Vec3
 from RattleFloats.Ieee use Float, eq, finite, is_nan, le, lt, with_sign
 from RattleGenerated.Prelude use None, Option, Some
 from RattleIntegers.Integer use ℤ, negsuc, pos, ◌+ℤ◌, ◌-ℤ◌
 from native.List use drop
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from reals.Rational.Rat use ltb, ℚ, 𝟘, ◌<◌, ◌≤◌
+
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, reverse, ◌++◌, ◌∷◌
 from std.Path use ◌≡◌
 
@@ -29,6 +32,10 @@ Compares x y order = is_nan x ≡ false → is_nan y ≡ false → order ≡ tot
 
 abbrev pub origin : Float
 origin = lit 0
+
+-- `f64::MIN_POSITIVE`, 2 ^ -1022.
+abbrev pub least_normal : Float
+least_normal = lit 0x10000000000000
 
 -- `f64::abs`.
 abbrev pub size : Float → Float
@@ -80,16 +87,22 @@ is_zero_step _ = false
 abbrev pub is_left : Vec3 Float → Point3 Float → Point3 Float → Point3 Float → Bool
 is_left n c a b = lt origin (dot (cross (gap a c) (gap b c)) n)
 
+-- `a` and `b` are both above `tol`, or both below its negative. A NaN is neither.
+abbrev pub past : (a b tol : Float) → Bool
+past a b tol = (lt tol a && lt tol b) || (lt a (neg tol) && lt b (neg tol))
+
+abbrev pub past_on_an_axis : (a b : Vec3 Float) (tol : Float) → Bool
+past_on_an_axis a b tol = past a.x b.x tol || past a.y b.y tol || past a.z b.z tol
+
 mod _ (tol : Float) (frame : List UnitVec3) (n : Vec3 Float) (c : Point3 Float) where
-  -- The walk along the loop from the point `a` in the quadrant `q`, with the sum `sum`. The first point near `c`, or the
-  -- first segment near `c` that changes the quadrant, ends it.
+  -- The walk along the loop from the point `a` in the quadrant `q`, with the sum `sum`. A segment with both ends past `tol` on one
+  -- side of `c` along an axis goes by. Of the others, the first point near `c`, or the first segment near `c`, ends the walk.
   abbrev pub wound : (a : Point3 Float) (q sum : ℤ) → List (Point3 Float) → PointContainment
   wound a q sum [] = verdict sum
   wound a q sum (b ∷ rest) =
-      cond (closer_than b tol c) PointContainment.OnBoundary
+      cond (not (past_on_an_axis (gap a c) (gap b c) tol) && (closer_than b tol c || le (segment_distance a b c).0 tol)) PointContainment.OnBoundary
         (cond (is_zero_step (quadrant frame c b -ℤ q)) (wound b (quadrant frame c b) sum rest)
-          (cond (le (segment_distance a b c).0 tol) PointContainment.OnBoundary
-            (wound b (quadrant frame c b) (sum +ℤ quarters (quadrant frame c b -ℤ q) (is_left n c a b)) rest)))
+          (wound b (quadrant frame c b) (sum +ℤ quarters (quadrant frame c b -ℤ q) (is_left n c a b)) rest))
 
 abbrev pub third_of : List UnitVec3 → Vec3 Float
 third_of (_ ∷ _ ∷ z ∷ _) = z.field-0
@@ -116,11 +129,12 @@ abbrev pub second : List Float → Float
 second (_ ∷ y ∷ _) = y
 second _ = origin
 
-abbrev pub turn : List Float → List Float → List Float → Float
-turn o a b = (first a - first o) * (second b - second o) - (second a - second o) * (first b - first o)
-
 abbrev pub along : List Float → List Float → Float
 along a d = first a * first d + second a * second d
+
+-- How far the point `p` is along the opposite direction of `d`.
+abbrev pub against : List Float → List Float → Float
+against p d = neg (along p d)
 
 -- The unit vector of `d`, turned by a right angle to the left.
 abbrev pub inward : List Float → List Float
@@ -128,10 +142,39 @@ inward d = neg (second d) ∷ first d ∷ []
 
 -- ---- The hull
 
--- What a point `p` leaves of the points of a pass, the newest point first. The newest point stays only if the turn at it to
--- `p` is to the left; a turn that is a NaN is not.
+-- The point with `-0.0` made `0.0`.
+abbrev pub plain : List Float → List Float
+plain = map (λ c. c + origin)
+
+abbrev pub spot : List Float → Point2 Float
+spot p = record { x = first p; y = second p }
+
+-- Two times the exact area of the triangle `o`, `a`, `b`, with no rounding: more than 0 if `b` is on the left of the line from `o` to `a`.
+abbrev pub twist : List Float → List Float → List Float → ℚ
+twist o a b = turn2 (spot o) (spot a) (spot b)
+
+abbrev pub turns_left : List Float → List Float → List Float → Bool
+turns_left o a b = ltb 𝟘 (twist o a b)
+
+-- `p` is on the left of each line from one point of the list to the next one, or on that line. The turns are exact.
+abbrev pub Within : List (List Float) → List Float → Type 0
+Within (a ∷ b ∷ rest) p = (𝟘 ≤ twist a b p) × Within (b ∷ rest) p
+Within _ _ = Unit {0}
+
+-- The exact turn over each three consecutive points of the list is to the left.
+abbrev pub Turns : List (List Float) → Type 0
+Turns (o ∷ a ∷ b ∷ rest) = (𝟘 < twist o a b) × Turns (a ∷ b ∷ rest)
+Turns _ = Unit {0}
+
+-- The vertices, and then the first one again.
+abbrev pub closed : List (List Float) → List (List Float)
+closed [] = []
+closed (a ∷ rest) = (a ∷ rest) ++ [ a ]
+
+-- What a point `p` leaves of the points of a pass, the newest point first. The newest point stays only if the exact turn at it to
+-- `p` is to the left.
 abbrev pub popped : List (List Float) → List Float → List (List Float)
-popped (b ∷ a ∷ s) p = cond (lt origin (turn a b p)) (b ∷ a ∷ s) (popped (a ∷ s) p)
+popped (b ∷ a ∷ s) p = cond (turns_left a b p) (b ∷ a ∷ s) (popped (a ∷ s) p)
 popped (a ∷ []) _ = a ∷ []
 popped [] _ = []
 
@@ -171,10 +214,9 @@ abbrev pub at : List (List Float) → (m i : ℕ) → List Float
 at _ zero _ = origin ∷ origin ∷ []
 at hull (suc k) i = native.List.get_or hull (i % suc k) (origin ∷ origin ∷ [])
 
--- The area of the rectangle along `e` on the vertex `i`, to the vertices `far` and `back` along `e` and to `top` across it.
-abbrev pub area_along : List (List Float) → (m i : ℕ) → List Float → (far top back : ℕ) → Float
-area_along hull m i e far top back =
-    (along (at hull m far) e - along (at hull m back) e) * (along (at hull m top) (inward e) - along (at hull m i) (inward e))
+-- The area of the rectangle from `back` to `far` and from `low` to `top`.
+abbrev pub area_between : (far back top low : Float) → Float
+area_between far back top low = (far - back) * (top - low)
 
 -- ---- The tight box
 

@@ -1,0 +1,289 @@
+-- When `integrate` gives the error `non-finite integration control`, and that it gives no other result then.
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.F64 use abs, is_nan
+from Rattle.errors.specs use Name
+from Rattle.errors.types use solve-SolveError, solve-StepControlFailure
+from Rattle.ode.specs.Contracts use all_of, and_then, are_same, checked, eff_zero, finite, good_bound, int, invalid, scale_is_good, step_control_failed, ◌⊖◌, ◌⊘◌
+from Rattle.ode.specs.Lemmas.Arrives use own_size
+from Rattle.ode.specs.Lemmas.Integral use close, dividend, eff_is, two_finite
+from Rattle.ode.specs.Lemmas.Order use made_above, made_below
+from Rattle.ode.specs.Lemmas.Reasons use Quiet, searched
+from Rattle.ode.specs.Lemmas.Short use below_biggest, biggest, biggest_good, is_number, near
+from Rattle.ode.specs.Names use bad_budget, bad_control, bad_rounding, bad_scale, many_components, operation, unachievable
+from Rattle.ode.specs.Run use
+    Integrand, Integrated, Quadrated, Renamed, Same, control_inputs, control_of, good_rate, no_range, quadrature_system, rounding_check, scale_check, scales
+from Rattle.ode.types use OdeIntegrator, OdeSolution, Quadrature-Type
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, lt, nan, neg
+from RattleFloats.Proofs.Bounds use finite_between
+from RattleFloats.Proofs.FloatOps use div_made, sub_made
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleOwnership.References use RefValue
+from RattleSep.Proofs.Ieee.Fits use sub-fits
+from native.Bool use leb
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_nonneg
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- The first checks pass, and an end is not finite. Or the ends are finite, the range and the first step have a length, and
+-- the first step, the minimum step, the accuracy or the rate is no number that the code takes.
+abbrev pub Uncontrolled : OdeIntegrator → (size : ℕ) → (x1 x2 : Float) → Type 0
+Uncontrolled self size x1 x2 =
+    ((leb self.max_steps 1000000 && finite self.tiny) ≡ true) × (leb size 4096 ≡ true)
+    × (((finite x1 && finite x2) ≡ false)
+      ⊎ (((finite x1 && finite x2) ≡ true) × (no_range self x1 x2 ≡ false)
+        × ((finite self.initial_step ≡ false) ⊎ (finite self.minimum_step ≡ false) ⊎ (is_nan self.accuracy ≡ true) ⊎ (good_rate self.rate ≡ false))))
+
+-- ---- The checks, one after the other
+
+three_checks : {E : Type 0} (b1 b2 b3 : Bool) → Result (Unit {0}) (solve-SolveError E)
+three_checks b1 b2 b3 = and_then (checked b1 (invalid bad_budget)) (and_then (checked b2 (invalid many_components)) (checked b3 (invalid bad_control)))
+
+third_check : {E : Type 0} (b1 b2 b3 : Bool) → three_checks {E = E} b1 b2 b3 ≡ Err (invalid bad_control) → (b1 ≡ true) × (b2 ≡ true) × (b3 ≡ false)
+unfolding three_checks
+third_check true true false is = (refl, refl, refl)
+third_check true true true is = absurd (grind only (is))
+third_check true false _ is = absurd (grind only (is))
+third_check false _ _ is = absurd (grind only (is))
+
+all_checks : {E : Type 0} (b1 b2 b3 : Bool) → three_checks {E = E} b1 b2 b3 ≡ Ok tt → (b1 ≡ true) × (b2 ≡ true) × (b3 ≡ true)
+unfolding three_checks
+all_checks true true true is = (refl, refl, refl)
+all_checks true true false is = absurd (grind only (is))
+all_checks true false _ is = absurd (grind only (is))
+all_checks false _ _ is = absurd (grind only (is))
+
+-- The checks of the scale and of the bounds have other errors.
+other_error : {E : Type 0} (b : Bool) (reason : Name) (next : Result (Unit {0}) (solve-SolveError E)) → (reason ≡ bad_control → ⊥)
+    → (next ≡ Err (invalid bad_control) → ⊥) → and_then (checked b (invalid reason)) next ≡ Err (invalid bad_control) → ⊥
+other_error true reason next _ later is = later is
+other_error false reason next other _ is = other (grind only (is))
+
+other_bounds : {E : Type 0} (r : Option (List Float)) → rounding_check {E = E} r ≡ Err (invalid bad_control) → ⊥
+other_bounds none is = grind only (is)
+other_bounds (some r) is = last (all_of good_bound r) is
+  where
+    last : {E : Type 0} (b : Bool) → checked {E = E} b (invalid bad_rounding) ≡ Err (invalid bad_control) → ⊥
+    last true is = grind only (is)
+    last false is = grind only (is)
+
+other_checks : {E : Type 0} (s r : Option (List Float)) → and_then (scale_check {E = E} s) (rounding_check r) ≡ Err (invalid bad_control) → ⊥
+other_checks none r is = other_bounds r is
+other_checks (some s) r is = other_error (scale_is_good 4096 s) bad_scale (rounding_check r) (λ is. grind only (is)) (other_bounds r) is
+
+abbrev Bad : (step least accuracy rate : Bool) → Type 0
+Bad step least accuracy rate = (step ≡ false) ⊎ (least ≡ false) ⊎ (accuracy ≡ true) ⊎ (rate ≡ false)
+
+first_control : {E : Type 0} (step least accuracy rate : Bool) (next : Result (Unit {0}) (solve-SolveError E)) → (next ≡ Err (invalid bad_control) → ⊥)
+    → and_then (checked ((step && (least && true)) && not accuracy && rate) (invalid bad_control)) next ≡ Err (invalid bad_control) → Bad step least accuracy rate
+first_control false least accuracy rate next _ is = inl refl
+first_control true false accuracy rate next _ is = inr (inl refl)
+first_control true true true rate next _ is = inr (inr (inl refl))
+first_control true true false false next _ is = inr (inr (inr refl))
+first_control true true false true next other is = absurd (other is)
+
+bad_controls : {E : Type 0} (step least accuracy rate : Bool) (next : Result (Unit {0}) (solve-SolveError E)) → Bad step least accuracy rate
+    → and_then (checked ((step && (least && true)) && not accuracy && rate) (invalid bad_control)) next ≡ Err (invalid bad_control)
+bad_controls false least accuracy rate next _ = refl
+bad_controls true false accuracy rate next _ = refl
+bad_controls true true true rate next _ = refl
+bad_controls true true false false next _ = refl
+bad_controls true true false true next (inl is) = grind only (is)
+bad_controls true true false true next (inr (inl is)) = grind only (is)
+bad_controls true true false true next (inr (inr (inl is))) = grind only (is)
+bad_controls true true false true next (inr (inr (inr is))) = grind only (is)
+
+-- ---- The two theorems
+
+-- An error of a step does not become this error.
+renamed_other : {E : Type 0} (passes : E → Bool) (e : solve-SolveError E) → Quiet e → Renamed passes e (invalid bad_control) → ⊥
+renamed_other passes (solve-SolveError.InvalidInput where_ reason) _ (inl (_, is)) = grind only (is)
+renamed_other passes (solve-SolveError.InvalidInput where_ reason) (_, _, other) (inr (_, is)) = other operation (sym is)
+renamed_other passes (solve-SolveError.Eval x) _ is = named (passes x) is
+  where
+    named : (b : Bool) → invalid bad_control ≡ cond b (solve-SolveError.Eval x) (solve-SolveError.CallFailed operation x) → ⊥
+    named true is = grind only (is)
+    named false is = grind only (is)
+renamed_other passes (solve-SolveError.Failed where_ failure) _ is = grind only (is)
+renamed_other passes (solve-SolveError.Num error) _ is = grind only (is)
+renamed_other passes (solve-SolveError.CallFailed where_ x) _ is = grind only (is)
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ) (passes : E → Bool)
+    (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) where
+
+  -- The error has this cause.
+  pub uncontrolled : Integrated post passes self size x1 x2 start (Err (invalid bad_control)) → Uncontrolled self size x1 x2
+  uncontrolled (inl refused) = elim refused.lower [
+      | inl bad ↦
+          let (steps, few, ends) = third_check {E = E} (leb self.max_steps 1000000 && finite self.tiny) (leb size 4096) (finite x1 && finite x2) (unfold three_checks in bad) in
+          (steps, few, inl ends)
+      | inr (budget, long, bad) ↦
+          let (steps, few, ends) = all_checks {E = E} (leb self.max_steps 1000000 && finite self.tiny) (leb size 4096) (finite x1 && finite x2) (unfold three_checks in budget) in
+          (steps, few, inr (ends, long, first_control (finite self.initial_step) (finite self.minimum_step) (is_nan self.accuracy) (good_rate self.rate) _
+            (other_checks self.scale self.rounding) bad))
+    ]
+  uncontrolled (inr (n, x, plan, y, debt, f, _, _, _, _, _, inl all)) = absurd (grind only (all.lower.1))
+  uncontrolled (inr (n, x, plan, y, debt, f, _, _, _, _, _, inr (_, inl (_, _, _, is)))) = absurd (grind only (is))
+  uncontrolled (inr (n, x, plan, y, debt, f, _, _, _, _, _, inr (_, inr (inl (_, _, _, _, is))))) = absurd (grind only (is))
+  uncontrolled (inr (n, x, plan, y, debt, f, _, _, _, _, _, inr (_, inr (inr (inl (_, _, _, _, _, is)))))) = absurd (grind only (is))
+  uncontrolled (inr (n, x, plan, y, debt, f, _, _, _, _, _, inr (_, inr (inr (inr (inl (dydx, f1, h, end, f', e', _, _, _, _, failed, named))))))) =
+      elim (searched post y dydx x h end self.accuracy (scales self plan y dydx) (control_of self) f1 f' e' failed) [
+        | inl quiet ↦ absurd (renamed_other passes e' quiet named)
+        | inr (inl (is, _)) ↦ absurd (from_unachievable (subst (λ e'. Renamed passes e' (invalid bad_control)) is named))
+        | inr (inr (inl (is, _))) ↦ absurd (from_failure _ (subst (λ e'. Renamed passes e' (invalid bad_control)) is named))
+        | inr (inr (inr (is, _))) ↦ absurd (from_failure _ (subst (λ e'. Renamed passes e' (invalid bad_control)) is named))
+      ]
+    where
+      from_unachievable : Renamed passes (invalid unachievable) (invalid bad_control) → ⊥
+      from_unachievable (inl (_, is)) = grind only (is)
+      from_unachievable (inr (other, _)) = other refl
+      from_failure : (why : solve-StepControlFailure) → Renamed passes (step_control_failed why) (invalid bad_control) → ⊥
+      from_failure why is = grind only (is)
+  uncontrolled (inr (n, x, plan, y, debt, f, _, _, _, _, _, inr (_, inr (inr (inr (inr (_, _, _, _, _, _, inl (_, _, is)))))))) = absurd (grind only (is))
+  uncontrolled (inr (n, x, plan, y, debt, f, _, _, _, _, _, inr (_, inr (inr (inr (inr (_, _, _, _, _, _, inr (_, _, is)))))))) = absurd (grind only (is))
+
+  bad_control_inputs : Bad (finite self.initial_step) (finite self.minimum_step) (is_nan self.accuracy) (good_rate self.rate)
+      → control_inputs {E = E} self ≡ Err (invalid bad_control)
+  bad_control_inputs which = bad_controls (finite self.initial_step) (finite self.minimum_step) (is_nan self.accuracy) (good_rate self.rate)
+      (and_then (scale_check self.scale) (rounding_check self.rounding)) which
+
+  -- The cause gives this error, and no other result.
+  pub refused_control : (r : Result OdeSolution (solve-SolveError E)) → Uncontrolled self size x1 x2 → Integrated post passes self size x1 x2 start r
+      → r ≡ Err (invalid bad_control)
+  refused_control (Ok solution) (steps, few, inl ends) given = absurd (grind only (steps, few, ends, given.0))
+  refused_control (Ok solution) (steps, few, inr (ends, long, which)) (_, inl (none_, _, _, _)) = absurd (grind only (none_, long))
+  refused_control (Ok solution) (steps, few, inr (ends, long, which)) (_, inr (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, controls, _)) =
+      absurd (grind only (bad_control_inputs which, controls))
+  refused_control (Err e) (steps, few, inl ends) (inl refused) = elim refused.lower [
+      | inl is ↦ grind only (steps, few, ends, is)
+      | inr (budget, _, _) ↦ absurd (grind only (steps, few, ends, budget))
+    ]
+  refused_control (Err e) (steps, few, inl ends) (inr (_, _, _, _, _, _, budget, _, _, _, _, _)) = absurd (grind only (steps, few, ends, budget))
+  refused_control (Err e) (steps, few, inr (ends, long, which)) (inl refused) = elim refused.lower [
+      | inl is ↦ absurd (grind only (steps, few, ends, is))
+      | inr (_, _, is) ↦ grind only (bad_control_inputs which, is)
+    ]
+  refused_control (Err e) (steps, few, inr (ends, long, which)) (inr (_, _, _, _, _, _, _, _, controls, _, _, _)) = absurd (grind only (bad_control_inputs which, controls))
+
+-- ---- The same for an integral
+
+-- Two finite floats that are the same have a finite difference.
+finite_gap : (a b : Float) → T (fits binary64 a) → T (fits binary64 b) → IsFinite a → IsFinite b → Same (val a) (val b) → IsFinite (b ⊖ a)
+finite_gap a b a_fits b_fits a_is b_is same =
+    let (big, small, much, turned) = biggest_good in
+    let near = same (val biggest) (below_biggest a a_is a_fits) (below_biggest b b_is b_fits) in
+    let near = subst (λ t. Q.abs (val a - val b) ≤ t * (𝟙 + val biggest) * (𝟙 + 1 // (2 ^ 51))) eff_is near in
+    let (d₀, d₁) = own_size (val a - val b) in
+    let made = sub_made binary64 b a b_is a_is in
+    finite_between (neg biggest) biggest (b ⊖ a) small.0 big.0
+      (made_above (b ⊖ a) (neg biggest) (val b - val a) made small (lin (near & d₀ & d₁ & much & turned) (reify atom) unfold follows in tt))
+      (made_below (b ⊖ a) biggest (val b - val a) made big (lin (near & d₀ & d₁ & much) (reify atom) unfold follows in tt))
+
+-- A quotient of a finite float by a number that is not below 1 is finite.
+shrunk : (x t : Float) → T (fits binary64 x) → IsFinite x → IsFinite t → (val t ≡ 𝟘 → ⊥) → 𝟘 ≤ Q.inv (val t) → Q.inv (val t) ≤ 𝟙 → IsFinite (x ⊘ t)
+shrunk x t x_fits x_is t_is above low high =
+    let (big, small, _, turned) = biggest_good in
+    let size = below_biggest x x_is x_fits in
+    let (x₀, x₁) = own_size (val x) in
+    let X₀ = abs_nonneg ℚ_algebra (val x) in
+    let made = div_made binary64 x t x_is t_is above in
+    finite_between (neg biggest) biggest (x ⊘ t) small.0 big.0
+      (made_above (x ⊘ t) (neg biggest) (val x / val t) made small (lin (size & x₀ ✕ low & X₀ ✕ high & turned) (reify atom) unfold follows in tt))
+      (made_below (x ⊘ t) biggest (val x / val t) made big (lin (size & x₁ ✕ low & X₀ ✕ high) (reify atom) unfold follows in tt))
+
+two_divisors : IsFinite (int 10) × (𝟘 ≤ Q.inv (val (int 10))) × (Q.inv (val (int 10)) ≤ 𝟙) × (𝟙 ≤ val (int 10))
+    × IsFinite (int 100000000) × (𝟘 ≤ Q.inv (val (int 100000000))) × (Q.inv (val (int 100000000)) ≤ 𝟙) × (𝟙 ≤ val (int 100000000))
+unfolding val Q.computes
+two_divisors = (tt, tt, tt, tt, tt, tt, tt, tt)
+
+counted : (x : Float) → IsFinite x → finite x ≡ true
+counted (fin _ _ _) _ = refl
+counted (inf _) h = absurd h
+counted (nan _ _ _) h = absurd h
+
+-- The steps `x / t` of a range are finite if its length is.
+divided : (x t : Float) → T (fits binary64 x) → IsFinite t × (𝟘 ≤ Q.inv (val t)) × (Q.inv (val t) ≤ 𝟙) × (𝟙 ≤ val t) → finite (x ⊘ t) ≡ false → finite x ≡ false
+divided x t x_fits (t_is, low, high, more) bad = go (finite x) refl
+  where
+    go : (b : Bool) → finite x ≡ b → b ≡ false
+    go false _ = refl
+    go true is = absurd (grind only
+      (bad, counted (x ⊘ t) (shrunk x t x_fits (is_number x is) t_is (λ z. lin (z & more) (reify atom) unfold follows in tt) low high)))
+
+-- An end is not finite, or the length of the range overflows, or the accuracy is NaN, or the rate is negative or not finite.
+abbrev pub Unmeasured : Quadrature-Type → (a b : Float) → Type 0
+Unmeasured self a b =
+    ((finite a && finite b) ≡ false) ⊎ (((finite a && finite b) ≡ true) × (finite (b ⊖ a) ≡ false))
+    ⊎ (is_nan self.accuracy ≡ true) ⊎ (good_rate self.rate ≡ false)
+
+both_finite : (a b : Float) → IsFinite a → IsFinite b → finite a && finite b ≡ true
+both_finite a b a_is b_is = grind only (counted a a_is, counted b b_is)
+
+no_gap : (a b : Float) → IsFinite (b ⊖ a) → finite (b ⊖ a) ≡ false → ⊥
+no_gap a b fine bad = grind only (counted (b ⊖ a) fine, bad)
+
+-- The first test of `Quadrature` is false for such a range.
+not_close : (a b : Float) → T (fits binary64 a) → T (fits binary64 b) → ((finite a && finite b) ≡ false) ⊎ (finite (b ⊖ a) ≡ false)
+    → lt (abs (a ⊖ b)) eff_zero ≡ true → ⊥
+not_close a b a_fits b_fits cause less =
+    let (a_is, b_is, same) = close a b less in
+    elim cause [
+      | inl ends ↦ grind only (ends, both_finite a b a_is b_is)
+      | inr bad ↦ no_gap a b (finite_gap a b a_fits b_fits a_is b_is same) bad
+    ]
+
+-- The second one is false too, and the first step is not finite.
+unmeasured : (self : Quadrature-Type) (a b : Float) → T (fits binary64 a) → T (fits binary64 b) → ((finite a && finite b) ≡ false) ⊎ (finite (b ⊖ a) ≡ false)
+    → ((finite a && finite b) ≡ false)
+      ⊎ (((finite a && finite b) ≡ true) × (no_range (quadrature_system self a b) a b ≡ false)
+        × ((finite ((b ⊖ a) ⊘ int 10) ≡ false) ⊎ (finite ((b ⊖ a) ⊘ int 100000000) ≡ false) ⊎ (is_nan self.accuracy ≡ true) ⊎ (good_rate self.rate ≡ false)))
+unmeasured self a b a_fits b_fits (inl ends) = inl ends
+unmeasured self a b a_fits b_fits (inr bad) = go (finite a && finite b) (are_same a b) (finite ((b ⊖ a) ⊘ int 10)) refl refl refl
+  where
+    go : (ends same step : Bool) → finite a && finite b ≡ ends → are_same a b ≡ same → finite ((b ⊖ a) ⊘ int 10) ≡ step
+        → ((finite a && finite b) ≡ false)
+          ⊎ (((finite a && finite b) ≡ true) × (no_range (quadrature_system self a b) a b ≡ false)
+            × ((finite ((b ⊖ a) ⊘ int 10) ≡ false) ⊎ (finite ((b ⊖ a) ⊘ int 100000000) ≡ false) ⊎ (is_nan self.accuracy ≡ true) ⊎ (good_rate self.rate ≡ false)))
+    go false _ _ ends _ _ = inl ends
+    go true false false ends same step = inr (ends, grind only (same, step), inl step)
+    go true true _ ends same _ =
+        let (a_is, b_is) = two_finite a b ends in
+        absurd (no_gap a b (finite_gap a b a_fits b_fits a_is b_is (near a b a_fits b_fits a_is b_is same)) bad)
+    go true _ true _ _ step = absurd (no_gap a b (dividend (b ⊖ a) (is_number ((b ⊖ a) ⊘ int 10) step)) bad)
+
+mod _ {ℓ} {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ) (passes : E → Bool) (self : Quadrature-Type) (a b : Float) (start : F) where
+  -- The error of an integral has this cause.
+  pub uncontrolled_integral : Quadrated post passes self a b start (Err (invalid bad_control)) → Unmeasured self a b
+  uncontrolled_integral (_, run) =
+      let (ten, low10, high10, more10, much, low8, high8, more8) = two_divisors in
+      let (_, _, why) = uncontrolled (Integrand post) passes (quadrature_system self a b) 1 a b start run in
+      elim why [
+        | inl ends ↦ inl ends
+        | inr (ends, _, bad) ↦ elim bad [
+            | inl step ↦ inr (inl (ends, divided (b ⊖ a) (int 10) (sub-fits binary64 b a) (ten, low10, high10, more10) step))
+            | inr (inl least) ↦ inr (inl (ends, divided (b ⊖ a) (int 100000000) (sub-fits binary64 b a) (much, low8, high8, more8) least))
+            | inr (inr (inl accuracy)) ↦ inr (inr (inl accuracy))
+            | inr (inr (inr rate)) ↦ inr (inr (inr rate))
+          ]
+      ]
+
+  -- An end that is not finite, or a length that overflows, gives this error and no other result.
+  pub refused_integral : (r : Result Float (solve-SolveError E)) → T (fits binary64 a) → T (fits binary64 b)
+      → ((finite a && finite b) ≡ false) ⊎ (finite (b ⊖ a) ≡ false) → Quadrated post passes self a b start r → r ≡ Err (invalid bad_control)
+  refused_integral r a_fits b_fits cause given = go r given
+    where
+      reason : Uncontrolled (quadrature_system self a b) 1 a b
+      reason = (refl, refl, unmeasured self a b a_fits b_fits cause)
+      go : (r : Result Float (solve-SolveError E)) → Quadrated post passes self a b start r → r ≡ Err (invalid bad_control)
+      go (Err e) (_, run) = grind only (refused_control (Integrand post) passes (quadrature_system self a b) 1 a b start (Err e) reason run)
+      go (Ok value) (inl (less, _)) = absurd (not_close a b a_fits b_fits cause less)
+      go (Ok value) (inr (solution, run, _)) =
+          absurd (grind only (refused_control (Integrand post) passes (quadrature_system self a b) 1 a b start (Ok solution) reason run))

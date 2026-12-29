@@ -1,20 +1,18 @@
--- The order of doubles, the walks of `least_area_direction` round the hull, and the best edge. No goal of the crate is cited here.
+-- The order of doubles, the extent of the hull along a direction, and the best edge. No goal of the crate is cited here.
 mod Turning where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.point_set.specs use IsEdge, IsRectangle, Least, along, at, origin
-from RattleFloats.Ieee use Float, fin, inf, lt, nan
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.point_set.crate.proofs.Chains use every_append
+from Rattle.point_set.specs use Every, IsEdge, IsRectangle, along, area_between, inward
+from RattleFloats.Ieee use Float, fin, inf, is_nan, lt, nan
 from RattleFloats.Support.Numbers use T
-from RattleGenerated.Prelude use None, Option, Some
-from RattleSep.Proofs.Ieee.Chain use lt_of_lt_of_le
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt, lt_of_lt_of_le
 from Rattle.extents.specs.Order use lt_le
-use native.List
 use native.Nat
-from native.Nat use add-mod_right
 from std.Bool use Bool, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, Mem, [], append-nil, append_assoc, mem-append_right, mem-cons_self, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
 
 is_T : (b : Bool) → b ≡ true → T b
 is_T _ is = grind_qf
@@ -43,91 +41,167 @@ at_or_before {n} j below = elim (native.Nat.eq-or-lt_of_le below) [
   | inl same ↦ inr (omega only (same))
   | inr before ↦ inl (omega only (before)) ]
 
--- ---- One walk
+-- ---- One extent
 
-pub round : (hull : List (List Float)) (m i : ℕ) → at hull m (i + m) ≡ at hull m i
-round hull zero i = refl
-round hull (suc k) i = ap (λ v. native.List.get_or hull v (origin ∷ origin ∷ [])) (add-mod_right i (suc k))
+every_from : {A : Type 0} {P Q : A → Type 0} (l : List A) → Every P l → ((x : A) → P x → Q x) → Every Q l
+every_from [] _ _ = tt
+every_from (x ∷ l) (is, rest) step = (step x is, every_from l rest step)
 
--- After `count` steps from `start` the walk is at `here`, and each step went to a greater key.
-abbrev pub Rose : (key : ℕ → Float) (start here count : ℕ) → Type 0
-Rose key start here count = (here ≡ start + count) × ((count ≡ 0) ⊎ (lt (key start) (key here) ≡ true))
+-- `goes x y`: the place `y` is farther than `x`. This is `lt x y`, or `lt y x` for the way back.
+abbrev pub Up : Float → Float → Bool
+Up x y = lt x y
+abbrev pub Down : Float → Float → Bool
+Down x y = lt y x
 
--- Each step went to a smaller key.
-abbrev pub Fell : (key : ℕ → Float) (start here count : ℕ) → Type 0
-Fell key start here count = (here ≡ start + count) × ((count ≡ 0) ⊎ (lt (key here) (key start) ≡ true))
+pub up_stays : (x y z : Float) → Up x y ≡ true → Up x z ≡ false → Up y z ≡ false
+up_stays x y z a b = by_cases (lt y z) refl
+  where
+    by_cases : (c : Bool) → lt y z ≡ c → lt y z ≡ false
+    by_cases false is = is
+    by_cases true is = absurd (grind_qf only (lt_trans x y z a is, b))
 
-mod _ (key : ℕ → Float) (start here count : ℕ) where
-  pub rose_step : Rose key start here count → lt (key here) (key (here + 1)) ≡ true → Rose key start (here + 1) (count + 1)
-  rose_step (is, ways) up = (omega only (is), inr (elim ways [
-      | inl none_yet ↦ subst (λ v. lt (key v) (key (here + 1)) ≡ true) (omega only (is, none_yet)) up
-      | inr before ↦ lt_trans (key start) (key here) (key (here + 1)) before up ]))
+pub down_stays : (x y z : Float) → Down x y ≡ true → Down x z ≡ false → Down y z ≡ false
+down_stays x y z a b = not_less z x y b a
 
-  pub fell_step : Fell key start here count → lt (key (here + 1)) (key here) ≡ true → Fell key start (here + 1) (count + 1)
-  fell_step (is, ways) down = (omega only (is), inr (elim ways [
-      | inl none_yet ↦ subst (λ v. lt (key (here + 1)) (key v) ≡ true) (omega only (is, none_yet)) down
-      | inr before ↦ lt_trans (key (here + 1)) (key here) (key start) down before ]))
+-- `x` is the place of a vertex along `d`, and none of the vertices before `rest` is farther.
+abbrev pub Searched : (goes : Float → Float → Bool) (hull : List (List Float)) → List Float → Float → List (List Float) → Type 0
+Searched goes hull d x rest =
+    (done : List (List Float)) × (hull ≡ done ++ rest) × ((p : List Float) × Mem p hull × (x ≡ along p d))
+    × Every (λ q. goes x (along q d) ≡ false) done
 
-  -- The walk does not go round the hull: it would come back to the key of its start.
-  pub rose_ends : (m : ℕ) → 0 < m → m ≤ count → count ≤ m → key (start + m) ≡ key start → Rose key start here count → {A : Type 0} → A
-  rose_ends m some_points a b same (is, ways) = elim ways [
-      | inl none_yet ↦ absurd (omega only (some_points, a, none_yet))
-      | inr before ↦
-          let back : here ≡ start + m = omega only (is, a, b) in
-          absurd (grind_qf only (subst (λ v. lt (key start) v ≡ true) (ap key back ∙ same) before, lt_self (key start))) ]
+mod _ (goes : Float → Float → Bool) (never : (x : Float) → goes x x ≡ false)
+    (stays : (x y z : Float) → goes x y ≡ true → goes x z ≡ false → goes y z ≡ false) (hull : List (List Float)) (d : List Float) where
+  pub search_starts : (p : List Float) (x : Float) → Mem p hull → x ≡ along p d → Searched goes hull d x hull
+  search_starts p x has is = ([], refl, (p, has, is), tt)
 
-  pub fell_ends : (m : ℕ) → 0 < m → m ≤ count → count ≤ m → key (start + m) ≡ key start → Fell key start here count → {A : Type 0} → A
-  fell_ends m some_points a b same (is, ways) = elim ways [
-      | inl none_yet ↦ absurd (omega only (some_points, a, none_yet))
-      | inr before ↦
-          let back : here ≡ start + m = omega only (is, a, b) in
-          absurd (grind_qf only (subst (λ v. lt v (key start) ≡ true) (ap key back ∙ same) before, lt_self (key start))) ]
+  pub search_goes_on : (x y after : Float) (q : List Float) (rest : List (List Float)) → y ≡ along q d
+      → Searched goes hull d x (q ∷ rest) → ((goes x y ≡ true) × (after ≡ y)) ⊎ ((goes x y ≡ false) × (after ≡ x))
+      → Searched goes hull d after rest
+  search_goes_on x y after q rest y_is (done, whole, place, all) ways =
+      let next : hull ≡ (done ++ [ q ]) ++ rest = whole ∙ sym (append_assoc done [ q ] rest) in
+      let has : Mem q hull = subst (Mem q) (sym whole) (mem-append_right done mem-cons_self) in
+      let both : ((p : List Float) × Mem p hull × (after ≡ along p d)) × Every (λ q. goes after (along q d) ≡ false) (done ++ [ q ]) = elim ways [
+        | inl (farther, is) ↦
+            ((q, has, is ∙ y_is), every_append done [ q ]
+              (every_from done all λ z before. subst (λ v. goes v (along z d) ≡ false) (sym is) (stays x y (along z d) farther before))
+              (subst₂ (λ v w. goes v w ≡ false) (sym is) y_is (never y), tt))
+        | inr (no_farther, is) ↦
+            ((place.0, place.1, is ∙ place.2), every_append done [ q ]
+              (every_from done all λ z before. subst (λ v. goes v (along z d) ≡ false) (sym is) before)
+              (subst₂ (λ v w. goes v w ≡ false) (sym is) y_is no_farther, tt)) ] in
+      (done ++ [ q ], next, both.0, both.1)
+
+  pub search_ends : (x : Float) → Searched goes hull d x []
+      → ((p : List Float) × Mem p hull × (x ≡ along p d)) × Every (λ q. goes x (along q d) ≡ false) hull
+  search_ends x (done, whole, place, all) = (place, subst (Every (λ q. goes x (along q d) ≡ false)) (sym (whole ∙ append-nil done)) all)
+
+-- Each direction has a farthest place, whatever the numbers are.
+mod _ (goes : Float → Float → Bool) (never : (x : Float) → goes x x ≡ false)
+    (stays : (x y z : Float) → goes x y ≡ true → goes x z ≡ false → goes y z ≡ false) (hull : List (List Float)) (d : List Float) where
+  abbrev End : Type 0
+  End = (y : Float) × ((p : List Float) × Mem p hull × (y ≡ along p d)) × Every (λ q. goes y (along q d) ≡ false) hull
+
+  end_step : (x y : Float) (q : List Float) (rest : List (List Float)) → y ≡ along q d → Searched goes hull d x (q ∷ rest)
+      → (c : Bool) → goes x y ≡ c → ((z : Float) → Searched goes hull d z rest → End) → End
+  end_step x y q rest y_is so_far true is go_on = go_on y (search_goes_on goes never stays hull d x y y q rest y_is so_far (inl (is, refl)))
+  end_step x y q rest y_is so_far false is go_on = go_on x (search_goes_on goes never stays hull d x y x q rest y_is so_far (inr (is, refl)))
+
+  end_from : (rest : List (List Float)) (x : Float) → Searched goes hull d x rest → End
+  end_from [] x so_far = let (place, all) = search_ends goes never stays hull d x so_far in (x, place, all)
+  end_from (q ∷ rest) x so_far = end_step x (along q d) q rest refl so_far (goes x (along q d)) refl (end_from rest)
+
+  pub has_end : (p : List Float) → Mem p hull → End
+  has_end p has = end_from hull (along p d) (search_starts goes never stays hull d p (along p d) has refl)
+
+pub has_rectangle : (hull : List (List Float)) (e p : List Float) → Mem p hull → (area : Float) × IsRectangle hull e area
+has_rectangle hull e p has =
+    let (far, far_at, far_all) = has_end Up lt_self up_stays hull e p has in
+    let (back, back_at, back_all) = has_end Down lt_self down_stays hull e p has in
+    let (top, top_at, top_all) = has_end Up lt_self up_stays hull (inward e) p has in
+    let (low, low_at, low_all) = has_end Down lt_self down_stays hull (inward e) p has in
+    (area_between far back top low, (far, back, top, low, (far_at, far_all), (back_at, back_all), (top_at, top_all), (low_at, low_all), refl))
+
+-- ---- The walks of the first pass
+
+-- One walk goes less than one round, and there is one walk for each edge.
+abbrev pub Walked : (m i place : ℕ) → Type 0
+Walked m i place = place ≤ m + i * m
+
+pub walk_ends : (m i now start : ℕ) → now < start + m → Walked m i start → Walked m (suc i) now
+walk_ends m i now start is before = omega only (is, before)
+
+-- ---- The bounds of the first pass
+
+-- `v` is not more than the area of the rectangle along `e`, if it is a number.
+abbrev pub Bound : (hull : List (List Float)) → List Float → Float → Type 0
+Bound hull e v = is_nan v ≡ false → (area : Float) → IsRectangle hull e area → lt area v ≡ false
+
+-- The entries are those of the edges from `a` to `b`, without `b`.
+abbrev pub Rows : (hull : List (List Float)) (m a b : ℕ) → List (Float × List Float) → Type 0
+Rows hull m a b [] = a ≡ b
+Rows hull m a b ((v, e) ∷ rest) = IsEdge hull m a e × Bound hull e v × Rows hull m (suc a) b rest
+
+pub rows_push : (hull : List (List Float)) (m a b : ℕ) (rows : List (Float × List Float)) (v : Float) (e : List Float)
+    → Rows hull m a b rows → IsEdge hull m b e → Bound hull e v → Rows hull m a (suc b) (rows ++ [ (v, e) ])
+rows_push hull m a b [] v e is edge bound =
+    (subst (λ i. IsEdge hull m i e) (sym is) edge, bound, ap suc is)
+rows_push hull m a b ((_, _) ∷ rows) v e (one, two, more) edge bound = (one, two, rows_push hull m (suc a) b rows v e more edge bound)
+
+pub rows_order : (hull : List (List Float)) (m a b : ℕ) (rows : List (Float × List Float)) → Rows hull m a b rows → a ≤ b
+rows_order hull m a b [] is = omega only is
+rows_order hull m a b ((_, _) ∷ rows) (_, _, more) = omega only (rows_order hull m (suc a) b rows more)
+
+abbrev pub OneEdge : (hull : List (List Float)) (m : ℕ) → List Float → Type 0
+OneEdge hull m e = (k : ℕ) × (k < m) × IsEdge hull m k e
 
 -- ---- The best edge
 
-abbrev pub Best : (hull : List (List Float)) (m n : ℕ) → Option (Float × List Float) → Type 0
-Best hull m n None = n ≡ 0
-Best hull m n (Some (area, e)) = Least hull m n area e
+-- `best` has the area and the direction of an edge, and none of the first `n` edges has a smaller area.
+abbrev pub Leads : (hull : List (List Float)) (m n : ℕ) → Float × List Float → Type 0
+Leads hull m n (area, e) =
+    ((k : ℕ) × (k < m) × IsEdge hull m k e × IsRectangle hull e area)
+    × ((j : ℕ) → j < n → (d : List Float) × (other : Float) × IsEdge hull m j d × IsRectangle hull d other × (lt other area ≡ false))
 
--- The state between two edges.
-abbrev pub Turned : (hull : List (List Float)) (m n far top back : ℕ) → Option (Float × List Float) → Type 0
-Turned hull m n far top back best =
-    (far ≤ m + n * m) × (top ≤ m + n * m) × (back ≤ m + n * m) × Best hull m n best
+pub leads_start : (hull : List (List Float)) (m : ℕ) (e : List Float) (area : Float) → OneEdge hull m e → IsRectangle hull e area
+    → Leads hull m 0 (area, e)
+leads_start hull m e area (k, before, edge) box = ((k, before, edge, box), λ j below. absurd (omega only below))
 
-mod _ (hull : List (List Float)) (m n : ℕ) (e : List Float) (area : Float)
-    (edge : IsEdge hull m n e) (box : IsRectangle hull m n e area) where
-  pub first_best : n ≡ 0 → Least hull m (suc n) area e
-  first_best start =
-      ((n, omega, edge, box), λ j below.
-        subst (λ v. (d : List Float) × (other : Float) × IsEdge hull m v d × IsRectangle hull m v d other × (lt other area ≡ false))
-          (omega only (start, below)) (e, area, edge, box, lt_self area))
+-- What is not below the bound `v` is not below `best`, if the bound is not below `best`.
+over_bound : (other v best : Float) → is_nan v ≡ false → lt other v ≡ false → lt v best ≡ false → lt other best ≡ false
+over_bound other v best number a b = by_cases (lt other best) refl
+  where
+    by_cases : (c : Bool) → lt other best ≡ c → lt other best ≡ false
+    by_cases false is = is
+    by_cases true is = absurd (grind_qf only
+      (is_true _ (lt_of_lt_of_le other best v (is_T _ is) (le_of_not-lt v best (grind_qf only number) (grind_qf only is) (grind_qf only b))), a))
 
-  pub new_best : (old : Float) (d : List Float) → Least hull m n old d → lt area old ≡ true → Least hull m (suc n) area e
-  new_best old d (_, all) less =
-      ((n, omega, edge, box), λ j below. elim (at_or_before j below) [
-        | inl before ↦
-            let (c, other, is_edge, is_box, not_below) = all j before in
-            (c, other, is_edge, is_box, not_less other old area not_below less)
+mod _ (hull : List (List Float)) (m n : ℕ) (e d : List Float) (old : Float) (best : Leads hull m n (old, d)) (edge : IsEdge hull m n e) where
+  keeps : (area : Float) → IsRectangle hull e area → lt area old ≡ false → Leads hull m (suc n) (old, d)
+  keeps area box not_below = (best.0, λ j below. elim (at_or_before j below) [
+        | inl before_n ↦ best.1 j before_n
         | inr same ↦
-            subst (λ v. (c : List Float) × (other : Float) × IsEdge hull m v c × IsRectangle hull m v c other × (lt other area ≡ false))
-              (sym same) (e, area, edge, box, lt_self area) ])
-
-  pub old_best : (old : Float) (d : List Float) → Least hull m n old d → lt area old ≡ false → Least hull m (suc n) old d
-  old_best old d ((k, before, is_edge, is_box), all) not_below =
-      ((k, omega only (before), is_edge, is_box), λ j below. elim (at_or_before j below) [
-        | inl before_n ↦ all j before_n
-        | inr same ↦
-            subst (λ v. (c : List Float) × (other : Float) × IsEdge hull m v c × IsRectangle hull m v c other × (lt other old ≡ false))
+            subst (λ v. (c : List Float) × (other : Float) × IsEdge hull m v c × IsRectangle hull c other × (lt other old ≡ false))
               (sym same) (e, area, edge, box, not_below) ])
 
-  -- The closure `is_none_or` and the branch after it.
-  pub best_after : (best : Option (Float × List Float)) → Best hull m n best → (less : Bool)
-      → ((old : Float × List Float) → best ≡ Some old → lt area old.0 ≡ less) → (best ≡ None → less ≡ true)
-      → (after : Option (Float × List Float)) → ((less ≡ true) × (after ≡ Some (area, e))) ⊎ ((less ≡ false) × (after ≡ best))
-      → Best hull m (suc n) after
-  best_after None start less _ none_so after ways = elim ways [
-      | inl (_, is) ↦ subst (Best hull m (suc n)) (sym is) (first_best start)
-      | inr (no_less, _) ↦ absurd (grind_qf only (no_less, none_so refl)) ]
-  best_after (Some (old, d)) all less some_so _ after ways = elim ways [
-      | inl (yes_less, is) ↦ subst (Best hull m (suc n)) (sym is) (new_best old d all (some_so (old, d) refl ∙ yes_less))
-      | inr (no_less, is) ↦ subst (Best hull m (suc n)) (sym is) (old_best old d all (some_so (old, d) refl ∙ no_less)) ]
+  changes : (area : Float) → IsRectangle hull e area → n < m → lt area old ≡ true → Leads hull m (suc n) (area, e)
+  changes area box inside less =
+      ((n, inside, edge, box), λ j below. elim (at_or_before j below) [
+        | inl before ↦
+            let (c, other, is_edge, is_box, not_below) = best.1 j before in
+            (c, other, is_edge, is_box, not_less other old area not_below less)
+        | inr same ↦
+            subst (λ v. (c : List Float) × (other : Float) × IsEdge hull m v c × IsRectangle hull c other × (lt other area ≡ false))
+              (sym same) (e, area, edge, box, lt_self area) ])
+
+  -- The edge is measured, and it is the best one if its area is less.
+  pub measured : (area : Float) (after : Float × List Float) → IsRectangle hull e area → n < m
+      → ((lt area old ≡ true) × (after ≡ (area, e))) ⊎ ((lt area old ≡ false) × (after ≡ (old, d))) → Leads hull m (suc n) after
+  measured area after box inside ways = elim ways [
+      | inl (less, is) ↦ subst (Leads hull m (suc n)) (sym is) (changes area box inside less)
+      | inr (no_less, is) ↦ subst (Leads hull m (suc n)) (sym is) (keeps area box no_less) ]
+
+  -- The edge is not measured: its bound is not below the best area.
+  pub skipped : (v : Float) (p : List Float) → Mem p hull → Bound hull e v → is_nan v ≡ false → lt v old ≡ false → Leads hull m (suc n) (old, d)
+  skipped v p has bound number no_less =
+      let (area, box) = has_rectangle hull e p has in
+      keeps area box (over_bound area v old number (bound number area box) no_less)

@@ -10,15 +10,21 @@
 use core::cmp::Ordering;
 use core::num::MaybeNan;
 
+use arcs2d::units::unit_2d;
 use errors::Result;
+use exact_signs::orient2d;
 use extents::Extent3d;
 use fit::{PointSetType, best_fit_plane, best_fit_point};
 use geom::num_line::segment_point_distance;
 use geom::polygon::polygon_area;
 use pseudo_box::{BoxBasis, PseudoBox};
-use vectors::{FloatTests, Point3, UnitVec3};
+use vectors::{FloatTests, Point2, Point3, UnitVec3, Vec3};
 
 type Real = MaybeNan<f64>;
+
+const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+const MIN_POSITIVE: Real = MaybeNan::new(f64::MIN_POSITIVE);
+const NAN: Real = MaybeNan::new(f64::NAN);
 
 /// `f64::total_cmp`. The type does not tell the sign and the bits of a NaN, so the place of a NaN is open.
 trait FloatOrder: Copy {
@@ -298,14 +304,19 @@ fn sort_pairs(xs: &mut [[Real; 2]])
 fn convex_hull(mut pts: Vec<[Real; 2]>) -> Vec<[Real; 2]>
     ensures { specs.HullOf pts result }
 {
+    // -0 is made +0: `total_cmp` puts it first, and the chains need the order of the numbers
+    for q in &mut pts {
+        *q = q.map(|c| c + 0.0);
+    }
     sort_pairs(&mut pts);
     pts.dedup();
     if pts.len() < 3 {
         return pts;
     }
-    let turn = |o: [Real; 2], a: [Real; 2], b: [Real; 2]| {
-        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-    };
+    // Exact: a point given twice, one rounding step apart, gives a turn that is all rounding,
+    // and the wrong sign keeps a point inside the hull and loses an edge.
+    let at = |[x, y]: [Real; 2]| Point2::new(x, y);
+    let left = |o, a, b| ensures { specs.Decides o a b result } { orient2d(at(o), at(a), at(b)) == Ordering::Greater };
     let mut hull: Vec<[Real; 2]> = Vec::with_capacity(pts.len() + 1);
     // the lower chain left to right, then the upper one back
     for pass in [pts.as_slice(), &[]] {
@@ -313,7 +324,7 @@ fn convex_hull(mut pts: Vec<[Real; 2]>) -> Vec<[Real; 2]>
     }
     for &p in &pts {
         while let [.., a, b] = hull[..] {
-            if turn(a, b, p) > 0.0 {
+            if left(a, b, p) {
                 break;
             }
             hull.pop();
@@ -324,7 +335,7 @@ fn convex_hull(mut pts: Vec<[Real; 2]>) -> Vec<[Real; 2]>
     for &p in pts.iter().rev().skip(1) {
         while hull.len() >= lower {
             let [.., a, b] = hull[..] else { break };
-            if turn(a, b, p) > 0.0 {
+            if left(a, b, p) {
                 break;
             }
             hull.pop();
@@ -334,6 +345,29 @@ fn convex_hull(mut pts: Vec<[Real; 2]>) -> Vec<[Real; 2]>
     // the last point is the first again
     hull.pop();
     hull
+}
+
+/// The next vertex from `k` on where the key stops growing. In Rust this is a closure of `least_area_direction`
+/// with the parameter `key: &dyn Fn(usize) -> f64`. Here it is a function, because a `dyn Fn` has no contract.
+#[total]
+fn climb<K>(m: usize, mut k: usize, key: K) -> usize
+    where K: Fn(usize) -> Real + Drop
+    requires { k + 2 * m < 2 ^ 64 }
+    requires { (i : ℕ) → K-Fn.pre key i }
+    ensures { (f : ℕ → specs.Float) → ((i : ℕ) (v : specs.Float) → K-Fn.post key i v → v ≡ f i) → specs.Climbs f m k result }
+{
+    // It looks past one vertex, because a corner given twice ties with its copy. At most m steps.
+    for _ in 0..m {
+        let here = key(k);
+        if key(k + 1) > here {
+            k += 1;
+        } else if key(k + 2) > here {
+            k += 2;
+        } else {
+            break;
+        }
+    }
+    k
 }
 
 #[total]
@@ -356,6 +390,10 @@ fn least_area_direction(hull: &[[Real; 2]]) -> Option<[Real; 2]>
         let len = MaybeNan::new(f64::from_bits(
             fmath_root::hypot(f64::from_bits(dx.to_bits()), f64::from_bits(dy.to_bits())).to_bits(),
         ));
+        if len < MIN_POSITIVE {
+            // such a length has few digits: scaled first, or the direction is not unit
+            return unit_2d([dx, dy]).unwrap_or([NAN; 2]);
+        }
         [dx / len, dy / len]
     };
     match m {
@@ -379,38 +417,66 @@ fn least_area_direction(hull: &[[Real; 2]]) -> Option<[Real; 2]>
         requires { best < at.now.m.now × i < at.now.m.now }
         ensures { result < at.now.m.now }
     { if -dot(at(i), e0) > -dot(at(best), e0) { i } else { best } });
-    let mut best: Option<(Real, [Real; 2])> = None;
+    let mut bounds = Vec::with_capacity(m);
+    let mut least = (INFINITY, e0);
     for i in 0..m {
         let e = edge(i);
         let n = [-e[1], e[0]];
-        // each extreme only moves forward as the edge turns; m steps bound each walk
-        for _ in 0..m {
-            if dot(at(far + 1), e) > dot(at(far), e) {
-                far += 1;
-            } else {
-                break;
-            }
+        // each extreme only moves forward as the edge turns
+        far = climb(m, far, |k|
+            requires { 0 < at.now.m.now }
+            ensures { result ≡ specs.along (specs.at at.now.hull.now at.now.m.now k) e.now }
+        { dot(at(k), e) });
+        top = climb(m, top, |k|
+            requires { 0 < at.now.m.now }
+            ensures { result ≡ specs.along (specs.at at.now.hull.now at.now.m.now k) n.now }
+        { dot(at(k), n) });
+        back = climb(m, back, |k|
+            requires { 0 < at.now.m.now }
+            ensures { result ≡ specs.against (specs.at at.now.hull.now at.now.m.now k) e.now }
+        { -dot(at(k), e) });
+        // Vertices one rounding step apart can tie and stop a walk too early, and the
+        // edge between them has a direction of its own. But each walk stops at a vertex, so
+        // this is at most the area around all vertices.
+        let bound = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
+        if bound < least.0 {
+            least = (bound, e);
         }
-        for _ in 0..m {
-            if dot(at(top + 1), n) > dot(at(top), n) {
-                top += 1;
-            } else {
-                break;
+        bounds.push((bound, e));
+    }
+    // Only an edge whose bound is less than the best area can have a smaller one. A NaN is
+    // no bound.
+    let mut best = (rectangle_area(hull, least.1), least.1);
+    for (bound, e) in bounds {
+        if bound < best.0 || bound.is_nan() {
+            let area = rectangle_area(hull, e);
+            if area < best.0 {
+                best = (area, e);
             }
-        }
-        for _ in 0..m {
-            if dot(at(back + 1), e) < dot(at(back), e) {
-                back += 1;
-            } else {
-                break;
-            }
-        }
-        let area = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
-        if best.is_none_or(|(a, _)| area < a) {
-            best = Some((area, e));
         }
     }
-    best.map(|(_, e)| e)
+    Some(best.1)
+}
+
+/// The area of the rectangle along the unit direction `e` around all vertices.
+#[total]
+fn rectangle_area(hull: &[[Real; 2]], e: [Real; 2]) -> Real
+    requires { 0 < length hull.now }
+    ensures { specs.IsRectangle hull.now e result }
+{
+    let dot = |a: [Real; 2], d: [Real; 2]| -> Real ensures { result ≡ specs.along a d } { a[0] * d[0] + a[1] * d[1] };
+    let n = [-e[1], e[0]];
+    let [p, ..] = hull[..] else { return 0.0 };
+    let (along, across) = (dot(p, e), dot(p, n));
+    let (mut far, mut back, mut top, mut low) = (along, along, across, across);
+    for &q in hull {
+        let (along, across) = (dot(q, e), dot(q, n));
+        far = if along > far { along } else { far };
+        back = if along < back { along } else { back };
+        top = if across > top { across } else { top };
+        low = if across < low { across } else { low };
+    }
+    (far - back) * (top - low)
 }
 
 #[derive(Clone, PartialEq, Drop)]
@@ -459,6 +525,7 @@ impl PointLoop {
     pub fn containment(&self, point: Point3) -> PointContainment
         requires { length self.now.set.points < 2 ^ 30 }
         ensures { result ≡ specs.contained self.now.set.tol_3d self.now.set.frame self.now.set.bbox self.now.set.points point }
+        ensures clear { specs.HasClearSegments self.now.set.tol_3d self.now.set.bbox self.now.set.points point result }
     {
         let tol = self.set.tol_3d;
         let points = &self.set.points;
@@ -470,25 +537,29 @@ impl PointLoop {
         }
         let normal = self.set.normal();
         let mut this_pt = last;
+        let mut to_this = this_pt - point;
         let mut prev_quad = self.quadrant(point, this_pt);
         let mut accum = 0;
         for &p in points {
-            let prev_pt = this_pt;
+            let (prev_pt, to_prev) = (this_pt, to_this);
             this_pt = p;
-            if this_pt.closer_than(tol, point) {
+            to_this = this_pt - point;
+            // A segment that stays in a quadrant counts too: it can cut the quadrant's corner
+            // and pass the point within the tolerance.
+            if !past_on_an_axis(to_prev, to_this, tol)
+                && (this_pt.closer_than(tol, point)
+                    || segment_point_distance(prev_pt, this_pt, point).0 <= tol)
+            {
                 return PointContainment::OnBoundary;
             }
             let this_quad = self.quadrant(point, this_pt);
             let delta = this_quad - prev_quad;
             if delta != 0 {
-                if segment_point_distance(prev_pt, this_pt, point).0 <= tol {
-                    return PointContainment::OnBoundary;
-                }
                 accum += match delta {
                     1 | -3 => 1,
                     -1 | 3 => -1,
                     // a diagonal step: clockwise or counter-clockwise about the point
-                    _ if (prev_pt - point).cross(this_pt - point).dot(*normal) > 0.0 => 2,
+                    _ if to_prev.cross(to_this).dot(*normal) > 0.0 => 2,
                     _ => -2,
                 };
             }
@@ -500,4 +571,18 @@ impl PointLoop {
             _ => PointContainment::Unknown,
         }
     }
+}
+
+#[total]
+fn past(a: Real, b: Real, tol: Real) -> bool
+    ensures { result ≡ specs.past a b tol }
+{
+    (a > tol && b > tol) || (a < -tol && b < -tol)
+}
+
+#[total]
+fn past_on_an_axis(a: Vec3, b: Vec3, tol: Real) -> bool
+    ensures { result ≡ specs.past_on_an_axis a b tol }
+{
+    past(a.x, b.x, tol) || past(a.y, b.y, tol) || past(a.z, b.z, tol)
 }

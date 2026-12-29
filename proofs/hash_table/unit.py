@@ -64,7 +64,7 @@ UNIT = Unit(
             "MAX_ALLOC_BYTES": "scx_num::limits",
             "try_filled": "scx_num::limits",
             "Extent3d": "scx_num::extent3d",
-            "FixedState": "scx_num::hash",
+            "FixedState": "scx_base::hash",
             "HashSet": "std::collections",
             "RangeInclusive": "core::ops",
             "Point3": "scx_num::math",

@@ -1,20 +1,26 @@
 -- What the sum over the cells promises.
 from Prim.Native.Nat use ℕ
 use Prim.Native.Nat as N
-from Rattle.interval.specs.Holding use Holds, HoldsQ
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌ as ◌+ᶠ◌
+from Rattle.interval.specs.Holding use AtLeast, AtLeastQ, AtMost, AtMostQ, Holds, HoldsQ
 from Rattle.interval.specs.Laws use AddsQ
 from Rattle.interval.specs.Neighbours use Ordered
-from Rattle.interval.specs.Reals use adds
+from Rattle.interval.specs.Reals use adds, from_above, from_below
 from Rattle.interval.types use Ivl
 from Rattle.mass_sum.types use Cell
+from RattleFloats.Ieee use Float, fin, inf, nan
+from RattleFloats.Proofs.Real use rat-add, ≤_refl
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, to_≡, ◌&◌
+use RattleFloats.Solve.Rat as Q
+from RattleFloats.Value use IsFinite, val
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
 use reals.Field.CompleteField as R
-from reals.Rational.Rat use ℚ, 𝟘, ◌+◌
+from reals.Field.CompleteField use rat
+from reals.Rational.Rat use ℚ, 𝟘, ◌+◌, ◌≤◌
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
-from RattleFloats.Solve.Real use atom, follows, lin, to_≡
-use RattleFloats.Solve.Rat as Q
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
 from std.Path use subst, sym, ◌≡◌
 
 -- A cell that is not finite counts in `open`: one more when it comes in, and one less when it goes out.
@@ -26,64 +32,169 @@ abbrev pub total : List ℚ → ℚ
 total [] = 𝟘
 total (x ∷ xs) = x + total xs
 
--- The value of each cell holds the number at its place.
-abbrev pub EachCell : List Cell → List ℚ → Type 0
-EachCell [] [] = Unit {0}
-EachCell (c ∷ cs) (x ∷ xs) = HoldsQ c.value x × EachCell cs xs
-EachCell [] (_ ∷ _) = ⊥
-EachCell (_ ∷ _) [] = ⊥
+-- Each interval holds the number at its place.
+abbrev pub EachValue : List Ivl → List ℚ → Type 0
+EachValue [] [] = Unit {0}
+EachValue (v ∷ vs) (x ∷ xs) = HoldsQ v x × EachValue vs xs
+EachValue [] (_ ∷ _) = ⊥
+EachValue (_ ∷ _) [] = ⊥
 
--- The result holds the sum of a number of `start` and one number for each cell.
-abbrev pub HoldsSum : (start : Ivl) → List Cell → Ivl → Type 0
-HoldsSum start cells result = (c : ℚ) (xs : List ℚ) → HoldsQ start c → EachCell cells xs → HoldsQ result (c + total xs)
+-- The result holds the sum of a number of `start` and one number of each value.
+abbrev pub HoldsSum : (start : Ivl) → List Ivl → Ivl → Type 0
+HoldsSum start values result = (c : ℚ) (xs : List ℚ) → HoldsQ start c → EachValue values xs → HoldsQ result (c + total xs)
 
 -- The result comes from `start` by one step for each item, in turn.
 abbrev pub Runs : {A K : Type 0} (step : K → A → K → Type 0) → K → List A → K → Type 0
 Runs step start [] result = result ≡ start
 Runs {K} step start (x ∷ xs) result = (next : K) × step start x next × Runs step next xs result
 
-abbrev pub AddsCell : (a : Ivl) (c : Cell) (next : Ivl) → Type 0
-AddsCell a c next = AddsQ a c.value next
+-- The result comes from `start` by one `+` for each value: each `+` rounds outward.
+abbrev pub Summed : (start : Ivl) → List Ivl → Ivl → Type 0
+Summed = Runs AddsQ
 
--- The result comes from `start` by one `+` for each cell.
-abbrev pub Summed : (start : Ivl) → List Cell → Ivl → Type 0
-Summed = Runs AddsCell
+abbrev pub AllFinite : List Ivl → Type 0
+AllFinite [] = Unit {0}
+AllFinite (v ∷ vs) = (IsFinite v.lo × IsFinite v.hi) × AllFinite vs
+
+-- The exact sums of the ends
+abbrev pub lows : List Ivl → ℚ
+lows [] = 𝟘
+lows (v ∷ vs) = val v.lo + lows vs
+
+abbrev pub highs : List Ivl → ℚ
+highs [] = 𝟘
+highs (v ∷ vs) = val v.hi + highs vs
+
+-- All ends are finite, and the ends of the result are finite and at or outside of the exact sums of the ends.
+pub record SumsEnds (start : Ivl) (values : List Ivl) (result : Ivl) : Type 0 where
+  pub start_finite : IsFinite start.lo × IsFinite start.hi
+  pub all_finite : AllFinite values
+  pub finite : IsFinite result.lo × IsFinite result.hi
+  pub low : val result.lo ≤ val start.lo + lows values
+  pub high : val start.hi + highs values ≤ val result.hi
+
+-- One turn of `resum` for one end: a cell that is not finite adds nothing.
+abbrev pub AddsEnd : (end : Ivl → Float) → (acc : Float) → Cell → (next : Float) → Type 0
+AddsEnd end acc c next = (Ordered c.value.lo c.value.hi → next ≡ acc +ᶠ end c.value) × ((Ordered c.value.lo c.value.hi → ⊥) → next ≡ acc)
+
+-- The plain sum of doubles of the finite cells in turn, from 0
+abbrev pub Resums : (end : Ivl → Float) → List Cell → Float → Type 0
+Resums end = Runs (AddsEnd end) (lit 0)
+
+-- The two ways of `summed`: the exact sums of the ends, rounded once, or one outward `+` for each value.
+abbrev pub SumsAll : (start : Ivl) → List Ivl → Ivl → Type 0
+SumsAll start values result = SumsEnds start values result ⊎ Summed start values result
+
+-- The enclosures of the cells
+abbrev pub values : List Cell → List Ivl
+values [] = []
+values (c ∷ cs) = c.value ∷ values cs
 
 abbrev pub total_real : List ℝ → ℝ
 total_real [] = R.𝟘
 total_real (x ∷ xs) = R.◌+◌ x (total_real xs)
 
-abbrev pub EachReal : List Cell → List ℝ → Type 0
+abbrev pub EachReal : List Ivl → List ℝ → Type 0
 EachReal [] [] = Unit {0}
-EachReal (c ∷ cs) (x ∷ xs) = Holds c.value x × EachReal cs xs
+EachReal (v ∷ vs) (x ∷ xs) = Holds v x × EachReal vs xs
 EachReal [] (_ ∷ _) = ⊥
 EachReal (_ ∷ _) [] = ⊥
 
--- For the real numbers: the exact values of the cells are integrals, not rationals.
-pub sum_holds : (start : Ivl) (cells : List Cell) (result : Ivl) → Summed start cells result
-    → (c : ℝ) (xs : List ℝ) → Holds start c → EachReal cells xs → Holds result (R.◌+◌ c (total_real xs))
-sum_holds start [] result is c [] h _ = subst (λ v. Holds result v) (sym (no_more c)) (subst (λ i. Holds i c) (sym is) h)
+-- ---- What the two ways hold
+
+steps_hold : (start : Ivl) (vs : List Ivl) (result : Ivl) → Summed start vs result
+    → (c : ℝ) (xs : List ℝ) → Holds start c → EachReal vs xs → Holds result (R.◌+◌ c (total_real xs))
+steps_hold start [] result is c [] h _ = subst (λ v. Holds result v) (sym (no_more c)) (subst (λ i. Holds i c) (sym is) h)
   where
     no_more : (c : ℝ) → R.◌+◌ c R.𝟘 ≡ c
     no_more c = to_≡ (lin tt (reify atom) unfold follows in tt)
-sum_holds start (cell ∷ cells) result (next, added, rest) c (x ∷ xs) h (k, ks) =
+steps_hold start (v ∷ vs) result (next, added, rest) c (x ∷ xs) h (k, ks) =
     subst (Holds result) (regroup c x (total_real xs))
-      (sum_holds next cells result rest (R.◌+◌ c x) xs (adds start cell.value next added c x h k) ks)
+      (steps_hold next vs result rest (R.◌+◌ c x) xs (adds start v next added c x h k) ks)
   where
     regroup : (c x t : ℝ) → R.◌+◌ (R.◌+◌ c x) t ≡ R.◌+◌ c (R.◌+◌ x t)
     regroup c x t = to_≡ (lin tt (reify atom) unfold follows in tt)
-sum_holds _ [] _ _ _ (_ ∷ _) _ never = absurd never
-sum_holds _ (_ ∷ _) _ _ _ [] _ never = absurd never
+steps_hold _ [] _ _ _ (_ ∷ _) _ never = absurd never
+steps_hold _ (_ ∷ _) _ _ _ [] _ never = absurd never
 
-pub sum_holds_rational : (start : Ivl) (cells : List Cell) (result : Ivl) → Summed start cells result → HoldsSum start cells result
-sum_holds_rational start [] result is c [] h _ = subst (λ v. HoldsQ result v) (sym (no_more c)) (subst (λ i. HoldsQ i c) (sym is) h)
+steps_hold_rational : (start : Ivl) (vs : List Ivl) (result : Ivl) → Summed start vs result → HoldsSum start vs result
+steps_hold_rational start [] result is c [] h _ = subst (λ v. HoldsQ result v) (sym (no_more c)) (subst (λ i. HoldsQ i c) (sym is) h)
   where
     no_more : (c : ℚ) → c + 𝟘 ≡ c
     no_more c = Q.ring (reify Q.atom) unfold Q.alike in tt
-sum_holds_rational start (cell ∷ cells) result (next, added, rest) c (x ∷ xs) h (k, ks) =
-    subst (HoldsQ result) (regroup c x (total xs)) (sum_holds_rational next cells result rest (c + x) xs (added.0 c x h k) ks)
+steps_hold_rational start (v ∷ vs) result (next, added, rest) c (x ∷ xs) h (k, ks) =
+    subst (HoldsQ result) (regroup c x (total xs)) (steps_hold_rational next vs result rest (c + x) xs (added.0 c x h k) ks)
   where
     regroup : (c x t : ℚ) → c + x + t ≡ c + (x + t)
     regroup c x t = Q.ring (reify Q.atom) unfold Q.alike in tt
-sum_holds_rational _ [] _ _ _ (_ ∷ _) _ never = absurd never
-sum_holds_rational _ (_ ∷ _) _ _ _ [] _ never = absurd never
+steps_hold_rational _ [] _ _ _ (_ ∷ _) _ never = absurd never
+steps_hold_rational _ (_ ∷ _) _ _ _ [] _ never = absurd never
+
+-- A finite end is a limit.
+least_real : (a : Float) (x : ℝ) → IsFinite a → AtLeast a x → R.◌≤◌ (rat (val a)) x
+unfolding AtLeast
+least_real (fin _ _ _) _ _ h = h
+least_real (inf _) _ never _ = absurd never
+least_real (nan _ _ _) _ never _ = absurd never
+
+most_real : (a : Float) (x : ℝ) → IsFinite a → AtMost a x → R.◌≤◌ x (rat (val a))
+unfolding AtMost
+most_real (fin _ _ _) _ _ h = h
+most_real (inf _) _ never _ = absurd never
+most_real (nan _ _ _) _ never _ = absurd never
+
+least_is : (a : Float) (x : ℚ) → IsFinite a → AtLeastQ a x ↔ (val a ≤ x)
+unfolding AtLeastQ
+least_is (fin _ _ _) _ _ = (λ h. h, λ h. h)
+least_is (inf _) _ never = absurd never
+least_is (nan _ _ _) _ never = absurd never
+
+most_is : (a : Float) (x : ℚ) → IsFinite a → AtMostQ a x ↔ (x ≤ val a)
+unfolding AtMostQ
+most_is (fin _ _ _) _ _ = (λ h. h, λ h. h)
+most_is (inf _) _ never = absurd never
+most_is (nan _ _ _) _ never = absurd never
+
+ends_rational : (vs : List Ivl) (xs : List ℚ) → AllFinite vs → EachValue vs xs → (lows vs ≤ total xs) × (total xs ≤ highs vs)
+ends_rational [] [] _ _ = (Q.lin tt (reify Q.atom) unfold Q.follows in tt, Q.lin tt (reify Q.atom) unfold Q.follows in tt)
+ends_rational (v ∷ vs) (x ∷ xs) ((L, H), more) (k, ks) =
+    let (low, high) = ends_rational vs xs more ks in
+    let under = (least_is v.lo x L).0 k.0 in
+    let over = (most_is v.hi x H).0 k.1 in
+    (Q.lin (low Q.& under) (reify Q.atom) unfold Q.follows in tt, Q.lin (high Q.& over) (reify Q.atom) unfold Q.follows in tt)
+ends_rational [] (_ ∷ _) _ never = absurd never
+ends_rational (_ ∷ _) [] _ never = absurd never
+
+ends_real : (vs : List Ivl) (xs : List ℝ) → AllFinite vs → EachReal vs xs
+    → R.◌≤◌ (rat (lows vs)) (total_real xs) × R.◌≤◌ (total_real xs) (rat (highs vs))
+ends_real [] [] _ _ = (≤_refl _, ≤_refl _)
+ends_real (v ∷ vs) (x ∷ xs) ((L, H), more) (k, ks) =
+    let (low, high) = ends_real vs xs more ks in
+    let under = least_real v.lo x L k.0 in
+    let over = most_real v.hi x H k.1 in
+    ( lin (low & under & of_≡ (rat-add (val v.lo) (lows vs))) (reify atom) unfold follows in tt
+    , lin (high & over & of_≡ (rat-add (val v.hi) (highs vs))) (reify atom) unfold follows in tt )
+ends_real [] (_ ∷ _) _ never = absurd never
+ends_real (_ ∷ _) [] _ never = absurd never
+
+pub sum_holds_rational : (start : Ivl) (vs : List Ivl) (result : Ivl) → SumsAll start vs result → HoldsSum start vs result
+sum_holds_rational start vs result (inr steps) c xs h ks = steps_hold_rational start vs result steps c xs h ks
+sum_holds_rational start vs result (inl ends) c xs h ks =
+    let (low, high) = ends_rational vs xs ends.all_finite ks in
+    let under = (least_is start.lo c ends.start_finite.0).0 h.0 in
+    let over = (most_is start.hi c ends.start_finite.1).0 h.1 in
+    ( (least_is result.lo _ ends.finite.0).1 (Q.lin (low Q.& under Q.& ends.low) (reify Q.atom) unfold Q.follows in tt)
+    , (most_is result.hi _ ends.finite.1).1 (Q.lin (high Q.& over Q.& ends.high) (reify Q.atom) unfold Q.follows in tt) )
+
+-- For the real numbers: the exact values of the cells are integrals, not rationals.
+pub sum_holds : (start : Ivl) (vs : List Ivl) (result : Ivl) → SumsAll start vs result
+    → (c : ℝ) (xs : List ℝ) → Holds start c → EachReal vs xs → Holds result (R.◌+◌ c (total_real xs))
+sum_holds start vs result (inr steps) c xs h ks = steps_hold start vs result steps c xs h ks
+sum_holds start vs result (inl ends) c xs h ks =
+    let (low, high) = ends_real vs xs ends.all_finite ks in
+    let under = least_real start.lo c ends.start_finite.0 h.0 in
+    let over = most_real start.hi c ends.start_finite.1 h.1 in
+    ( from_below result.lo _ (λ no. no (val start.lo + lows vs, (least_is result.lo _ ends.finite.0).1 ends.low
+        , lin (low & under & of_≡ (rat-add (val start.lo) (lows vs))) (reify atom) unfold follows in tt))
+    , from_above result.hi _ (λ no. no (val start.hi + highs vs, (most_is result.hi _ ends.finite.1).1 ends.high
+        , lin (high & over & of_≡ (rat-add (val start.hi) (highs vs))) (reify atom) unfold follows in tt)) )

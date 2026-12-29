@@ -50,9 +50,15 @@ UNIT = Unit(
         ("ball_rt", "exponent"): "ball",
         ("ball_rt", "scaled"): "ball",
         ("ball_rt", "Ball::enclosing"): "ball",
+        ("ball_rt", "Ball::about"): "ball",
         ("ball_rt", "Ball::scaled"): "ball",
         ("ball_rt", "Ball::smallest"): "ball",
         ("ball_rt", "Ball::covers"): "ball",
+        ("ball_rt", "Ball::reach"): "ball",
+        ("ball_rt", "Ball::reach2"): "ball",
+        ("ball_rt", "farthest2"): "ball",
+        ("ball_rt", "length_up"): "ball",
+        ("ball_rt", "larger"): "ball",
         ("ball_rt", "Ball::diameter"): "ball",
         ("ball_rt", "Ball::holds"): "ball",
         ("ball_rt", "through"): "ball",
@@ -104,10 +110,14 @@ UNIT = Unit(
         ("polyline_rt", "simplify_indices"): "polyline",
         ("polyline_rt", "simplify"): "polyline",
         ("footprint_rt", "path_runs_inside"): "footprint",
+        ("footprint_rt", "runs_inside"): "footprint",
+        ("footprint_rt", "reaches"): "footprint",
+        ("footprint_rt", "apart"): "footprint",
+        ("footprint_rt", "push_cut"): "footprint",
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
-        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3, "scale_by_pow2": "scx_num::rational"},
+        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3, "scale_by_pow2": "scx_num::rational", "sqrt": VECTOR3},
         "footprint": {"Point2": "scx_num::vector2d"},
         "line": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "Vec3": VECTOR3}
         | {n: "scx_num::line" for n in LINES},
@@ -138,10 +148,11 @@ UNIT = Unit(
     closures={("ball_rt", "scaled"): ("by = |x| -> Real",)},
     consts={
         ("ball_rt", "PLAIN"): "ball",
+        ("ball_rt", "LEAST_SQUARED"): "ball",
         ("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint",
     },
     types={("footprint_rt", "Region"): "footprint"},
-    partial=(("footprint_rt", "path_runs_inside"), ("polyline_rt", "simplify")),
+    partial=(("footprint_rt", "path_runs_inside"), ("footprint_rt", "runs_inside"), ("polyline_rt", "simplify")),
     enums={("plane_rt", "PlanesIntersection"): "plane"},
     known={"num_line": {"HALF_PI": "crate::math"}},
     heads={
@@ -149,7 +160,7 @@ UNIT = Unit(
         " footprint; mod line; mod num_line; mod plane; mod polygon; mod polyline; mod segment_band; type Real"
         " = MaybeNan<f64>;",
         "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec;"
-        " use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, Vec3 }; use crate::{ TWO, ZERO };"
+        " use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, Vec3, sqrt }; use crate::{ TWO, ZERO };"
         " type Real = MaybeNan<f64>; impl Ball {}",
         "footprint_rt": "use core::marker::Unconditional; use core::num::MaybeNan; use std::vec::Vec;"
         " use vectors::{FloatTests, Point2}; use crate::num_line::nearest_on_segment_2d;"
@@ -173,6 +184,10 @@ UNIT = Unit(
     # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open.
     # `NumberOrder` has the same text. Its contract is for two numbers.
     rattle_only={
+        # `next_up` of `f64`, which `Real` does not have.
+        ("ball_rt", "Steps"): "trait Steps: Copy { fn next_up(self) -> Self; }",
+        ("ball_rt", "<f64 as Steps>"): "impl Steps for f64 { fn next_up(self) -> Self {"
+        " MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) } }",
         ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
         " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
@@ -183,7 +198,7 @@ UNIT = Unit(
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
     not_proved=(
         # False in rare cases: the rounding can give a wrong support.
-        "That `Ball::enclosing` gives the smallest ball, or a ball that holds every finite point. It can miss a point that comes"
-        " before the fourth point of a ball through four, in the order of `shuffle`.",
+        "That `Ball::enclosing` gives the smallest ball. The rounding can give a wrong support. Proved is: the radius is at"
+        " most twice that of the smallest ball, with the rounding.",
     ),
 )

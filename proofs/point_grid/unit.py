@@ -13,7 +13,7 @@ UNIT = Unit(
         ("lib", "PointGrid::near"): "point_grid",
         ("lib", "cell"): "point_grid",
     },
-    imports={"point_grid": {"HashMap": "std::collections", "FixedState": "scx_num::hash", "Point3": "scx_num::vector3d"}},
+    imports={"point_grid": {"HashMap": "std::collections", "FixedState": "scx_base::hash", "Point3": "scx_num::vector3d"}},
     fixed={},
     rattle_only={
         ("lib", "IsFinite"): "trait IsFinite { fn is_finite(self) -> bool; }",

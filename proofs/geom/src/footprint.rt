@@ -15,12 +15,52 @@ pub type Region = Vec<Vec<Point2>>;
 
 const RUN_CLEARANCE_FLOOR: Real = 1e-9;
 
-// `runs` gives the answer for each path. It allows one answer only (`one_answer` in `proofs/Once.antt`), so it tells exactly
-// when the answer is `true`. Then some point is in one of the regions (`some_inside` in the same file).
-// The contract of `Flatten::next` asks that `next` of its source ends for each source. `Flatten` promises this for a finite source only.
+// `runs` joins with "or" the answer for all regions together and the answers for each region alone that the path reaches. It allows one
+// answer only (`one_for_all` in `proofs/Once.antt`). An answer `true` for all regions together stays (`together_stays` in the same
+// file), and a region that the path reaches and that gives `true` alone is sufficient (`no_region_hides`). If the path does not reach a
+// region, no exact point of the path is in the box of its outer loop (`misses` in `proofs/Apart.antt`).
 #[partial]
 #[never_panics]
 pub fn path_runs_inside(path: &[Point2], regions: &[Region], margin: Real) -> bool
+    ensures runs { specs.RunsInsideAny path.now regions.now margin result }
+{
+    runs_inside(path, regions, margin)
+        || (regions.len() > 1
+            && regions
+                .iter()
+                .any(|r| reaches(path, r) && runs_inside(path, std::slice::from_ref(r), margin)))
+}
+
+#[total]
+fn reaches(path: &[Point2], region: &[Vec<Point2>]) -> bool
+    ensures { result ≡ specs.reaches path.now region.now }
+{
+    let Some(outer) = region.first() else {
+        return false;
+    };
+    path.len() < 2
+        || path
+            .windows(2)
+            .any(|w| matches!(*w, [p, q] if !apart(p, q, outer)))
+}
+
+#[total]
+fn apart(p: Point2, q: Point2, corners: &[Point2]) -> bool
+    ensures { result ≡ specs.apart p q corners.now }
+{
+    corners.iter().all(|c| c.x > p.x && c.x > q.x)
+        || corners.iter().all(|c| c.x < p.x && c.x < q.x)
+        || corners.iter().all(|c| c.y > p.y && c.y > q.y)
+        || corners.iter().all(|c| c.y < p.y && c.y < q.y)
+}
+
+// `runs` gives the answer for each path. It allows one answer only (`one_answer` in `proofs/Once.antt`), so it tells exactly
+// when the answer is `true`. Then a middle is deep, or a run crosses (`some_reason` in the same file).
+// The contract of `Flatten::next` asks that `next` of its source ends for each source. `Flatten` promises this for a finite source
+// only. So the code is `#[partial]`, and `path_runs_inside`, which calls it, too.
+#[partial]
+#[never_panics]
+fn runs_inside(path: &[Point2], regions: &[Region], margin: Real) -> bool
     ensures runs { specs.RunsInside path.now regions.now margin result }
 {
     let edges: Vec<(Point2, Point2)> = regions
@@ -41,23 +81,25 @@ pub fn path_runs_inside(path: &[Point2], regions: &[Region], margin: Real) -> bo
     // The pieces of `path` between where it meets the outline, in order, each with whether it
     // lies in a region.
     let mut pieces: Vec<(Point2, Point2, bool)> = Vec::new();
+    let mut ts: Vec<Real> = Vec::new();
     for w in path.windows(2) {
         let &[p, q] = w else { continue };
         let r = q - p;
         let len2 = r.length_squared();
-        let mut ts: Vec<Real> = vec![0.0, 1.0];
+        ts.clear();
+        ts.push(0.0);
+        ts.push(1.0);
         for &(a, b) in &edges {
             let s = b - a;
             let den = r.x * s.y - r.y * s.x;
             let o = a - p;
             if den != 0.0 {
-                ts.push((o.x * s.y - o.y * s.x) / den);
+                push_cut(&mut ts, (o.x * s.y - o.y * s.x) / den);
             }
             if len2 > 0.0 {
-                ts.push(o.dot(r) / len2);
+                push_cut(&mut ts, o.dot(r) / len2);
             }
         }
-        ts.retain(|t| ZERO <= *t && *t <= 1.0);
         ts.sort_by(Real::total_cmp);
         for t in ts.windows(2) {
             let &[t0, t1] = t else { continue };
@@ -99,6 +141,16 @@ pub fn path_runs_inside(path: &[Point2], regions: &[Region], margin: Real) -> bo
     }
     // A closed path's last run ends at the piece it was read from, outside every region.
     closed && run_crosses(&run, held, clear)
+}
+
+// The cut `t` goes in `ts` when it is on the piece, from 0 to 1.
+#[total]
+fn push_cut(ts: &mut Vec<Real>, t: Real)
+    ensures { ts.new ≡ ts.old ++ specs.on_step t }
+{
+    if (ZERO <= t && t <= 1.0) {
+        ts.push(t);
+    }
 }
 
 #[total]

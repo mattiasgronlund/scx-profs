@@ -1,0 +1,95 @@
+-- The goals of `Engine::sum` and `Engine::resum`.
+from RattleGenerated.Prelude use Err, Ok, Result, ThisTarget
+mod EngineGoals ⦃this_target : ThisTarget⦄ where
+use Rattle.mass_sum.crate.needs as needs
+from Rattle.core.specs.Traits.Iterator use Lifted, Mapping, Maps, YieldsFirstBy, YieldsFirstRef
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Sequences.Slice.Chunks use Cuts, Cutting
+from Rattle.core.specs.Traits.Clone use same
+from Rattle.interval.types use Ivl
+from Rattle.mass_sum.crate.proofs.Folding use Goes, goes_block
+from Rattle.mass_sum.specs.Sums use AddsEnd, sum_holds_rational, values
+from Rattle.mass_sum.specs.Yielding use Gives, Reaches
+from Rattle.mass_sum.types use Cell
+from RattleFloats.Ieee use Float
+from RattleOwnership.References use RefValue
+from native.List use take-append-drop
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- A map that reads the value of each cell gives the values.
+map_gives {ℓ} : {F : Type 0} (post : F → RefValue Cell → Ivl → F → Type ℓ)
+    → ((f : F) (x : RefValue Cell) (y : Ivl) (g : F) → post f x y g → y ≡ x.now.value)
+    → (cells : List Cell) (it : Mapping (List Cell) F) → it.source ≡ cells
+    → Gives (Maps (Lifted {ℓ} YieldsFirstRef) post) (values cells) it
+map_gives post reads [] it is = λ y? after. elim y? as (λ y?. Maps (Lifted YieldsFirstRef) post it y? after → Lift (y? ≡ none)) [
+  | none ↦ λ _. record { lower = refl }
+  | some y ↦ λ (x, step, _). absurd (grind only (is, step.lower))
+]
+map_gives post reads (c ∷ cells) it is = λ y? after.
+    elim y? as (λ y?. Maps (Lifted YieldsFirstRef) post it y? after
+      → Lift (y? ≡ some c.value) × Gives (Maps (Lifted YieldsFirstRef) post) (values cells) after) [
+      | none ↦ λ step. absurd (grind only (is, step.0.lower.0))
+      | some y ↦ λ (x, step, called).
+          let parts : c ∷ cells ≡ x.now ∷ after.source = sym is ∙ step.lower in
+          let first : x.now ≡ c = grind only parts in
+          let later : after.source ≡ cells = grind only parts in
+          ( record { lower = ap some (reads _ _ _ _ called ∙ ap (λ (c : Cell). c.value) first) }
+          , map_gives post reads cells after later )
+    ]
+
+-- A `poll` that leaves its closure as it was
+stays {ℓ} : {F E : Type 0} (post : F → Unit {0} → Result (Unit {0}) E → F → Type ℓ)
+    → ((f : F) (r : Result (Unit {0}) E) (g : F) → post f tt r g → g ≡ f)
+    → (start now : F) → Reaches post start now → now ≡ start
+stays post keeps start _ Reaches.begins = refl
+stays post keeps start _ (Reaches.goes_on before after reached called) =
+    keeps before (Ok tt) after called ∙ stays post keeps start before reached
+
+pub impl-Engine-a-sum-returns-clause-made {𝓁} : needs.impl-Engine-a-sum-returns-clause-made-goal {𝓁}
+impl-Engine-a-sum-returns-clause-made known r is =
+    let source : known.iter.result ≡ known.args.self.now.cells = known.iter.ensures.value ∙ known.deref.ensures.value in
+    let from_map : known.map.result.source ≡ known.args.self.now.cells =
+      ap (λ (it : Mapping (List Cell) _). it.source) known.map.ensures.value ∙ source in
+    known.summed.ensures.made (values known.args.self.now.cells) r
+      ( map_gives _ (λ f x y g called. called.lower.self-returns) known.args.self.now.cells known.map.result from_map
+      , λ copy cloned. map_gives _ (λ f x y g called. called.lower.self-returns) known.args.self.now.cells copy (ap (λ (it : Mapping (List Cell) _). it.source) (cloned.1 (same, same)) ∙ from_map) ) is
+
+pub impl-Engine-a-sum-returns {𝓁} : needs.impl-Engine-a-sum-returns-goal {𝓁}
+impl-Engine-a-sum-returns known r is = sum_holds_rational known.args.from _ r (impl-Engine-a-sum-returns-clause-made known r is)
+
+pub impl-Engine-a-sum-returns-clause-stopped {𝓁} : needs.impl-Engine-a-sum-returns-clause-stopped-goal {𝓁}
+impl-Engine-a-sum-returns-clause-stopped known e is =
+    let (before, after, reached, gave) = known.summed.ensures.stopped e is in
+    let still = stays _ (λ f r g called. called.lower.end-value) _ before reached in
+    ap (λ f. f.self.now.meter.stop.now.asked) (sym still) ∙ gave.lower.poll.ensures e (sym gave.lower.self-returns)
+
+-- ---- `Engine::resum`
+
+ended : {A B : Type 0} {view : B → A} (before after : List A) (o : Option B) → YieldsFirstBy view before o after → o ≡ none → before ≡ []
+ended _ _ none step _ = step.0
+ended _ _ (some x) _ never = absurd (grind only never)
+
+-- One block, for one end: `now` before the block, `m` after it
+one_block : (end : Ivl → Float) (now m start : Float) (all : List Cell) (before after : Cutting Cell) (o : Option (RefValue (List Cell)))
+    (block : RefValue (List Cell)) (made left : List Cell)
+    → Cuts before o after → o ≡ some block → made ≡ block.now → left ≡ []
+    → Goes (AddsEnd end) now before.rest start all → Goes (AddsEnd end) m left now made → Goes (AddsEnd end) m after.rest start all
+one_block end now m start all before after none block made left _ is _ _ _ _ = absurd (grind only is)
+one_block end now m start all before after (some chunk) block made left (_, front, keeps) is whole empty outer inner =
+    let same : chunk ≡ block = grind only is in
+    let parts : before.rest ≡ block.now ++ after.rest = sym (take-append-drop before.size before.rest)
+      ∙ (λ i. sym front i ++ sym keeps.0 i) ∙ ap (λ (b : RefValue (List Cell)). b.now ++ after.rest) same in
+    goes_block (AddsEnd end) now m start block.now after.rest before.rest all parts outer
+      (subst₂ (λ l b. Goes (AddsEnd end) m l now b) empty whole inner)
+
+pub impl-Engine-a-resum-loop-block-preserved {𝓁} : needs.impl-Engine-a-resum-loop-block-preserved-goal {𝓁}
+impl-Engine-a-resum-loop-block-preserved known =
+    let empty : known.loop-c.c-iterator ≡ [] = ended _ _ known.next-2.result known.next-2.ensures.value.lower known.in-None.is in
+    let step = λ (end : Ivl → Float) (now m : Float). one_block end now m (lit 0) known.args.self.old.cells known.loop-block.block-iterator known.borrow-next.new
+      known.next.result known.in-Some.field-0 known.into_iter.result known.loop-c.c-iterator known.next.ensures.value.lower known.in-Some.is
+      known.into_iter.ensures.value empty in
+    ( step (λ v. v.lo) known.loop-block.lo known.loop-c.lo known.loop-block.invariant.0 known.loop-c.invariant.0
+    , step (λ v. v.hi) known.loop-block.hi known.loop-c.hi known.loop-block.invariant.1 known.loop-c.invariant.1 )
