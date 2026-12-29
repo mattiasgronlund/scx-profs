@@ -182,7 +182,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     the text needs them. `E` has a name whose type its use does not decide. `let n: T = FloatCast::cast(E);` is
     `let n = E as T;`. `FloatCast::cast(E)` with no type has the type of the Rust text at the same place, if the function has no
     literal: then only the compared types and signatures decide the type. `a / (x as T)` is `a / x as T`.
-80. `let x: f64 = 0.0;` is `let x = 0.0;`, also for an array of float literals, in a unit with no `f32` in the Rust file.
+80. `let x: f64 = 0.0;` is `let x = 0.0;`, also for an array of float literals, where the type is that of the value, in a unit with no `f32` in the Rust file.
 81. `.fold(-0.0, |s, x| s + x)` and `.sum::<f64>()` are `.sum()`: the sum of `f64` in Rust starts at `-0.0`, and adds each item in turn.
     The pattern can be `&x`: the sum of `&f64` adds the same numbers. The closure can have the type `f64` for `s` and for `x`.
 82. `.iter().all(|r| r.iter().all(|x| E))` is `.iter().flatten().all(|x| E)`, where `E` does not have `r`.
@@ -4117,6 +4117,25 @@ def aligned(rust, rattle):  # rule 79
     return out
 
 
+def shape(v):  # rule 80
+    """The type of a float literal, or of an array of values with one such type; else `None`."""
+    if len(v) == 1:
+        return [word("f64")] if v[0][0] == "f" else None
+    if v[:1] != [P["["]] or end(v, 0) != len(v):
+        return None
+    of = split(v[1:-1], P[";"])
+    if len(of) == 2:
+        items_, count = of[:1], of[1]
+    else:
+        items_ = split(v[1:-1], P[","])
+        items_ = items_[:-1] if items_[-1] == [] else items_
+        count = [("i", len(items_))]
+    kinds = [shape(x) for x in items_]
+    if not kinds or len(count) != 1 or count[0][0] != "i" or None in kinds or any(x != kinds[0] for x in kinds):
+        return None
+    return [P["["], *kinds[0], P[";"], *count, P["]"]]
+
+
 def of_literals(ts, i):  # rule 80
     """`let x: f64 = 0.0;` is `let x = 0.0;`, also for an array of such literals."""
     n = i + 1 + (ts_at(ts, i + 1) == word("mut"))
@@ -4125,10 +4144,7 @@ def of_literals(ts, i):  # rule 80
     j = find(ts, (P["="], P[";"]), n)
     k = find(ts, (P[";"],), j)
     kind, value = ts[n + 2 : j], ts[j + 1 : k]
-    marks = [P["["], P["]"], P[";"]]
-    if ts_at(ts, j) != P["="] or word("f64") not in kind or not all(t in (*marks, word("f64")) or t[0] == "i" for t in kind):
-        return None
-    if ts_at(ts, k) != P[";"] or not any(t[0] == "f" for t in value) or not all(t[0] in "if" or t in (*marks, P[","]) for t in value):
+    if ts_at(ts, j) != P["="] or ts_at(ts, k) != P[";"] or not kind or not value or shape(value) != kind:
         return None
     return ts[i : n + 1], j
 
@@ -4306,6 +4322,8 @@ def of_floats(ts, i):  # rule 109
     if not all(t in marks or t[0] == "i" for t in kind) or not {word("f64"), word("bool")} & {*kind}:
         return None
     if not is_kind(kind) or any(t in (word("new"), word("None")) or guessed(value, m) for m, t in enumerate(value)):
+        return None
+    if value and shape(value) not in (None, kind):  # rule 80
         return None
     if names and (kind[0] != P["("] or len(split(kind[1:-1], P[","])) != len(split(names, P[","]))):
         return None
@@ -8602,11 +8620,14 @@ def numbers_of(texts, home, struct):  # rule 136
             return None
         ts = files[p]
         if p != home:
-            taken = [ts[i : find(ts, (P[";"],), i)] for i in range(len(ts)) if starts(ts, i, f"use crate::{module(home).split('::')[-1]}::")]
+            if p not in imported:
+                imported[p] = [ts[i : find(ts, (P[";"],), i)] for i in range(len(ts)) if starts(ts, i, first)]
+            taken = imported[p]
             need(any(x[0] in u and word("as") not in u for u in taken), f"`{x[0][1]}` is not a constant of the file of `{struct}`", p)
             need(not any(starts(ts, i, f"const {x[0][1]}:") for i in range(len(ts))), f"two constants have the name `{x[0][1]}`", p)
         return whole_number(x, constants, functions)
 
+    first, imported = f"use crate::{module(home).split('::')[-1]}::", {}
     constants, functions = {}, {}
     for i in range(len(own)):
         if own[i] == word("const") and starts(own, i + 2, ": usize =") and ts_at(own, i - 1) not in (("p", "<"), P[","]):
@@ -8721,12 +8742,17 @@ def trait_constants(unit):  # rule 138
     return unit
 
 
-def compare(unit):
-    """Raises [`Differs`] with all differences; else gives the constants that the functions use."""
-    errors, used = [], set()
+def compare(unit, only="", known=()):
+    """Raises [`Differs`] with all differences; else gives the constants that the functions use.
+
+    With `only`, it checks only the item with this name, and `known` are the constants that the unit uses. See [`refused`].
+    """
+    errors, used = [], {*known}
     unit = trait_constants(without_calls(capacities(lifted(unit))))
 
     def check(what, f):
+        if only and what.rpartition(" (")[0] != only:
+            return
         try:
             f()
         except (IndexError, TypeError, ValueError) as e:  # A text that no compiler takes.
@@ -8963,6 +8989,12 @@ def changes(unit, used):
             if kind == "fn" and file in unit.rattle:  # rule 118
                 body = next((n for n in range(lo, hi) if ts[n] == P["{"] and end(ts, n) == hi), hi) + 1
                 skip |= {body + n for n in of_match(tuple(ts[body : hi - 1]))}
+            if kind == "fn" and file in unit.rust:  # rule 108: the condition of each `assert!` at the start of the body, and a `;` after it.
+                n = next((n for n in range(lo, hi) if ts[n] == P["{"] and end(ts, n) == hi), hi) + 1
+                while starts(list(ts[n : n + 5]), 0, "const { assert!("):
+                    j = end(ts, n + 4)
+                    skip |= {*range(n + 5, j - 1), *((j,) if ts[j] == P[";"] else ())}
+                    n = end(ts, n + 1) + 1
         for i in range(lo, hi):
             last = {"const": (P["]"], P[")"], P["}"]), "struct": (P["}"],)}.get(kind, ())
             last_comma = ts[i] == P[","] and ts[i + 1] in last  # It has no effect.
@@ -8983,16 +9015,33 @@ def changes(unit, used):
                 new.append(SWAP[value])
             for n in new:
                 line = text.count("\n", 0, a) + 1
-                yield file, f"{file}:{line}: `{text[a:b]}` -> `{n}`", text[:a] + " " + n + " " + text[b:]
+                yield file, f"{file}:{line}: `{text[a:b]}` -> `{n}`", text[:a] + " " + n + " " + text[b:], name
 
 
-def refused(unit, change):
-    file, what, text = change
+def differs(unit, only, used):
     try:
-        compare(unit.changed(file, text))
+        compare(unit, only, used)
     except Differs:
+        return True
+    return False
+
+
+BOTH = 200  # The self-test makes the full comparison for one change of this number, also when the short check refuses it.
+
+
+def refused(unit, used, change):
+    """Gives the change if [`compare`] accepts it.
+
+    The check of the changed item goes first. Its difference is one of the differences of the unit, thus a change that it refuses needs no other check.
+    """
+    n, (file, what, text, name) = change
+    made = unit.changed(file, text)
+    short = differs(made, name, used)
+    if short and n % BOTH:
         return None
-    return what
+    if differs(made, "", ()):
+        return None
+    return f"{what}: only the short check refuses it" if short else what
 
 
 # One small text for each language, with each form of the rules 22 to 34.
@@ -10649,6 +10698,7 @@ LATER_WRONG = (
     (79, "later", "v.len() as f64", "(v.len() as f32)", "the bodies"),
     (80, "lib", "let mut s: Real = 0.0;", "let mut s: Real = 0.5;", "the bodies"),
     (80, "lib", "let mut s: Real = 0.0;", "let mut s: f32 = 0.0;", "the bodies"),
+    (80, "lib", "let mut s: Real = 0.0;", "let mut s: [Real; 2] = 0.0;", "the bodies"),
     (80, "later", "pub fn total", "pub fn less(x: f32) -> f32 { x } pub fn total", "the bodies"),
     (81, "lib", "fold(-0.0, |s, x|", "fold(0.0, |s, x|", "the bodies"),
     (81, "lib", "|s, x| s + x", "|s, x| x + s", "the bodies"),
@@ -15650,9 +15700,14 @@ def example(rules, unit, fine, wrong):
 
 def self_test(unit):
     unit = lifted(unit)
-    every = changes(unit, compare(unit))
+    used = compare(unit)
+    alone = [n for n in sorted({name for *_, name in changes(unit, used)}) if differs(unit, n, used)]
+    if alone:  # Else the short check refuses each change of the item for a reason that is not the change.
+        print(f"self-test of {unit.name}: the short check refuses the text without a change: {', '.join(alone)}")
+        return False
+    every = enumerate(changes(unit, used))
     with multiprocessing.Pool(min(8, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)) as pool:
-        got = list(pool.imap(functools.partial(refused, unit), every, chunksize=50))
+        got = list(pool.imap(functools.partial(refused, unit, used), every, chunksize=50))
     count, kept = len(got), [what for what in got if what]
     print(f"self-test of {unit.name}: {count} changes, {count - len(kept)} refused")
     for k in kept:
