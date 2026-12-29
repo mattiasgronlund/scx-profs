@@ -1,0 +1,579 @@
+-- Each piece of the answer of `intersect_periodic` is in the first interval, up to 1e-12 and three roundings.
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use
+    abs as abs_float, lit, neg as neg_float, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.ranges.specs.Contracts use All, IfSome, Valid
+from Rattle.ranges.specs.Covered use T_is, both, finite_equal, is_not, less_good, size_good, small_tiny, small_unit, wrapped_fits, yes
+from Rattle.ranges.specs.Everywhere use Placed, eff_good, wrapped_everywhere
+from Rattle.ranges.specs.Formulas use contains, eff_zero, interval, lies_in, near_end, same, snapped, spanned, wrapped_by, zero
+from Rattle.ranges.specs.Growing use Doubles
+from Rattle.ranges.specs.Order use add_up, finite_number, le_trans, made_above, made_under, sub_down
+from Rattle.ranges.specs.Periods use
+    Pieces, and_then, around, closed, common_periodic, from_places, full, gives_all, is_longer, no_piece, one_turn, ordered, piece, pieces, places, straight,
+    turning
+from Rattle.ranges.specs.Pieces use around_parts, by_places, high_part, joined_back, low_part, with_all
+from Rattle.ranges.specs.Residues use sub_number, sum_number
+from Rattle.ranges.specs.Rounded use difference_is, made_is, near, sum_is, finite_difference, finite_sum, tiny, unit
+from Rattle.ranges.specs.Signs use Wide, turns, turns_is, turns_width, turns_for
+from Rattle.ranges.specs.Turns use above_not, between_finite, eff_least, fine, finite_is, snapped_good
+from Rattle.ranges.types use AtSeam, Extent1d
+from RattleFloats.Ieee use Float, binary64, eq, fin, finite, fits, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use add_made, eq_iff, le_iff, lt_iff, sub_made, val-zero
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleGenerated.Prelude use None, Option, Some
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Fits use add-fits
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_dec
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The error at an end `z`: 1e-12 and three roundings at the size of the end.
+abbrev pub margin_at : ℚ → ℚ
+margin_at z = val eff_zero + nat 3 * unit * (abs z + val eff_zero) + nat 3 * tiny
+
+-- The number `x` is in `a`, up to the error.
+abbrev pub Near : Extent1d → Float → Type 0
+Near a x = (val a.min - margin_at (val a.min) ≤ val x) × (val x ≤ val a.max + margin_at (val a.max))
+
+abbrev pub NearPiece : Extent1d → Extent1d → Type 0
+NearPiece a e = Near a e.min × Near a e.max
+
+-- Each piece of an answer, if there is an answer
+abbrev pub InSelf : Extent1d → Pieces → Type 0
+InSelf a found = IfSome (All (NearPiece a)) found
+
+-- ---- Lists of pieces
+
+in_test : (a : Extent1d) (k : Bool) (x y : Pieces) → (k ≡ true → InSelf a x) → (k ≡ false → InSelf a y) → InSelf a (cond k x y)
+in_test _ true _ _ p _ = p refl
+in_test _ false _ _ _ q = q refl
+
+in_both : (a : Extent1d) (x y : Pieces) → InSelf a x → InSelf a y → InSelf a (and_then x y)
+in_both a (Some xs) (Some ys) p q = joined xs p
+  where
+    joined : (zs : List Extent1d) → All (NearPiece a) zs → All (NearPiece a) (zs ++ ys)
+    joined [] _ = q
+    joined (_ ∷ zs) (first, rest) = (first, joined zs rest)
+in_both _ (Some _) None _ _ = tt
+in_both _ None (Some _) _ _ = tt
+in_both _ None None _ _ = tt
+
+in_piece : (a : Extent1d) (x y : Float) → (IsFinite x → IsFinite y → Near a x × Near a y) → InSelf a (piece x y)
+in_piece a x y near_ = by_ends (finite x) (finite y) refl refl
+  where
+    by_ends : (c d : Bool) → finite x ≡ c → finite y ≡ d → InSelf a (piece x y)
+    by_ends false _ p _ = rw p tt
+    by_ends true false p q = rw (p, q) tt
+    by_ends true true p q = by_order (lt y x) refl
+      where
+        ends : Near a x × Near a y
+        ends = near_ (T_is p) (T_is q)
+
+        by_order : (k : Bool) → lt y x ≡ k → InSelf a (piece x y)
+        by_order true is = rw (p, q, is) ((ends.1, ends.0), tt)
+        by_order false is = rw (p, q, is) ((ends.0, ends.1), tt)
+
+-- ---- One of two
+
+greatest_one : (x y : Float) → (greatest x y ≡ x) ⊎ ((greatest x y ≡ y) × (lt y x ≡ false) × (is_nan y ≡ false))
+greatest_one x y = by_test (lt y x) (is_nan y) refl refl
+  where
+    by_test : (c d : Bool) → lt y x ≡ c → is_nan y ≡ d → (greatest x y ≡ x) ⊎ ((greatest x y ≡ y) × (lt y x ≡ false) × (is_nan y ≡ false))
+    by_test true _ p _ = inl (rw p refl)
+    by_test false true p q = inl (rw (p, q) refl)
+    by_test false false p q = inr (rw (p, q) refl, p, q)
+
+least_one : (x y : Float) → (least x y ≡ x) ⊎ ((least x y ≡ y) × (lt x y ≡ false) × (is_nan y ≡ false))
+least_one x y = by_test (lt x y) (is_nan y) refl refl
+  where
+    by_test : (c d : Bool) → lt x y ≡ c → is_nan y ≡ d → (least x y ≡ x) ⊎ ((least x y ≡ y) × (lt x y ≡ false) × (is_nan y ≡ false))
+    by_test true _ p _ = inl (rw p refl)
+    by_test false true p q = inl (rw (p, q) refl)
+    by_test false false p q = inr (rw (p, q) refl, p, q)
+
+below_value : (x y : Float) → IsFinite x → IsFinite y → lt x y ≡ false → val y ≤ val x
+below_value x y X Y is = (le_iff y x Y X).0 (le_of_not-lt x y (finite_number x X) (finite_number y Y) (grind_qf only is))
+
+-- ---- The error of a test with 1e-12
+
+sizes : (x : ℚ) → (x ≤ abs x) × (neg x ≤ abs x)
+sizes x = (Ord.≤-abs ℚ_algebra x, Ord.neg-≤-abs ℚ_algebra x)
+
+eff_up : 𝟘 ≤ val eff_zero
+eff_up = lin (eff_least & small_unit) (reify atom) unfold follows in tt
+
+units : (𝟘 ≤ unit) × (nat 100 * unit ≤ nat 1) × (𝟘 ≤ tiny)
+units = unfold computes in (tt, tt, tt)
+
+eff_most : val eff_zero ≤ nat 1
+unfolding val computes
+eff_most = tt
+
+sizes_known : (nat 1 ≤ nat (2 ^ 1000)) × (nat 100 * nat (2 ^ 1000) ≤ nat (2 ^ 1010))
+sizes_known = unfold computes in (tt, tt)
+
+-- `m ≤ x + 1e-12` for the code
+low_near : (m x : Float) → Good m → Good x → le m (x +ᶠ eff_zero) ≡ true → val m - margin_at (val m) ≤ val x
+low_near m x M X passes = elim (≤_dec (val x + val eff_zero) (val m)) [
+    | inl under ↦
+      let s = x +ᶠ eff_zero in
+      let made = add_made binary64 x eff_zero X.0 tt in
+      let S : IsFinite s = between_finite x m s X.0 M.0 (yes _ (add_up x eff_zero X tt)) (yes _ (made_under m _ _ M made under)) in
+      let y = val x + val eff_zero in
+      let size : abs y ≤ abs (val m) + (val m - y) =
+        Ord.abs-≤ ℚ_algebra y (abs (val m) + (val m - y)) (lin (sizes (val m) & under) (reify atom) unfold follows in tt) (lin (sizes (val m) & under) (reify atom) unfold follows in tt) in
+      lin ((le_iff m s M.0 S).0 (T_is passes) & sum_is x eff_zero S & (near y).0 & size & units & eff_up & Ord.abs_nonneg ℚ_algebra (val m) & under) (reify atom) unfold follows in tt
+    | inr over ↦ lin (over & units & eff_up & Ord.abs_nonneg ℚ_algebra (val m)) (reify atom) unfold follows in tt
+  ]
+
+-- `x - 1e-12 ≤ m` for the code
+high_near : (m x : Float) → Good m → Good x → le (x -ᶠ eff_zero) m ≡ true → val x ≤ val m + margin_at (val m)
+high_near m x M X passes = elim (≤_dec (val m) (val x - val eff_zero)) [
+    | inl over ↦
+      let s = x -ᶠ eff_zero in
+      let made = sub_made binary64 x eff_zero X.0 tt in
+      let S : IsFinite s = between_finite m x s M.0 X.0 (yes _ (made_above m _ _ M made over)) (yes _ (sub_down x eff_zero X tt)) in
+      let y = val x - val eff_zero in
+      let size : abs y ≤ abs (val m) + (y - val m) =
+        Ord.abs-≤ ℚ_algebra y (abs (val m) + (y - val m)) (lin (sizes (val m) & over) (reify atom) unfold follows in tt) (lin (sizes (val m) & over) (reify atom) unfold follows in tt) in
+      lin ((le_iff s m S M.0).0 (T_is passes) & difference_is x eff_zero S & (near y).1 & size & units & eff_up & Ord.abs_nonneg ℚ_algebra (val m) & over) (reify atom) unfold follows in tt
+    | inr under ↦ lin (under & units & eff_up & Ord.abs_nonneg ℚ_algebra (val m)) (reify atom) unfold follows in tt
+  ]
+
+-- ---- The pieces, from the two places
+
+-- A lower limit for a number that is finite
+abbrev AtLeast : Extent1d → Float → Type 0
+AtLeast a x = IsFinite x → val a.min - margin_at (val a.min) ≤ val x
+
+mod _ (a : Extent1d) (A : Valid a) (D : Doubles a) where
+  order : val a.min ≤ val a.max
+  order = (le_iff a.min a.max A.0 A.1).0 (T_is A.2)
+
+  margins : (𝟘 ≤ margin_at (val a.min)) × (𝟘 ≤ margin_at (val a.max))
+  margins =
+      ( lin (units & eff_up & Ord.abs_nonneg ℚ_algebra (val a.min)) (reify atom) unfold follows in tt
+      , lin (units & eff_up & Ord.abs_nonneg ℚ_algebra (val a.max)) (reify atom) unfold follows in tt )
+
+  min_near : Near a a.min
+  min_near = (lin margins (reify atom) unfold follows in tt, lin (margins & order) (reify atom) unfold follows in tt)
+
+  max_near : Near a a.max
+  max_near = (lin (margins & order) (reify atom) unfold follows in tt, lin margins (reify atom) unfold follows in tt)
+
+  low_of : (x : Float) → T (fits binary64 x) → le a.min (x +ᶠ eff_zero) ≡ true → AtLeast a x
+  low_of x X passes F = low_near a.min x (A.0, D.0) (F, X) passes
+
+  high_of : (x : Float) → T (fits binary64 x) → le (x -ᶠ eff_zero) a.max ≡ true → IsFinite x → val x ≤ val a.max + margin_at (val a.max)
+  high_of x X passes F = high_near a.max x (A.1, D.1) (F, X) passes
+
+  between : (x : Float) → val a.min ≤ val x → val x ≤ val a.max → Near a x
+  between x p q = (lin (p & margins) (reify atom) unfold follows in tt, lin (q & margins) (reify atom) unfold follows in tt)
+
+  chosen : (k : Bool) (x y : Float) → (IsFinite x → Near a x) → (IsFinite y → Near a y) → IsFinite (cond k x y) → Near a (cond k x y)
+  chosen true _ _ p _ = p
+  chosen false _ _ _ q = q
+
+  -- The larger of the lower end and a number that is not too high
+  from_near : (x : Float) → (IsFinite x → val x ≤ val a.max + margin_at (val a.max)) → IsFinite (greatest a.min x) → Near a (greatest a.min x)
+  from_near x top F = elim (greatest_one a.min x) [
+      | inl is ↦ subst⁻¹ (Near a) is min_near
+      | inr (is, not_less_, _) ↦
+        let X = subst IsFinite is F in
+        subst⁻¹ (Near a) is (lin (below_value x a.min X A.0 not_less_ & margins) (reify atom) unfold follows in tt, top X)
+    ]
+
+  -- The smaller of the upper end and a number that is not too low
+  to_near : (x : Float) → AtLeast a x → IsFinite (least a.max x) → Near a (least a.max x)
+  to_near x bottom F = elim (least_one a.max x) [
+      | inl is ↦ subst⁻¹ (Near a) is max_near
+      | inr (is, not_more, _) ↦
+        let X = subst IsFinite is F in
+        subst⁻¹ (Near a) is (bottom X, lin (below_value a.max x A.1 X not_more & margins) (reify atom) unfold follows in tt)
+    ]
+
+  nothing : InSelf a no_piece
+  nothing = tt
+
+  mod _ (b : Extent1d) (q low high end : Float) (L : T (fits binary64 low)) (H : T (fits binary64 high)) where
+    in_straight : InSelf a (straight a b q low high)
+    in_straight =
+        let from = greatest a.min low in
+        let to = least a.max high in
+        in_both a _ _
+          (in_test a (le a.min (high +ᶠ eff_zero) && le (low -ᶠ eff_zero) a.max) (piece from (cond (same from to) from to)) no_piece
+            (λ on.
+              let (one, two) = both _ _ on in
+              let from_ : IsFinite from → Near a from = from_near low (high_of low L two) in
+              let to_ : IsFinite to → Near a to = to_near high (low_of high H one) in
+              in_piece a from (cond (same from to) from to) (λ F G. (from_ F, chosen (same from to) from to from_ to_ G)))
+            (λ _. nothing))
+          (in_test a (not (closed a q) && (not (closed b q) && same high (a.min +ᶠ q))) (piece a.min a.min) no_piece
+            (λ _. in_piece a a.min a.min (λ _ _. (min_near, min_near))) (λ _. nothing))
+
+    in_low : InSelf a (low_part a q high)
+    in_low =
+        let to = cond (lt high a.min) a.min high in
+        in_test a _ (piece a.min (least a.max to)) no_piece
+          (λ _. in_piece a a.min (least a.max to) (λ _ G. (min_near, to_near to (by_test (lt high a.min) refl) G)))
+          (λ _. nothing)
+      where
+        by_test : (k : Bool) → lt high a.min ≡ k → AtLeast a (cond k a.min high)
+        by_test true _ _ = min_near.0
+        by_test false is F = lin (below_value high a.min F A.0 is & margins) (reify atom) unfold follows in tt
+
+    in_high : AtLeast a end → InSelf a (high_part a q low end)
+    in_high bottom =
+        let from = cond (lt a.max low) a.max low in
+        in_test a _ (piece (greatest a.min from) (least a.max end)) no_piece
+          (λ _. in_piece a (greatest a.min from) (least a.max end) (λ F G. (from_near from (by_test (lt a.max low) refl) F, to_near end bottom G)))
+          (λ _. nothing)
+      where
+        by_test : (k : Bool) → lt a.max low ≡ k → IsFinite (cond k a.max low) → val (cond k a.max low) ≤ val a.max + margin_at (val a.max)
+        by_test true _ _ = max_near.1
+        by_test false is F = lin (below_value a.max low A.1 F is & margins) (reify atom) unfold follows in tt
+
+    in_full : lt low (high -ᶠ eff_zero) ≡ false → lt (high +ᶠ eff_zero) low ≡ false → (seam : AtSeam) → InSelf a (full a low high seam)
+    in_full _ _ AtSeam.Join = ((min_near, max_near), tt)
+    in_full not_under not_over AtSeam.Split =
+        in_test a (contains a low (neg_float eff_zero)) (and_then (piece a.min high) (piece low a.max)) (Some (a ∷ []))
+          (λ inside.
+            let (one, two) = both _ _ inside in
+            let less = less_good eff_zero eff_good in
+            let above : T (le a.min low) = le_trans a.min (a.min -ᶠ neg_float eff_zero) low
+              (made_above a.min _ _ (A.0, D.0) (sub_made binary64 a.min (neg_float eff_zero) A.0 tt) (lin (less.1 & eff_up) (reify atom) unfold follows in tt)) (T_is one) in
+            let below : T (le low a.max) = le_trans low (a.max +ᶠ neg_float eff_zero) a.max (T_is two)
+              (made_under a.max _ _ (A.1, D.1) (add_made binary64 a.max (neg_float eff_zero) A.1 tt) (lin (less.1 & eff_up) (reify atom) unfold follows in tt)) in
+            let C : IsFinite low = between_finite a.min a.max low A.0 A.1 (yes _ above) (yes _ below) in
+            in_both a _ _
+              (in_piece a a.min high (λ _ F.
+                ( min_near
+                , ( low_of high H (yes _ (le_trans a.min low (high +ᶠ eff_zero) above
+                      (le_of_not-lt (high +ᶠ eff_zero) low (sum_number high eff_zero (finite_number high F) tt) (finite_number low C) (grind_qf only not_over)))) F
+                  , high_of high H (yes _ (le_trans (high -ᶠ eff_zero) low a.max
+                      (le_of_not-lt low (high -ᶠ eff_zero) (finite_number low C) (sub_number high eff_zero (finite_number high F) tt) (grind_qf only not_under)) below)) F ) )))
+              (in_piece a low a.max (λ _ _. (between low ((le_iff a.min low A.0 C).0 above) ((le_iff low a.max C A.1).0 below), max_near))))
+          (λ _. ((min_near, max_near), tt))
+
+    -- The pieces are in `a` if the place `low` and the end `end` are not below it. The one other answer is `b`, for a closed `a` and `Join`.
+    pub pieces_in : AtLeast a low → AtLeast a end → (seam : AtSeam)
+        → InSelf a (pieces a b q low high end seam) ⊎ ((closed a q ≡ true) × (seam ≡ AtSeam.Join) × (pieces a b q low high end seam ≡ Some (b ∷ [])))
+    pieces_in low_ok end_ok seam = one (lt low (high -ᶠ eff_zero)) refl
+      where
+        parts : (closed a q ≡ false) ⊎ (seam ≡ AtSeam.Split) → InSelf a (around a b q low high end seam)
+        parts open_ = subst⁻¹ (InSelf a) (around_parts a b q low high end seam open_) (in_both a _ _ in_low (in_high end_ok))
+
+        turned_ : (k : Bool) → closed a q ≡ k → (s : AtSeam) → seam ≡ s
+          → InSelf a (around a b q low high end seam) ⊎ ((closed a q ≡ true) × (seam ≡ AtSeam.Join) × (around a b q low high end seam ≡ Some (b ∷ [])))
+        turned_ false is _ _ = inl (parts (inl is))
+        turned_ true is AtSeam.Split split = inl (parts (inr split))
+        turned_ true is AtSeam.Join join = inr (is, join, joined_back a b q low high end seam is join)
+
+        last : (k : Bool) → le low a.max ≡ k → InSelf a (cond (le low a.max) (piece low low) no_piece)
+        last true is =
+            rw is (in_piece a low low (λ F _.
+              let near_ : Near a low = (low_ok F, lin ((le_iff low a.max F A.1).0 (T_is is) & margins) (reify atom) unfold follows in tt) in (near_, near_)))
+        last false is = rw is tt
+
+        three : lt low (high -ᶠ eff_zero) ≡ false → lt (high +ᶠ eff_zero) low ≡ false → (k : Bool) → closed b q ≡ k
+          → InSelf a (pieces a b q low high end seam) ⊎ ((closed a q ≡ true) × (seam ≡ AtSeam.Join) × (pieces a b q low high end seam ≡ Some (b ∷ [])))
+        three p r true is = inl (rw (p, r, is) (in_full p r seam))
+        three p r false is = inl (rw (p, r, is) (last (le low a.max) refl))
+
+        two : lt low (high -ᶠ eff_zero) ≡ false → (k : Bool) → lt (high +ᶠ eff_zero) low ≡ k
+          → InSelf a (pieces a b q low high end seam) ⊎ ((closed a q ≡ true) × (seam ≡ AtSeam.Join) × (pieces a b q low high end seam ≡ Some (b ∷ [])))
+        two p true is = rw (p, is) (turned_ (closed a q) refl seam refl)
+        two p false is = three p is (closed b q) refl
+
+        one : (k : Bool) → lt low (high -ᶠ eff_zero) ≡ k
+          → InSelf a (pieces a b q low high end seam) ⊎ ((closed a q ≡ true) × (seam ≡ AtSeam.Join) × (pieces a b q low high end seam ≡ Some (b ∷ [])))
+        one true is = inl (rw is in_straight)
+        one false is = two is (lt (high +ᶠ eff_zero) low) refl
+
+-- ---- The places
+
+-- The value reaches the period from `a.min`: it is there up to 1e-12, or one period moves it.
+abbrev pub Reached : Extent1d → (t v : Float) → Type 0
+Reached a t v =
+    let hi = a.min +ᶠ t in
+    let w = snapped a.min hi v in
+    (lies_in a.min hi w ≡ true) ⊎ (eq (w +ᶠ (hi -ᶠ a.min)) w ≡ false)
+
+mod _ (a : Extent1d) (p : Float) (A : Valid a) (D : Doubles a) (P : Good p) (turns_ : turns a p ≡ true) (small : abs (val a.min) ≤ nat (2 ^ 1000)) where
+  abbrev t : Float
+  t = abs_float p
+
+  abbrev lo : Float
+  lo = a.min
+
+  abbrev hi : Float
+  hi = a.min +ᶠ t
+
+  S : Good t × (val t ≡ abs (val p))
+  S = size_good p P
+
+  parts_ : (lt eff_zero t ≡ true) × (lt eff_zero (hi -ᶠ lo) ≡ true) × (finite (hi -ᶠ lo) ≡ true)
+  parts_ =
+      let (one, rest) = both _ _ turns_ in
+      let (two, three) = both _ _ rest in
+      (one, two, three)
+
+  t_large : val eff_zero < val t
+  t_large = (lt_iff eff_zero t tt S.0.0).0 (T_is parts_.0)
+
+  hi_good : Good hi
+  hi_good = ((finite_difference hi lo (T_is parts_.2)).0, add-fits binary64 a.min t)
+
+  up : T (le lo hi)
+  up = made_above lo _ _ (A.0, D.0) (add_made binary64 lo t A.0 S.0.0) (lin (t_large & eff_up) (reify atom) unfold follows in tt)
+
+  ends_are : ordered lo (lo +ᶠ turning a p) ≡ (lo, hi)
+  ends_are =
+      let not_under : lt hi lo ≡ false = grind_qf only up in
+      ap (λ q. ordered lo (lo +ᶠ q)) (turns_is a p turns_) ∙ rw not_under refl
+
+  -- A place that is finite is at most 1e-12 and one rounding below `a.min`.
+  abbrev Placed_low : Float → Type 0
+  Placed_low r = IsFinite r → val lo ≤ val r + val eff_zero + unit * (abs (val lo) + val eff_zero) + tiny
+
+  place_low : (v : Float) → Good v → Reached a t v → Placed_low (wrapped_by lo hi t v)
+  place_low v V reached_ F =
+      by_answer (wrapped_everywhere lo hi t v (A.0, D.0) hi_good S.0 (lin (t_large & eff_up) (reify atom) unfold follows in tt) V)
+    where
+      r : Float
+      r = wrapped_by lo hi t v
+
+      w : Float
+      w = snapped lo hi v
+
+      long : le (hi -ᶠ lo) eff_zero ≡ false
+      long = grind_qf only parts_.1
+
+      from_in : (x : Float) → IsFinite x → le lo x ≡ true → val lo ≤ val x + val eff_zero + unit * (abs (val lo) + val eff_zero) + tiny
+      from_in x X is = lin ((le_iff lo x A.0 X).0 (T_is is) & units & eff_up & Ord.abs_nonneg ℚ_algebra (val lo)) (reify atom) unfold follows in tt
+
+      by_answer : Placed lo hi t v r → val lo ≤ val r + val eff_zero + unit * (abs (val lo) + val eff_zero) + tiny
+      by_answer (inl (short, _)) = absurd (grind_qf only (short, long))
+      by_answer (inr (_, inl (inside, is))) =
+          from_in r F (subst⁻¹ (λ x. le lo x ≡ true) is (both _ _ inside).0)
+      by_answer (inr (_, inr (outside, inl (same_, _)))) = absurd (never reached_)
+        where
+          never : Reached a t v → ⊥
+          never (inl inside) = grind_qf only (inside, outside)
+          never (inr moves) = grind_qf only (same_, moves)
+      by_answer (inr (_, inr (_, inr (_, inl (gone, is))))) = absurd (grind_qf only (finite_is r F, ap finite is, gone))
+      by_answer (inr (_, inr (_, inr (_, inr (_, (R, not_under, _), _))))) =
+          let under : IsFinite (lo -ᶠ eff_zero) → val (lo -ᶠ eff_zero) ≤ val r = λ G. below_value r (lo -ᶠ eff_zero) F G not_under in
+          let G : IsFinite (lo -ᶠ eff_zero) = lower_finite in
+          let y = val lo - val eff_zero in
+          let size : abs y ≤ abs (val lo) + val eff_zero =
+            Ord.abs-≤ ℚ_algebra y (abs (val lo) + val eff_zero) (lin (sizes (val lo) & eff_up) (reify atom) unfold follows in tt) (lin (sizes (val lo) & eff_up) (reify atom) unfold follows in tt) in
+          lin (under G & difference_is lo eff_zero G & (near y).1 & size & units) (reify atom) unfold follows in tt
+        where
+          lower_finite : IsFinite (lo -ᶠ eff_zero)
+          lower_finite = (fine _ _ (abs (val lo) + val eff_zero) (sub_made binary64 lo eff_zero A.0 tt)
+            (lin (sizes (val lo) & eff_up) (reify atom) unfold follows in tt) (lin (sizes (val lo) & eff_up) (reify atom) unfold follows in tt)
+            (lin (small & eff_most & sizes_known) (reify atom) unfold follows in tt)).0
+
+  -- The same place, one period on
+  on_low : (x : Float) → Placed_low x → AtLeast a (x +ᶠ t)
+  on_low x placed_ F =
+      let (X, _) = finite_sum x t F in
+      let y = val x + val t in
+      let low_ : val lo ≤ y + unit * (abs (val lo) + val eff_zero) + tiny = lin (placed_ X & t_large) (reify atom) unfold follows in tt in
+      elim (≤_dec (val lo) y) [
+        | inl over ↦ lin ((le_iff lo (x +ᶠ t) A.0 F).0 (made_above lo _ _ (A.0, D.0) (add_made binary64 x t X S.0.0) over) & margins a A D) (reify atom) unfold follows in tt
+        | inr under ↦
+          let size : abs y ≤ abs (val lo) + (val lo - y) =
+            Ord.abs-≤ ℚ_algebra y (abs (val lo) + (val lo - y)) (lin (sizes (val lo) & under) (reify atom) unfold follows in tt) (lin (sizes (val lo) & under) (reify atom) unfold follows in tt) in
+          lin (low_ & sum_is x t F & (near y).1 & size & units & eff_up & Ord.abs_nonneg ℚ_algebra (val lo)) (reify atom) unfold follows in tt
+      ]
+
+  placed_at_least : (x : Float) → Placed_low x → AtLeast a x
+  placed_at_least x placed_ X = lin (placed_ X & units & eff_up & Ord.abs_nonneg ℚ_algebra (val lo)) (reify atom) unfold follows in tt
+
+  -- The law: each piece is in `a` up to `margin_at`, or the answer is `b`, for a closed `a` and `Join`.
+  mod _ (b : Extent1d) (B : Valid b) (D_b : Doubles b) (reached_low : Reached a t b.min) (reached_high : Reached a t b.max) where
+    pub all_within : (seam : AtSeam) → InSelf a (common_periodic a b p seam)
+        ⊎ ((closed a t ≡ true) × (seam ≡ AtSeam.Join) × (common_periodic a b p seam ≡ Some (b ∷ [])))
+    all_within seam = by_all (gives_all a b t) refl
+      where
+        Goal : Pieces → Type 0
+        Goal found = InSelf a found ⊎ ((closed a t ≡ true) × (seam ≡ AtSeam.Join) × (found ≡ Some (b ∷ [])))
+
+        real : finite p ≡ true
+        real = finite_is p P.0
+
+        nonzero : eq p zero ≡ false
+        nonzero = is_not _ λ passes.
+            let value = (eq_iff p zero P.0 tt).0 passes in
+            let none : val p ≡ 𝟘 = value ∙ val-zero false (pos 0) in
+            let size : abs (val p) ≤ 𝟘 = Ord.abs-≤ ℚ_algebra (val p) 𝟘 (lin none (reify atom) unfold follows in tt) (lin none (reify atom) unfold follows in tt) in
+            lin (size & S.1 & t_large & eff_up) (reify atom) unfold follows in tt
+
+        low : Float
+        low = wrapped_by lo hi t b.min
+
+        other : Float
+        other = wrapped_by lo hi t b.max
+
+        high : Float
+        high = cond (one_turn b t) low other
+
+        end : Float
+        end = cond (is_longer a t) (high +ᶠ t) a.max
+
+        same_ends : (lo, hi) ≡ ordered lo hi
+        same_ends = let not_under : lt hi lo ≡ false = grind_qf only up in rw not_under refl
+
+        L : T (fits binary64 low)
+        L = wrapped_fits lo hi t b.min D.0 hi_good.1 D_b.0
+
+        O : T (fits binary64 other)
+        O = wrapped_fits lo hi t b.max D.0 hi_good.1 D_b.1
+
+        low_ok : Placed_low low
+        low_ok = place_low b.min (B.0, D_b.0) reached_low
+
+        by_turn : (k : Bool) → T (fits binary64 (cond k low other)) × Placed_low (cond k low other)
+        by_turn true = (L, low_ok)
+        by_turn false = (O, place_low b.max (B.1, D_b.1) reached_high)
+
+        end_ok : (k : Bool) → AtLeast a (cond k (high +ᶠ t) a.max)
+        end_ok true = on_low high (by_turn (one_turn b t)).1
+        end_ok false = λ _. (max_near a A D).0
+
+        by_all : (k : Bool) → gives_all a b t ≡ k → Goal (common_periodic a b p seam)
+        by_all true is = subst⁻¹ Goal (with_all a b p seam real nonzero is) (inl ((min_near a A D, max_near a A D), tt))
+        by_all false is =
+            subst⁻¹ Goal (by_places a b p t t low high seam (lo, hi) real nonzero refl (sym (turns_is a p turns_)) is same_ends refl refl)
+              (pieces_in a A D b t low high end L (by_turn (one_turn b t)).0 (placed_at_least low low_ok) (end_ok (is_longer a t)) seam)
+
+-- ---- Numbers that are sufficient
+
+-- A period of 2e-12 or more, a start and a value that are not above 2^50 periods, and sizes that are not above 2^1000
+abbrev pub Limits : (a : Extent1d) (v p : Float) → Type 0
+Limits a v p =
+    (nat 2 * val eff_zero ≤ abs (val p)) × (abs (val a.min) ≤ nat (2 ^ 50) * abs (val p)) × (abs (val v) ≤ nat (2 ^ 50) * abs (val p))
+    × (abs (val a.min) ≤ nat (2 ^ 1000)) × (abs (val p) ≤ nat (2 ^ 1000))
+
+pub reached_for : (a : Extent1d) (v p : Float) → Valid a → Doubles a → Good v → Good p → Limits a v p → (turns a p ≡ true) × Reached a (abs_float p) v
+reached_for a v p A D V P (least_, start, value, start_small, small) = (wide_.0, inr (is_not _ moves))
+  where
+    t : Float
+    t = abs_float p
+
+    S : Good t × (val t ≡ abs (val p))
+    S = size_good p P
+
+    hi : Float
+    hi = a.min +ᶠ t
+
+    w : Float
+    w = snapped a.min hi v
+
+    len : Float
+    len = hi -ᶠ a.min
+
+    wide_ : (turns a p ≡ true) × Wide a p
+    wide_ = turns_width a p A.0 P least_ start start_small small
+
+    known : (nat 1 ≤ nat (2 ^ 1000)) × (nat 5 * nat (2 ^ 1000) ≤ nat (2 ^ 1010)) × (𝟘 < 1 // (2 ^ 60))
+    known = (unfold computes in tt, unfold computes in tt, (λ back. unfold computes in back))
+
+    M : ℚ
+    M = (nat (2 ^ 50) + nat 2) * abs (val p)
+
+    p_up : 𝟘 ≤ abs (val p)
+    p_up = Ord.abs_nonneg ℚ_algebra (val p)
+
+    H : IsFinite hi × (val hi ≤ val a.min + val t + unit * (abs (val a.min) + abs (val p)) + tiny) × (val a.min + val t ≤ val hi + unit * (abs (val a.min) + abs (val p)) + tiny)
+    H = fine _ _ (abs (val a.min) + abs (val p)) (add_made binary64 a.min t A.0 S.0.0)
+      (lin (sizes (val a.min) & S.1) (reify atom) unfold follows in tt) (lin (sizes (val a.min) & S.1 & p_up) (reify atom) unfold follows in tt)
+      (lin (start_small & small & known) (reify atom) unfold follows in tt)
+
+    hi_size : abs (val hi) ≤ M
+    hi_size = Ord.abs-≤ ℚ_algebra (val hi) M
+      (lin (H.1 & sizes (val a.min) & S.1 & start & least_ & eff_least & small_tiny & p_up) (reify atom) unfold follows in tt)
+      (lin (H.2 & sizes (val a.min) & S.1 & start & least_ & eff_least & small_tiny & p_up) (reify atom) unfold follows in tt)
+
+    of_two : (k : Bool) (x y : Float) → abs (val x) ≤ M → abs (val y) ≤ M → abs (val (cond k x y)) ≤ M
+    of_two true _ _ one _ = one
+    of_two false _ _ _ two = two
+
+    w_size : abs (val w) ≤ M
+    w_size = of_two (lt (abs_float (near_end a.min v -ᶠ hi)) eff_zero) hi (near_end a.min v) hi_size
+      (of_two (lt (abs_float (v -ᶠ a.min)) eff_zero) a.min v (lin (start & p_up) (reify atom) unfold follows in tt) (lin (value & p_up) (reify atom) unfold follows in tt))
+
+    W : Good w
+    W = snapped_good a.min hi v (A.0, D.0) (H.0, add-fits binary64 a.min t) V
+
+    -- One length moves the value.
+    moves : T (eq (w +ᶠ len) w) → ⊥
+    moves passes =
+        let F : IsFinite (w +ᶠ len) = finite_equal (w +ᶠ len) w W.0 passes in
+        let same_ : val (w +ᶠ len) ≡ val w = (eq_iff _ _ F W.0).0 passes in
+        let y = val w + val len in
+        let size : abs y ≤ M + 13 // 10 * abs (val p) =
+          Ord.abs-≤ ℚ_algebra y (M + 13 // 10 * abs (val p)) (lin (sizes (val w) & w_size & wide_.1.1 & wide_.1.2) (reify atom) unfold follows in tt)
+            (lin (sizes (val w) & w_size & wide_.1.1 & wide_.1.2 & p_up) (reify atom) unfold follows in tt) in
+        lin (same_ & sum_is w len F & (near y).1 & size & wide_.1.1 & wide_.1.2 & least_ & eff_least & small_tiny & p_up & known) (reify atom) unfold follows in tt
+
+-- The law with limits on the numbers only.
+pub within_for : (a b : Extent1d) (p : Float) → Valid a → Doubles a → Valid b → Doubles b → Good p → Limits a b.min p → Limits a b.max p
+    → (seam : AtSeam) → InSelf a (common_periodic a b p seam)
+      ⊎ ((closed a (abs_float p) ≡ true) × (seam ≡ AtSeam.Join) × (common_periodic a b p seam ≡ Some (b ∷ [])))
+within_for a b p A D B D_b P first second =
+    let (turns_, low) = reached_for a b.min p A D (B.0, D_b.0) P first in
+    let (_, high) = reached_for a b.max p A D (B.1, D_b.1) P second in
+    all_within a p A D P turns_ first.3 b B D_b low high
+
+-- ---- Examples
+
+-- The conditions of `within_for`
+abbrev Laws : (a b : Extent1d) → Float → Type 0
+Laws a b p = Valid a × Doubles a × Valid b × Doubles b × Good p × Limits a b.min p × Limits a b.max p
+
+-- The conditions are possible, and each of the two answers of the law occurs. [0, 1], [3/4, 5/4] and the period 1: `Split` gives [0, 1/4] and
+-- [3/4, 1]. `Join` gives [3/4, 5/4], which is not in [0, 1].
+pub within_example :
+    let a = (interval (lit 0x0) (lit 0x3FF0000000000000)) in
+    let b = (interval (lit 0x3FE8000000000000) (lit 0x3FF4000000000000)) in
+    let p = (lit 0x3FF0000000000000) in
+    Laws a b p × (closed a (abs_float p) ≡ true)
+    × (common_periodic a b p AtSeam.Split ≡ Some ((interval (lit 0x0) (lit 0x3FD0000000000000)) ∷ (interval (lit 0x3FE8000000000000) (lit 0x3FF0000000000000)) ∷ []))
+    × (common_periodic a b p AtSeam.Join ≡ Some (b ∷ [])) × (val a.max + margin_at (val a.max) < val b.max)
+unfolding val fits
+within_example = (((tt, tt, refl), (tt, tt), (tt, tt, refl), (tt, tt), (tt, tt), (unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt), (unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt)), refl, refl, refl, (λ back. unfold computes in back))
+
+-- The error is necessary: [0, 1/4], [1/4 + 9e-13, 1/2] and the period 1 give one point, which is 9e-13 above [0, 1/4].
+pub margin_necessary :
+    let a = (interval (lit 0x0) (lit 0x3FD0000000000000)) in
+    let b = (interval (lit 0x3FD0000000003F55) (lit 0x3FE0000000000000)) in
+    let p = (lit 0x3FF0000000000000) in
+    Laws a b p × (common_periodic a b p AtSeam.Join ≡ Some ((interval (lit 0x3FD0000000003F55) (lit 0x3FD0000000003F55)) ∷ [])) × (val a.max + 8 // 10 * val eff_zero < val b.min)
+unfolding val fits
+margin_necessary = (((tt, tt, refl), (tt, tt), (tt, tt, refl), (tt, tt), (tt, tt), (unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt), (unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt, unfold computes in tt)), refl, (λ back. unfold computes in back))
+
+-- A limit on the number of periods is necessary. One period does not change -1e20, and the code keeps the value: [0, 1/4], [-1e20, -1e20] and
+-- the period 1 give [-1e20, -1e20], which is not in [0, 1/4]. For [1e20, 1e20] the code gives no piece.
+pub count_necessary :
+    let a = (interval (lit 0x0) (lit 0x3FD0000000000000)) in
+    (common_periodic a (interval (lit 0xC415AF1D78B58C40) (lit 0xC415AF1D78B58C40)) (lit 0x3FF0000000000000) AtSeam.Join ≡ Some ((interval (lit 0xC415AF1D78B58C40) (lit 0xC415AF1D78B58C40)) ∷ []))
+    × (common_periodic a (interval (lit 0x4415AF1D78B58C40) (lit 0x4415AF1D78B58C40)) (lit 0x3FF0000000000000) AtSeam.Join ≡ Some [])
+count_necessary = (refl, refl)
+
+-- The pieces are not all of the common values: an interval that is longer than the period gives only the part in the first period from its start.
+-- [0, 3], [0, 1/2] and the period 1 give [0, 1/2], and not [1, 3/2] and [2, 5/2].
+pub first_period_only : common_periodic (interval (lit 0x0) (lit 0x4008000000000000)) (interval (lit 0x0) (lit 0x3FE0000000000000)) (lit 0x3FF0000000000000) AtSeam.Join ≡ Some ((interval (lit 0x0) (lit 0x3FE0000000000000)) ∷ [])
+first_period_only = refl

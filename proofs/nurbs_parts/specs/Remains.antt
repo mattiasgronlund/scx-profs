@@ -1,0 +1,209 @@
+-- The exact remainder of the standard library, and `rem_euclid` made from it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌/◌ as ◌/ℕ◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.nurbs_parts.specs.Homes use remainder
+from Rattle.ranges.specs.Rounded use made_is
+from RattleFloats.Ieee use Float, add, binary64, canonical_nan, canonicalize, down, fin, fits, inf, lt, nan, rem, round, up, with_sign
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.ErrorFree use Good, canonicalize_finite
+from RattleFloats.Proofs.Exact use //_pos, //_same, Multiple, Multiple-neg, Multiple-add, Multiple_finer, fl_of_Multiple, val_steps
+from RattleFloats.Proofs.FloatOps use InRange, abs_val, add_val, round_gives
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Proofs.Rounding use fl-neg
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use HasVal, IsFinite, fl, signed, step, val
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+from RattleIntegers.Integer use pos
+use native.Nat as NatL
+from native.Bool use eqb
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra, ≤_antisymm, ≤_dec
+use reals.Rational.RatLaws as QL
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- A fraction is so many whole times another one, and the rest.
+split : (a b d : ℕ) → 0 <ℕ d → 0 <ℕ b
+    → (a // d ≡ nat (a /ℕ b) * (b // d) + (a % b) // d) × (𝟘 ≤ (a % b) // d) × ((a % b) // d < b // d)
+split a b d D B =
+    let q = a /ℕ b in
+    let r = a % b in
+    let P = //_pos d 1 D omega in
+    let whole : nat a ≡ nat q * nat b + nat r =
+          ap nat (sym (NatL.div-add-mod' a b)) ∙ QL.nat-add (q *ℕ b) r ∙ ap (λ x. x + nat r) (QL.nat-mul q b) in
+    let x = QL.//-mul a d D in
+    let y = QL.//-mul b d D in
+    let z = QL.//-mul r d D in
+    let scaled : (a // d) * nat d ≡ (nat q * (b // d) + r // d) * nat d =
+          lin (whole & x & z & multiple (nat q) y) (reify atom) unfold follows in tt in
+    let less : nat r + 𝟙 ≤ nat b = subst (λ x. x ≤ nat b) (QL.nat-add r 1) (QL.nat_mono _ _ (omega only (NatL.mod-lt a B))) in
+    ( ≤_antisymm _ _ (Ord.mul_cancel ℚ_algebra _ _ _ P (lin scaled (reify atom) unfold follows in tt))
+        (Ord.mul_cancel ℚ_algebra _ _ _ P (lin scaled (reify atom) unfold follows in tt))
+    , //_nonneg r d
+    , λ back. let more : 𝟘 ≤ r // d - b // d = lin back (reify atom) unfold follows in tt in
+        lin (less & y & z & more ✕ P) (reify atom) unfold follows in tt )
+
+-- `y` is `k` whole periods and the rest `m`, away from 0 on the side of its sign.
+abbrev pub Rests : (y p : ℚ) → Bool → ℕ → ℚ → Type 0
+Rests y p s k m = (y ≡ signed s (nat k * p + m)) × (𝟘 ≤ m) × (m < p)
+
+times : (j k : ℕ) (x : ℚ) → Multiple binary64 j x → Multiple binary64 j (nat k * x)
+times j k x (p, n, is) =
+    ( k *ℕ p, k *ℕ n
+    , lin (multiple (nat k) is & multiple (step binary64 j) (QL.nat-mul k p) & multiple (step binary64 j) (QL.nat-mul k n)) (reify atom) unfold follows in tt )
+
+unsigned : (s : Bool) (x y : ℚ) → x ≡ signed s y → (y ≡ signed s x) × (y ≤ abs x)
+unsigned false x y is = (sym is, lin (is & (Ord.≤-abs ℚ_algebra x)) (reify atom) unfold follows in tt)
+unsigned true x y is = (lin is (reify atom) unfold follows in tt, lin (is & (Ord.neg-≤-abs ℚ_algebra x)) (reify atom) unfold follows in tt)
+
+signed_steps : (s : Bool) (j : ℕ) (x : ℚ) → Multiple binary64 j x → Multiple binary64 j (signed s x)
+signed_steps false j x whole = whole
+signed_steps true j x whole = Multiple-neg binary64 j x whole
+
+-- The rest of two doubles is a double.
+pub rest_exact : (y p : Float) → Good y → Good p → (s : Bool) (k : ℕ) (m : ℚ) → 𝟘 < val p → Rests (val y) (val p) s k m → fl binary64 m ≡ m
+rest_exact y p Y P s k m p_up (is, up, less) =
+    let (i, Wy, Sy) = val_steps binary64 y Y.1 Y.0 in
+    let (j, Wp, Sp) = val_steps binary64 p P.1 P.0 in
+    let (back, size) = unsigned s (val y) _ is in
+    let some : 𝟘 ≤ nat k = //_nonneg k 1 in
+    let period : 𝟘 ≤ val p = lin p_up (reify atom) unfold follows in tt in
+    let under : m ≤ abs (val y) = lin (size & some ✕ period) (reify atom) unfold follows in tt in
+    let same = Ord.abs_of_nonneg ℚ_algebra m up in
+    let made : (l : ℕ) → l ≤ℕ i → l ≤ℕ j → Multiple binary64 l m =
+          λ l one two.
+            subst (Multiple binary64 l) (lin back (reify atom) unfold follows in tt)
+              (Multiple-add binary64 l (signed s (val y)) (neg (nat k * val p))
+                (signed_steps s l _ (Multiple_finer binary64 l i _ one Wy))
+                (Multiple-neg binary64 l _ (times l k _ (Multiple_finer binary64 l j _ two Wp)))) in
+    let order : (i ≤ℕ j) ⊎ (j ≤ℕ i) = omega in
+    elim order [
+      | inl first ↦ fl_of_Multiple binary64 i m (made i omega first) (λ far. Sy (lin (far & same & under) (reify atom) unfold follows in tt))
+      | inr other ↦ fl_of_Multiple binary64 j m (made j other omega)
+          (λ far. Sp (lin (far & same & less & Ord.≤-abs ℚ_algebra (val p)) (reify atom) unfold follows in tt))
+    ]
+
+inside_range : (p : Float) → Good p → (x : ℚ) → neg (val p) ≤ x → x ≤ val p → InRange binary64 x
+inside_range p P x one two =
+    let (low, high) = Good_in_range p P in
+    ( lin (one & high) (reify atom) unfold follows in tt , lin (two & high) (reify atom) unfold follows in tt )
+
+signed_range : (p : Float) → Good p → (s : Bool) (m : ℚ) → 𝟘 ≤ m → m < val p → InRange binary64 (signed s m)
+signed_range p P false m up less = inside_range p P m (lin (up & less) (reify atom) unfold follows in tt) (lin less (reify atom) unfold follows in tt)
+signed_range p P true m up less = inside_range p P (neg m) (lin less (reify atom) unfold follows in tt) (lin (up & less) (reify atom) unfold follows in tt)
+
+pub fl_signed : (s : Bool) (m : ℚ) → fl binary64 m ≡ m → fl binary64 (signed s m) ≡ signed s m
+fl_signed false m is = is
+fl_signed true m is = fl-neg binary64 m ∙ ap neg is
+
+abbrev HasRest : (y p : Float) → Type 0
+HasRest y p = (s : Bool) × (k : ℕ) × (m : ℚ) × Rests (val y) (val p) s k m × HasVal (rem binary64 y p) (signed s m)
+
+crossed : (a u d e : ℕ) → a *ℕ u *ℕ (e *ℕ d) ≡ a *ℕ u *ℕ d *ℕ e
+crossed a u d e = ap (λ x. a *ℕ u *ℕ x) (NatL.mul_comm e d) ∙ sym (NatL.mul_assoc (a *ℕ u) d e)
+
+fractions : (s : Bool) (a : ℕ) (e : _) (n : ℕ) (d : _) → 0 <ℕ n → T (fits binary64 (fin s a e)) → T (fits binary64 (fin false n d)) → 𝟘 < val (fin false n d)
+    → HasRest (fin s a e) (fin false n d)
+unfolding val
+fractions s a e zero d never _ _ _ = absurd (omega only never)
+fractions s a e (suc n) d some fits_y fit p_up =
+    let A = a *ℕ up e *ℕ down d in
+    let B = suc n *ℕ up d *ℕ down e in
+    let D = down e *ℕ down d in
+    let De = down_pos e in
+    let Dd = down_pos d in
+    let D_up : 0 <ℕ D = NatL.mul-pos De Dd in
+    let first : (a *ℕ up e) // down e ≡ A // D = //_same _ _ _ _ De D_up (crossed a (up e) (down d) (down e)) in
+    let second : (suc n *ℕ up d) // down d ≡ B // D =
+          //_same _ _ _ _ Dd D_up (sym (NatL.mul_assoc (suc n *ℕ up d) (down e) (down d))) in
+    let B_up : 0 <ℕ B = NatL.mul-pos (NatL.mul-pos omega (up_pos d)) De in
+    let (whole, low, less) = split A B D D_up B_up in
+    let rests : Rests (val (fin s a e)) (val (fin false (suc n) d)) s (A /ℕ B) ((A % B) // D) =
+          (ap (signed s) (first ∙ whole ∙ ap (λ x. nat (A /ℕ B) * x + (A % B) // D) (sym second)), low, subst (λ x. (A % B) // D < x) (sym second) less) in
+    let made : HasVal (round binary64 s (A % B) D) (fl binary64 (signed s ((A % B) // D))) =
+          round_gives binary64 s (A % B) D D_up (inl (signed_range (fin false (suc n) d) (tt, fit) s _ low rests.2)) in
+    let nonzero : eqb (suc n) 0 ≡ false = grind_qf in
+    let exact = fl_signed s _ (rest_exact (fin s a e) (fin false (suc n) d) (tt, fits_y) (tt, fit) s _ _ p_up rests) in
+    ( s, A /ℕ B, (A % B) // D, rests
+    , subst (λ c. HasVal (cond c canonical_nan (round binary64 s (A % B) D)) (signed s ((A % B) // D))) (sym nonzero)
+        (subst (HasVal (round binary64 s (A % B) D)) exact made) )
+
+no_zero : (n d : _) → 𝟘 < val (fin false n d) → 0 <ℕ n
+unfolding val
+no_zero (suc n) d _ = omega
+no_zero zero d p_up =
+    let nothing : nat (0 *ℕ up d) ≡ 𝟘 = ap nat (NatL.zero-mul (up d)) in
+    absurd (p_up (Ord.mul_cancel ℚ_algebra _ _ _ (//_pos (down d) 1 (down_pos d) omega)
+    (lin (QL.//-mul (0 *ℕ up d) (down d) (down_pos d) & nothing) (reify atom) unfold follows in tt)))
+
+no_sign : (n d : _) → 𝟘 < val (fin true n d) → ⊥
+unfolding val
+no_sign n d p_up = p_up (lin (//_nonneg (n *ℕ up d) (down d)) (reify atom) unfold follows in tt)
+
+-- The remainder of the hardware is exact.
+pub rem_is : (y p : Float) → Good y → Good p → 𝟘 < val p → HasRest y p
+rem_is (inf _) _ never _ _ = absurd never.0
+rem_is (nan _ _ _) _ never _ _ = absurd never.0
+rem_is (fin _ _ _) (inf _) _ never _ = absurd never.0
+rem_is (fin _ _ _) (nan _ _ _) _ never _ = absurd never.0
+rem_is (fin s a e) (fin true n d) Y P p_up = absurd (no_sign n d p_up)
+rem_is (fin s a e) (fin false n d) Y P p_up = fractions s a e n d (no_zero n d p_up) Y.1 P.1 p_up
+
+-- ---- `rem_euclid`
+
+-- So many whole periods, and a rest that rounds to the remainder
+abbrev pub Turned : (y p r : ℚ) → Type 0
+Turned y p r = (a b : ℕ) × (g : ℚ) × (y ≡ (nat a - nat b) * p + g) × (𝟘 ≤ g) × (g < p) × (r ≡ fl binary64 g)
+
+zero_is : val (fin false 0 (pos 0)) ≡ 𝟘
+unfolding val
+zero_is = refl
+
+pub remainder_is : (y p : Float) → Good y → Good p → 𝟘 < val p → IsFinite (remainder y p) × Turned (val y) (val p) (val (remainder y p))
+remainder_is y p Y P p_up =
+    let (s, k, m, rests, (R, is)) = rem_is y p Y P p_up in
+    let (is_y, up, less) = rests in
+    let exact = rest_exact y p Y P s k m p_up rests in
+    by s k m is_y up less exact R is (lt (rem binary64 y p) zero) refl
+  where
+    zero : Float
+    zero = fin false 0 (pos 0)
+
+    Goal : Float → Type 0
+    Goal r = IsFinite r × Turned (val y) (val p) (val r)
+
+    plain : (r : Float) → IsFinite r → Turned (val y) (val p) (val r) → Goal (canonicalize r)
+    plain r R turned = subst Goal (sym (canonicalize_finite r R)) (R, turned)
+
+    by : (s : Bool) (k : ℕ) (m : ℚ) → val y ≡ signed s (nat k * val p + m) → 𝟘 ≤ m → m < val p → fl binary64 m ≡ m
+        → IsFinite (rem binary64 y p) → val (rem binary64 y p) ≡ signed s m
+        → (c : Bool) → lt (rem binary64 y p) zero ≡ c → Goal (canonicalize (cond c (add binary64 (rem binary64 y p) (with_sign false p)) (rem binary64 y p)))
+    by false k m is_y up less exact R is true below =
+        let under = (lt_iff (rem binary64 y p) zero R tt).0 (subst⁻¹ T below tt) in
+        absurd (under (lin (is & up & zero_is) (reify atom) unfold follows in tt))
+    by false k m is_y up less exact R is false _ =
+        plain _ R (k, 0, m, lin is_y (reify atom) unfold follows in tt, up, less, is ∙ sym exact)
+    by true k m is_y up less exact R is true below =
+        let under = (lt_iff (rem binary64 y p) zero R tt).0 (subst⁻¹ T below tt) in
+        let some : 𝟘 < m = λ none. under (lin (is & none & zero_is) (reify atom) unfold follows in tt) in
+        let (A, a_is) = abs_val p P.0 in
+        let a_is : val (with_sign false p) ≡ val p = a_is ∙ Ord.abs_of_nonneg ℚ_algebra (val p) (lin p_up (reify atom) unfold follows in tt) in
+        let value : val (rem binary64 y p) + val (with_sign false p) ≡ val p - m = lin (is & a_is) (reify atom) unfold follows in tt in
+        let (S, s_is) = add_val binary64 (rem binary64 y p) (with_sign false p) R A
+              (inside_range p P _ (lin (value & less & p_up) (reify atom) unfold follows in tt) (lin (value & up) (reify atom) unfold follows in tt)) in
+        plain _ S (0, k +ℕ 1, val p - m, lin (is_y & multiple (val p) (QL.nat-add k 1)) (reify atom) unfold follows in tt
+          , lin less (reify atom) unfold follows in tt, (λ back. some (lin back (reify atom) unfold follows in tt)), s_is ∙ ap (fl binary64) value)
+    by true k m is_y up less exact R is false above =
+        let none : m ≤ 𝟘 = elim (≤_dec m 𝟘) [
+            | inl h ↦ h
+            | inr h ↦ absurd (clash _ above ((lt_iff (rem binary64 y p) zero R tt).1 (λ back. h (lin (back & is & zero_is) (reify atom) unfold follows in tt))))
+          ] in
+        let same : val (rem binary64 y p) ≡ m = lin (is & none & up) (reify atom) unfold follows in tt in
+        plain _ R (0, k, 𝟘, lin (is_y & none & up) (reify atom) unfold follows in tt, lin tt (reify atom) unfold follows in tt, p_up
+          , same ∙ sym exact ∙ ap (fl binary64) (≤_antisymm m 𝟘 none up))
+      where
+        clash : (b : Bool) → b ≡ false → T b → ⊥
+        clash true is _ = absurd (grind only is)
+        clash false _ never = never

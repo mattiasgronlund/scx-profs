@@ -1,0 +1,293 @@
+-- The walk of `merge` along the two lists: `out` is the start of the result, `had` the pieces of the old list that are not taken yet,
+-- `held` the piece in the hand of the code (or none), and `left` the new pieces that are not taken yet.
+from RattleGenerated.Prelude use ThisTarget
+mod Walking ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.nurbs_parts.specs.Merging use Apart, Hulls, InTurn, OnceEach, OneEnds, Pairwise, StaysApart
+from Rattle.nurbs_parts.specs.Together use Adds, All, Closed, Has, Kept, Touch
+from RattleFloats.Ieee use Float
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- ---- Lists
+
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each {A} P xs = (k : ℕ) (y : A) → HasAt xs k y → P y
+
+pub each_none : {A : Type 0} (P : A → Type 0) → Each P []
+each_none P k y has = absurd (grind only (has, auto))
+
+pub each_one : {A : Type 0} (P : A → Type 0) (x : A) → P x → Each P (x ∷ [])
+each_one P x p zero y has = let same : x ≡ y = grind (has) in subst P same p
+each_one P x p (suc k) y has = absurd (grind (has))
+
+pub each_cons : {A : Type 0} (P : A → Type 0) (x : A) (xs : List A) → P x → Each P xs → Each P (x ∷ xs)
+each_cons P x xs p all zero y has = let same : x ≡ y = grind (has) in subst P same p
+each_cons P x xs p all (suc k) y has = all k y has
+
+pub each_head : {A : Type 0} (P : A → Type 0) (x : A) (xs : List A) → Each P (x ∷ xs) → P x
+each_head P x xs all = all 0 x refl
+
+pub each_tail : {A : Type 0} (P : A → Type 0) (x : A) (xs : List A) → Each P (x ∷ xs) → Each P xs
+each_tail P x xs all k y has = all (suc k) y has
+
+pub each_join : {A : Type 0} (P : A → Type 0) (xs ys : List A) → Each P xs → Each P ys → Each P (xs ++ ys)
+each_join P [] ys one two = two
+each_join P (x ∷ xs) ys one two = each_cons P x (xs ++ ys) (each_head P x xs one) (each_join P xs ys (each_tail P x xs one) two)
+
+pub each_left : {A : Type 0} (P : A → Type 0) (xs ys : List A) → Each P (xs ++ ys) → Each P xs
+each_left P [] ys all = each_none P
+each_left P (x ∷ xs) ys all = each_cons P x xs (each_head P x (xs ++ ys) all) (each_left P xs ys (each_tail P x (xs ++ ys) all))
+
+pub each_right : {A : Type 0} (P : A → Type 0) (xs ys : List A) → Each P (xs ++ ys) → Each P ys
+each_right P [] ys all = all
+each_right P (x ∷ xs) ys all = each_right P xs ys (each_tail P x (xs ++ ys) all)
+
+pub each_wider : {A : Type 0} (P Q : A → Type 0) (xs : List A) → ((x : A) → P x → Q x) → Each P xs → Each Q xs
+each_wider P Q xs wider all k y has = wider y (all k y has)
+
+-- Two lists of pairs in order are one list in order, if each member of the first is in the relation with each member of the second.
+pub pairs_join : {A : Type 0} (R : A → A → Type 0) (xs ys : List A) → Pairwise R xs → Pairwise R ys → Each (λ x. Each (R x) ys) xs
+    → Pairwise R (xs ++ ys)
+pairs_join R [] ys one two cross = two
+pairs_join R (x ∷ xs) ys (first, one) two cross =
+    ( each_join (R x) xs ys first (each_head (λ x. Each (R x) ys) x xs cross)
+    , pairs_join R xs ys one two (each_tail (λ x. Each (R x) ys) x xs cross) )
+
+pub pairs_left : {A : Type 0} (R : A → A → Type 0) (xs ys : List A) → Pairwise R (xs ++ ys) → Pairwise R xs
+pairs_left R [] ys all = tt
+pairs_left R (x ∷ xs) ys (first, all) = (each_left (R x) xs ys first, pairs_left R xs ys all)
+
+pub pairs_right : {A : Type 0} (R : A → A → Type 0) (xs ys : List A) → Pairwise R (xs ++ ys) → Pairwise R ys
+pairs_right R [] ys all = all
+pairs_right R (x ∷ xs) ys (first, all) = pairs_right R xs ys all
+
+pub pairs_cross : {A : Type 0} (R : A → A → Type 0) (xs ys : List A) → Pairwise R (xs ++ ys) → Each (λ x. Each (R x) ys) xs
+pairs_cross R [] ys all = each_none (λ x. Each (R x) ys)
+pairs_cross R (x ∷ xs) ys (first, all) =
+    each_cons (λ x. Each (R x) ys) x xs (each_right (R x) xs ys first) (pairs_cross R xs ys all)
+
+pub one_more : {A : Type 0} (xs ys : List A) (x : A) → (xs ++ x ∷ []) ++ ys ≡ xs ++ x ∷ ys
+one_more [] ys x = refl
+one_more (y ∷ xs) ys x = ap (λ l. y ∷ l) (one_more xs ys x)
+
+-- One member in the middle goes away, or comes.
+pub pairs_without : {A : Type 0} (R : A → A → Type 0) (xs ys : List A) (x : A) → Pairwise R (xs ++ x ∷ ys) → Pairwise R (xs ++ ys)
+pairs_without R xs ys x all =
+    pairs_join R xs ys (pairs_left R xs (x ∷ ys) all) (pairs_right R xs (x ∷ ys) all).1
+      (each_wider (λ y. Each (R y) (x ∷ ys)) (λ y. Each (R y) ys) xs (λ y all. each_tail (R y) x ys all) (pairs_cross R xs (x ∷ ys) all))
+
+pub pairs_with : {A : Type 0} (R : A → A → Type 0) (xs ys : List A) (x : A) → Pairwise R (xs ++ ys) → Each (λ y. R y x) xs → Each (R x) ys
+    → Pairwise R ((xs ++ x ∷ []) ++ ys)
+pairs_with R xs ys x all before after = subst (Pairwise R) (sym (one_more xs ys x))
+    (pairs_join R xs (x ∷ ys) (pairs_left R xs ys all) (after, pairs_right R xs ys all)
+      (λ k y has. each_cons (R y) x ys (before k y has) (pairs_cross R xs ys all k y has)))
+
+mod _ {T : Type 0} where
+  -- `Has` for a list in two parts
+  pub has_left : (Q : T → Type 0) (i : ℕ) (xs ys : List (ℕ × T)) → Has Q i xs → Has Q i (xs ++ ys)
+  has_left Q i [] ys (k, x, has, q) = absurd (grind (has))
+  has_left Q i (y ∷ xs) ys (zero, x, has, q) = (0, x, has, q)
+  has_left Q i (y ∷ xs) ys (suc k, x, has, q) = let (n, z, at, held) = has_left Q i xs ys (k, x, has, q) in (suc n, z, at, held)
+
+  pub has_right : (Q : T → Type 0) (i : ℕ) (xs ys : List (ℕ × T)) → Has Q i ys → Has Q i (xs ++ ys)
+  has_right Q i [] ys has = has
+  has_right Q i (y ∷ xs) ys has = let (n, z, at, held) = has_right Q i xs ys has in (suc n, z, at, held)
+
+  pub has_none : (Q : T → Type 0) (i : ℕ) → ¬ Has Q i []
+  has_none Q i (k, x, has, q) = grind (has)
+
+  pub has_first : (Q : T → Type 0) (i : ℕ) (p : ℕ × T) (xs : List (ℕ × T)) → Has Q i (p ∷ xs) → Has Q i (p ∷ []) ⊎ Has Q i xs
+  has_first Q i p xs (zero, x, has, q) = inl (0, x, has, q)
+  has_first Q i p xs (suc k, x, has, q) = inr (k, x, has, q)
+
+  pub has_it : (Q : T → Type 0) (i j : ℕ) (u : T) → Has Q i ((j, u) ∷ []) → (j ≡ i) × Q u
+  has_it Q i j u (zero, x, has, q) = let one : ℕ × T = (j, u) in let two : ℕ × T = (i, x) in let same : one ≡ two = grind (has) in (ap (λ p. p.0) same, subst Q (sym (ap (λ p. p.1) same)) q)
+  has_it Q i j u (suc k, x, has, q) = absurd (grind (has))
+
+-- ---- The walk
+
+mod _ {T : Type 0} (has_ends : T → Float × Float → Type 0) (joined : T → T → T → Type 0) (before more : List (ℕ × T)) where
+  -- The four lists together have what `before` and `more` had.
+  abbrev pub Carries : (out had held left : List (ℕ × T)) → Type 1
+  Carries out had held left =
+      ((P : ℕ → T → Type 0) → Closed has_ends joined P → All P before → All P more → All P out × All P had × All P held × All P left)
+      × ((Q : T → Type 0) → Kept has_ends joined Q → (i : ℕ) → Has Q i before ⊎ Has Q i more
+          → Has Q i out ⊎ Has Q i had ⊎ Has Q i held ⊎ Has Q i left)
+
+  -- What the clause `apart` has as premises, and the conclusion `C`
+  abbrev pub IfApart : ((T → Type 0) → Type 0) → Type 1
+  IfApart C = (Good : T → Type 0) → Hulls has_ends joined Good → All (λ _. Good) before → All (λ _. Good) more → Apart has_ends joined before → C Good
+
+  -- Between two new pieces
+  abbrev pub Between : (out had left : List (ℕ × T)) → Type 1
+  Between out had left =
+      Carries out had [] left × InTurn (out ++ had) × OnceEach left × Each (λ p. Each (λ q. p.0 < q.0) left) out
+      × IfApart (λ _. Apart has_ends joined (out ++ had))
+
+  -- The code takes the old pieces of the spans before `i`.
+  abbrev pub Before : (i : ℕ) (u : T) (out had left : List (ℕ × T)) → Type 1
+  Before i u out had left =
+      Carries out had ((i, u) ∷ []) left × InTurn (out ++ had) × OnceEach left × Each (λ q. i < q.0) left × Each (λ p. p.0 < i) out
+      × IfApart (λ _. Apart has_ends joined (out ++ had))
+
+  -- The code takes the old pieces of the span `i`.
+  abbrev pub On : (i : ℕ) (u : T) (out had left : List (ℕ × T)) → Type 1
+  On i u out had left =
+      Carries out had ((i, u) ∷ []) left × InTurn (out ++ had) × OnceEach left × Each (λ q. i < q.0) left × Each (λ p. p.0 ≤ i) out
+      × Each (λ p. i ≤ p.0) had
+      × IfApart (λ _. Apart has_ends joined (out ++ had) × Each (λ p. p.0 ≡ i → ¬ Touch has_ends joined p.1 u) out)
+
+  pub walk_start : InTurn before → OnceEach more → Between [] before more
+  walk_start old new =
+      ( ( (λ P closed one two. (each_none (λ p. P p.0 p.1), one, each_none (λ p. P p.0 p.1), two))
+        , λ Q keeps i has. elim has [ | inl it ↦ inr (inl it) | inr it ↦ inr (inr (inr it)) ] )
+      , old, new, each_none (λ p. Each (λ q. p.0 < q.0) more), λ Good hulls one two apart. apart )
+
+  -- The next new piece
+  pub walk_take : (i : ℕ) (u : T) (out had left : List (ℕ × T)) → Between out had ((i, u) ∷ left) → Before i u out had left
+  walk_take i u out had left ((all, some_of), order, (above, once), below, apart) =
+      ( ( (λ P closed one two. let (a, b, c, d) = all P closed one two in
+            (a, b, each_one (λ p. P p.0 p.1) (i, u) (each_head (λ p. P p.0 p.1) (i, u) left d), each_tail (λ p. P p.0 p.1) (i, u) left d))
+        , λ Q keeps j has. elim (some_of Q keeps j has) [
+            | inl it ↦ inl it
+            | inr (inl it) ↦ inr (inl it)
+            | inr (inr (inl it)) ↦ absurd (has_none Q j it)
+            | inr (inr (inr it)) ↦ inr (inr (has_first Q j (i, u) left it))
+          ] )
+      , order, once, above, (λ k p has. each_head (λ q. p.0 < q.0) (i, u) left (below k p has)), apart )
+
+  -- An old piece goes to `out`.
+  pub carries_pass : (p : ℕ × T) (out had held left : List (ℕ × T)) → Carries out (p ∷ had) held left → Carries (out ++ p ∷ []) had held left
+  carries_pass p out had held left (all, some_of) =
+      ( (λ P closed one two. let (a, b, c, d) = all P closed one two in
+          ( each_join (λ p. P p.0 p.1) out (p ∷ []) a (each_one (λ p. P p.0 p.1) p (each_head (λ p. P p.0 p.1) p had b))
+          , each_tail (λ p. P p.0 p.1) p had b, c, d ))
+      , λ Q keeps j has. elim (some_of Q keeps j has) [
+          | inl it ↦ inl (has_left Q j out (p ∷ []) it)
+          | inr (inl it) ↦ elim (has_first Q j p had it) [ | inl one ↦ inl (has_right Q j out (p ∷ []) one) | inr rest ↦ inr (inl rest) ]
+          | inr (inr it) ↦ inr (inr it)
+        ] )
+
+  pub walk_before : (i : ℕ) (u : T) (p : ℕ × T) (out had left : List (ℕ × T)) → p.0 < i → Before i u out (p ∷ had) left
+      → Before i u (out ++ p ∷ []) had left
+  walk_before i u p out had left less (carries, order, once, above, below, apart) =
+      ( carries_pass p out had ((i, u) ∷ []) left carries
+      , subst InTurn (sym (one_more out had p)) order, once, above
+      , each_join (λ p. p.0 < i) out (p ∷ []) below (each_one (λ p. p.0 < i) p less)
+      , λ Good hulls one two old. subst (Apart has_ends joined) (sym (one_more out had p)) (apart Good hulls one two old) )
+
+  -- No old piece is on a span before `i`.
+  pub walk_reach : (i : ℕ) (u : T) (out had left : List (ℕ × T)) → (had ≡ []) ⊎ ((p : ℕ × T) × (rest : List (ℕ × T)) × (had ≡ p ∷ rest) × ¬ (p.0 < i))
+      → Before i u out had left → On i u out had left
+  walk_reach i u out had left end (carries, order, once, above, below, apart) =
+      ( carries, order, once, above, each_wider (λ p. p.0 < i) (λ p. p.0 ≤ i) out (λ p less. omega only less) below
+      , at_least end
+      , λ Good hulls one two old. (apart Good hulls one two old, λ k p has same. absurd (let less = below k p has in omega only (less, same))) )
+    where
+      at_least : (had ≡ []) ⊎ ((p : ℕ × T) × (rest : List (ℕ × T)) × (had ≡ p ∷ rest) × ¬ (p.0 < i)) → Each (λ p. i ≤ p.0) had
+      at_least (inl is) = subst (Each (λ p. i ≤ p.0)) (sym is) (each_none (λ p. i ≤ p.0))
+      at_least (inr (p, rest, is, not_less)) =
+          let (after, _) = pairs_right (λ p q. p.0 ≤ q.0) out (p ∷ rest) (subst (λ l. InTurn (out ++ l)) is order) in
+          let low : i ≤ p.0 = omega only not_less in
+          subst (Each (λ p. i ≤ p.0)) (sym is)
+            (each_cons (λ p. i ≤ p.0) p rest low (each_wider (λ q. p.0 ≤ q.0) (λ q. i ≤ q.0) rest (λ q more. omega only (low, more)) after))
+
+  -- An old piece on the span `i` that does not touch
+  pub walk_miss : (i : ℕ) (u : T) (p : ℕ × T) (out had left : List (ℕ × T)) → p.0 ≡ i → (OneEnds has_ends joined → ¬ Touch has_ends joined p.1 u)
+      → On i u out (p ∷ had) left
+      → On i u (out ++ p ∷ []) had left
+  walk_miss i u p out had left same misses (carries, order, once, above, below, reach, apart) =
+      ( carries_pass p out had ((i, u) ∷ []) left carries
+      , subst InTurn (sym (one_more out had p)) order, once, above
+      , each_join (λ p. p.0 ≤ i) out (p ∷ []) below (each_one (λ p. p.0 ≤ i) p (omega only same))
+      , each_tail (λ p. i ≤ p.0) p had reach
+      , λ Good hulls one two old. let (all, off) = apart Good hulls one two old in
+          ( subst (Apart has_ends joined) (sym (one_more out had p)) all
+          , each_join (λ p. p.0 ≡ i → ¬ Touch has_ends joined p.1 u) out (p ∷ []) off
+              (each_one (λ p. p.0 ≡ i → ¬ Touch has_ends joined p.1 u) p (λ _. misses hulls.2)) ) )
+
+  touch_other : (x u : T) → Touch has_ends joined x u → Touch has_ends joined u x
+  touch_other x u (e, f, one, two, low, high) = (f, e, two, one, high, low)
+
+  -- An old piece on the span `i` that touches
+  pub walk_join : (i : ℕ) (u x r : T) (out had left : List (ℕ × T)) → Touch has_ends joined x u → joined u x r → On i u out ((i, x) ∷ had) left
+      → On i r out had left
+  walk_join i u x r out had left touch made ((all, some_of), order, once, above, below, reach, apart) =
+      ( ( (λ P closed one two. let (a, b, c, d) = all P closed one two in
+            ( a, each_tail (λ p. P p.0 p.1) (i, x) had b
+            , each_one (λ p. P p.0 p.1) (i, r) (closed i u x r (each_head (λ p. P p.0 p.1) (i, u) [] c) (each_head (λ p. P p.0 p.1) (i, x) had b)
+                (touch_other x u touch) made)
+            , d ))
+        , λ Q keeps j has. elim (some_of Q keeps j has) [
+            | inl it ↦ inl it
+            | inr (inl it) ↦ elim (has_first Q j (i, x) had it) [
+                | inl one ↦ let (same, q) = has_it Q j i x one in inr (inr (inl (whole Q keeps j same (inr q))))
+                | inr rest ↦ inr (inl rest)
+              ]
+            | inr (inr (inl it)) ↦ let (same, q) = has_it Q j i u it in inr (inr (inl (whole Q keeps j same (inl q))))
+            | inr (inr (inr it)) ↦ inr (inr (inr it))
+          ] )
+      , pairs_without (λ p q. p.0 ≤ q.0) out had (i, x) order, once, above, below
+      , each_tail (λ p. i ≤ p.0) (i, x) had reach
+      , λ Good hulls one two old.
+          let (apart_all, off) = apart Good hulls one two old in
+          let (a, b, c, d) = all (λ _. Good) (λ j x u r gx gu touch made. hulls.0 u x r gu gx (touch_other x u touch) made) one two in
+          let gu : Good u = each_head (λ p. Good p.1) (i, u) [] c in
+          let gx : Good x = each_head (λ p. Good p.1) (i, x) had b in
+          ( pairs_without (λ p q. p.0 ≡ q.0 → ¬ Touch has_ends joined p.1 q.1) out had (i, x) apart_all
+          , λ k p has same meets.
+              let from_x = each_head (λ q. p.0 ≡ q.0 → ¬ Touch has_ends joined p.1 q.1) (i, x) had
+                (pairs_cross (λ p q. p.0 ≡ q.0 → ¬ Touch has_ends joined p.1 q.1) out ((i, x) ∷ had) apart_all k p has) in
+              elim (hulls.1 x u r p.1 gx gu (a k p has) touch made meets) [ | inl it ↦ off k p has same it | inr it ↦ from_x same it ] ) )
+    where
+      whole : (Q : T → Type 0) → Kept has_ends joined Q → (j : ℕ) → i ≡ j → Q u ⊎ Q x → Has Q j ((i, r) ∷ [])
+      whole Q keeps j same has =
+          (0, r, subst (λ n. HasAt ((i, r) ∷ []) 0 (n, r)) same refl, keeps u x r has (touch_other x u touch) made)
+
+  -- The new piece goes to `out`.
+  pub walk_put : (i : ℕ) (u : T) (out had left : List (ℕ × T)) → (had ≡ []) ⊎ ((p : ℕ × T) × (rest : List (ℕ × T)) × (had ≡ p ∷ rest) × ¬ (p.0 ≡ i))
+      → On i u out had left → Between (out ++ (i, u) ∷ []) had left
+  walk_put i u out had left end ((all, some_of), order, once, above, below, reach, apart) =
+      ( ( (λ P closed one two. let (a, b, c, d) = all P closed one two in
+            (each_join (λ p. P p.0 p.1) out ((i, u) ∷ []) a c, b, each_none (λ p. P p.0 p.1), d))
+        , λ Q keeps j has. elim (some_of Q keeps j has) [
+            | inl it ↦ inl (has_left Q j out ((i, u) ∷ []) it)
+            | inr (inl it) ↦ inr (inl it)
+            | inr (inr (inl it)) ↦ inl (has_right Q j out ((i, u) ∷ []) it)
+            | inr (inr (inr it)) ↦ inr (inr (inr it))
+          ] )
+      , pairs_with (λ p q. p.0 ≤ q.0) out had (i, u) order below reach
+      , once
+      , each_join (λ p. Each (λ q. p.0 < q.0) left) out ((i, u) ∷ [])
+          (λ k p has n q at. let one = below k p has in let two = above n q at in omega only (one, two))
+          (each_one (λ p. Each (λ q. p.0 < q.0) left) (i, u) above)
+      , λ Good hulls one two old. let (apart_all, off) = apart Good hulls one two old in
+          pairs_with (λ p q. p.0 ≡ q.0 → ¬ Touch has_ends joined p.1 q.1) out had (i, u) apart_all off
+            (λ k p has same. absurd (let less = past end k p has in omega only (less, same))) )
+    where
+      past : (had ≡ []) ⊎ ((p : ℕ × T) × (rest : List (ℕ × T)) × (had ≡ p ∷ rest) × ¬ (p.0 ≡ i)) → Each (λ p. i < p.0) had
+      past (inl is) = subst (Each (λ p. i < p.0)) (sym is) (each_none (λ p. i < p.0))
+      past (inr (p, rest, is, differs)) =
+          let (after, _) = pairs_right (λ p q. p.0 ≤ q.0) out (p ∷ rest) (subst (λ l. InTurn (out ++ l)) is order) in
+          let first : i ≤ p.0 = each_head (λ p. i ≤ p.0) p rest (subst (Each (λ p. i ≤ p.0)) is reach) in
+          let low : i < p.0 = omega only (first, differs) in
+          subst (Each (λ p. i < p.0)) (sym is)
+            (each_cons (λ p. i < p.0) p rest low (each_wider (λ q. p.0 ≤ q.0) (λ q. i < q.0) rest (λ q more. omega only (low, more)) after))
+
+  -- No new piece is left, and the old pieces that are left go to the end of `out`.
+  pub walk_end : (out had left all : List (ℕ × T)) → left ≡ [] → all ≡ out ++ had → Between out had left
+      → Adds has_ends joined before more all × InTurn all × StaysApart has_ends joined before more all
+  walk_end out had left all over is ((every, some_of), order, _, _, apart) =
+      subst (λ l. Adds has_ends joined before more l × InTurn l × StaysApart has_ends joined before more l) (sym is)
+        ( ( (λ P closed one two. let (a, b, _, _) = every P closed one two in each_join (λ p. P p.0 p.1) out had a b)
+          , λ Q keeps i has. elim (some_of Q keeps i has) [
+              | inl it ↦ has_left Q i out had it
+              | inr (inl it) ↦ has_right Q i out had it
+              | inr (inr (inl it)) ↦ absurd (has_none Q i it)
+              | inr (inr (inr it)) ↦ absurd (has_none Q i (subst (Has Q i) over it))
+            ] )
+        , order, apart )

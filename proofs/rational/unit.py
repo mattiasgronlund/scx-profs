@@ -11,7 +11,7 @@ BIG = (
 
 )
 RATIONAL = (
-    "zero", "one", "from_u128", "from_f64", "is_zero", "signum", "negated", "abs",
+    "zero", "one", "from_u128", "from_f64", "is_zero", "signum", "negated", "abs", "bits",
 
 
 )

@@ -1,0 +1,306 @@
+//! What the pieces of `NurbsSurface::parts` keep of a ring with derivatives: the dual numbers `D1<T>` of
+//! `crates/scx-surface/src/procedural/dual.rs`, and the laws for `Jet2` and for `D1<Ivl>`.
+//!
+//! The contract of `parts` in `proofs/nurbs_parts` says where the pieces are, and that each piece is made from the range `t` only by the
+//! operations of `parts`. The laws in `specs/` say what this means for the derivatives. `parts_of_jet` and `parts_of_dual` show them for one call.
+
+#![targets("x86_64-linux")]
+
+use core::num::MaybeNan;
+use core::ops::{Add, Div, Mul, Neg, Sub};
+
+use interval::{Ivl, Ring};
+use jet::Jet2;
+use knots::Approach;
+use nurbs_parts::{NurbsSurface, ParamAxis};
+use trig::Ranged;
+
+type Real = MaybeNan<f64>;
+
+/// `v + du e_u + dv e_v` with `e_u^2 = e_u e_v = e_v^2 = 0`: `D1` of `crates/scx-surface/src/procedural/dual.rs`, with the
+/// operations that `parts` and its traits need.
+#[derive(Clone, Copy, PartialEq)]
+#[total]
+pub struct D1<T> {
+    /// The value.
+    pub v: T,
+    /// The partial in the base's `u`.
+    pub du: T,
+    /// The partial in the base's `v`.
+    pub dv: T,
+}
+
+impl<level l, T: Ring<l>> Add for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.SumDual T-Add.gives };
+
+    #[total]
+    fn add(self, b: Self) -> Self {
+        Self {
+            v: self.v + b.v,
+            du: self.du + b.du,
+            dv: self.dv + b.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Sub for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.SumDual T-Sub.gives };
+
+    #[total]
+    fn sub(self, b: Self) -> Self {
+        Self {
+            v: self.v - b.v,
+            du: self.du - b.du,
+            dv: self.dv - b.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Mul for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.ProductDual T-Add.gives T-Mul.gives };
+
+    #[total]
+    fn mul(self, b: Self) -> Self {
+        Self {
+            v: self.v * b.v,
+            du: self.du * b.v + self.v * b.du,
+            dv: self.dv * b.v + self.v * b.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Div for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.QuotientDual T-Sub.gives T-Mul.gives T-Div.gives };
+
+    #[total]
+    fn div(self, b: Self) -> Self {
+        let q = self.v / b.v;
+        Self {
+            v: q,
+            du: (self.du - q * b.du) / b.v,
+            dv: (self.dv - q * b.dv) / b.v,
+        }
+    }
+}
+
+impl<level l, T: Ranged<l>> Neg for D1<T>
+where l >= 1, logic l,
+{
+    type Output = Self;
+
+    ghost gives = { specs.NegativeDual T-Neg.gives };
+
+    #[total]
+    fn neg(self) -> Self {
+        Self {
+            v: -self.v,
+            du: -self.du,
+            dv: -self.dv,
+        }
+    }
+}
+
+impl<level l, T: Ring<l>> Ring<l> for D1<T>
+where l >= 1,
+{
+    ghost Place = { T-Ring.Place };
+    ghost holds = { specs.ValueHolds T-Ring.holds };
+    ghost adds = { λ t p a b r made. T-Ring.adds t p a.v b.v r.v made.0 };
+    ghost subs = { λ t p a b r made. T-Ring.subs t p a.v b.v r.v made.0 };
+    ghost muls = { λ t p a b r made. T-Ring.muls t p a.v b.v r.v made.0 };
+    ghost Divided = { λ a b r made. T-Ring.Divided a.v b.v r.v made.0 };
+    ghost divs = { λ t p a b r made. T-Ring.divs t p a.v b.v r.v made.0 };
+    ghost ranges = { specs.NoRange };
+    ghost joins = { specs.PadsDual T-Ring.joins };
+    ghost lifted = { specs.LiftDual T-Ring.lifted };
+
+    #[total]
+    fn lift(d: Real) -> Self {
+        Self {
+            v: T::lift(d),
+            du: T::lift(0.0),
+            dv: T::lift(0.0),
+        }
+    }
+
+    #[total]
+    fn range_ends(self) -> Option<(Real, Real)> {
+        None
+    }
+
+    /// The values joined and padded as `T` pads them, the partials joined: a constant
+    /// enclosed in `D1<Ivl>` is as wide as in `Ivl`.
+    #[total]
+    fn join_padded(self, other: Self, pad: Real) -> Self {
+        Self {
+            v: self.v.join_padded(other.v, pad),
+            du: self.du.join_padded(other.du, 0.0),
+            dv: self.dv.join_padded(other.dv, 0.0),
+        }
+    }
+
+    #[total]
+    fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
+        (self / d, other / d)
+    }
+}
+
+/// The value's range is the dual's: a piecewise evaluator picks its pieces by it and clips
+/// it to each, the partials kept as they are.
+impl<level l, T: Ranged<l>> Ranged<l> for D1<T>
+where l >= 1,
+{
+    ghost has_ends = { specs.EndsDual T-Ranged.has_ends };
+    ghost clips = { specs.ClipsDual T-Ranged.clips };
+    ghost joined = { specs.JoinsDual T-Ranged.joined };
+    ghost anything = { specs.AllDual T-Ranged.anything };
+    ghost gaps = { specs.GapDual T-Ring.lifted T-Ranged.gaps };
+    ghost squares = { specs.SquareDual T-Ring.lifted T-Mul.gives T-Ranged.squares };
+    ghost is_ivl = { specs.FromDual T-Ring.lifted T-Ranged.is_ivl };
+    ghost sound = { λ d. T-Ranged.sound d.v };
+    ghost ends_law = { λ t p a. T-Ranged.ends_law t p a.v };
+    ghost clips_law = { λ t p a lo hi r made. T-Ranged.clips_law t p a.v lo hi r.v made.0 };
+    ghost joins_law = { λ t p a b r made. T-Ranged.joins_law t p a.v b.v r.v made.0 };
+    ghost undefined_law = { λ t p r made. T-Ranged.undefined_law t p r.v made.0 };
+    ghost gaps_law = { λ t p high low r made. T-Ranged.gaps_law t p high low r.v made.0 };
+    ghost squares_law = { λ t p a r made. T-Ranged.squares_law t p a.v r.v made.0 };
+    ghost from_law = { λ t p i r made. T-Ranged.from_law t p i r.v (made r refl).0 };
+
+    #[total]
+    fn from_ivl(x: Ivl) -> Option<Self> {
+        let _ = x;
+        None
+    }
+
+    #[total]
+    fn constant_in(x: Ivl) -> Option<Self> {
+        Some(Self {
+            v: T::constant_in(x)?,
+            du: T::lift(0.0),
+            dv: T::lift(0.0),
+        })
+    }
+
+    #[total]
+    fn ends(self) -> (Real, Real) {
+        self.v.ends()
+    }
+
+    #[total]
+    fn clip(self, lo: Real, hi: Real) -> Self {
+        Self {
+            v: self.v.clip(lo, hi),
+            ..self
+        }
+    }
+
+    #[total]
+    fn join(self, other: Self) -> Self {
+        Self {
+            v: self.v.join(other.v),
+            du: self.du.join(other.du),
+            dv: self.dv.join(other.dv),
+        }
+    }
+
+    #[total]
+    fn undefined() -> Self {
+        Self {
+            v: T::undefined(),
+            du: T::undefined(),
+            dv: T::undefined(),
+        }
+    }
+
+    /// `high - low` is a constant: its partials are zero.
+    #[total]
+    fn gap(right: Self, left: Self, high: Real, low: Real) -> Self {
+        Self {
+            v: T::gap(right.v, left.v, high, low),
+            du: T::lift(0.0),
+            dv: T::lift(0.0),
+        }
+    }
+
+    #[total]
+    fn sqr(self) -> Self {
+        let two_v = T::lift(2.0) * self.v;
+        Self {
+            v: self.v.sqr(),
+            du: two_v * self.du,
+            dv: two_v * self.dv,
+        }
+    }
+}
+
+/// `NurbsSurface::parts` for a `Jet2`. One call gives the law `curve_jet` of `specs/Curves.antt`: a piece that holds the place of a value also
+/// holds the two derivatives there.
+#[total]
+pub fn parts_of_jet<level l, const D: usize>(surface: &NurbsSurface<D>, axis: ParamAxis, t: Jet2, side: Approach) -> Option<Vec<(usize, Jet2)>>
+where l >= 1, logic l,
+    ensures { specs.JetLaw surface.now axis t side result }
+{
+    surface.parts(axis, t, side)
+}
+
+/// The same for a `D1<Ivl>` and the law `curve_dual` of `specs/Partials.antt`: the piece holds the two partials.
+#[total]
+pub fn parts_of_dual<level l, const D: usize>(surface: &NurbsSurface<D>, axis: ParamAxis, t: D1<Ivl>, side: Approach) -> Option<Vec<(usize, D1<Ivl>)>>
+where l >= 1, logic l,
+    ensures { specs.DualLaw surface.now axis t side result }
+{
+    surface.parts(axis, t, side)
+}
+
+/// `NurbsSurface::point_over` for two `Jet2`. One call gives the laws of `specs/OverJets.antt`: the values obey the contract for `Ivl`, and each derivative
+/// holds the number of the derivative rules, for each pair of pieces.
+#[total]
+pub fn point_over_of_jet<level l, const D: usize>(surface: &NurbsSurface<D>, u: Jet2, v: Jet2, a: Approach, b: Approach) -> [Jet2; D]
+where l >= 1, logic l,
+    ensures { specs.JetOverLaw D surface.now u v a b None result }
+{
+    surface.point_over([u, v], [a, b])
+}
+
+/// The same for `NurbsSurface::point_less`.
+#[total]
+pub fn point_less_of_jet<level l, const D: usize>(surface: &NurbsSurface<D>, u: Jet2, v: Jet2, a: Approach, b: Approach, o: [Real; D]) -> [Jet2; D]
+where l >= 1, logic l,
+    ensures { specs.JetOverLaw D surface.now u v a b (Some o) result }
+{
+    surface.point_less([u, v], [a, b], o)
+}
+
+/// `NurbsSurface::point_over` for two `D1<Ivl>`, and the laws of `specs/OverDuals.antt`.
+#[total]
+pub fn point_over_of_dual<level l, const D: usize>(surface: &NurbsSurface<D>, u: D1<Ivl>, v: D1<Ivl>, a: Approach, b: Approach) -> [D1<Ivl>; D]
+where l >= 1, logic l,
+    ensures { specs.DualOverLaw D surface.now u v a b None result }
+{
+    surface.point_over([u, v], [a, b])
+}
+
+/// The same for `NurbsSurface::point_less`.
+#[total]
+pub fn point_less_of_dual<level l, const D: usize>(surface: &NurbsSurface<D>, u: D1<Ivl>, v: D1<Ivl>, a: Approach, b: Approach, o: [Real; D]) -> [D1<Ivl>; D]
+where l >= 1, logic l,
+    ensures { specs.DualOverLaw D surface.now u v a b (Some o) result }
+{
+    surface.point_less([u, v], [a, b], o)
+}

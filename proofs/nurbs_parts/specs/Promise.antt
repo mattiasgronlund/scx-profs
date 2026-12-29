@@ -1,0 +1,328 @@
+-- The promise of `parts` for an interval.
+from RattleFloats.Proofs.ErrorFree use Good, sub-fits
+from Prim.Native.Nat use suc, ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.types use Ivl
+from Rattle.knots.specs.Floats use same_le, trans, weaker
+from Rattle.knots.specs.Knots use IsFinite, IsKnots, IsSpanOf, knot
+from Rattle.knots.types use Approach, KnotVector
+from Rattle.nurbs_parts.specs.Held use any_holds, high_lost, long_sits
+from Rattle.nurbs_parts.specs.Homes use Near, along, home, home_with, in_place, period_of
+from Rattle.nurbs_parts.specs.Loses use Has as HasDouble, keeps_double
+from Rattle.nurbs_parts.specs.Nears use near_apart, near_count, near_sized
+from Rattle.nurbs_parts.specs.Parts use IsPeriod, Long, PartsOf
+from Rattle.nurbs_parts.specs.Pieces use PiecesOf, high_limit, low_limit
+from Rattle.nurbs_parts.specs.Placing use Placeable, home_told, usual_of
+from Rattle.nurbs_parts.specs.Reaches use IsAt, IvlAt, IvlMoved, Reached, moved_is
+from Rattle.nurbs_parts.specs.Shapes use WellPlaced, well_placed
+from Rattle.nurbs_parts.specs.Sits use Sits
+from Rattle.nurbs_parts.specs.Together use All, Has
+from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
+from Rattle.ranges.specs.Contracts use Positive
+from Rattle.ranges.specs.Formulas use zero
+from Rattle.ranges.specs.Rounded use tiny, unit
+from Rattle.trig.specs.Contracts use Clips, HasBoth
+from RattleFloats.Ieee use Float, binary64, eq, fits, le, lt
+from RattleFloats.Proofs.Compare use eq_iff, lt_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use None, Option, Some
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some_inj
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What the places of the ends of a range can be wrong by together:
+-- `unit * (|lo - a| + |hi - a| + 2 * |a| + 24 * p) + 24 * tiny`, with `unit = 2^-53`
+abbrev pub amiss : (a p lo hi : Float) → ℚ
+amiss a p lo hi =
+    (unit * abs (val lo - val a) + unit * abs (val a) + nat 8 * (unit * val p) + nat 8 * tiny)
+    + (unit * abs (val hi - val a) + unit * abs (val a) + nat 8 * (unit * val p) + nat 8 * tiny)
+    + nat 8 * (unit * val p) + nat 8 * tiny
+
+-- `same` tells if `parts` finds the places of the two ends on one copy of the domain. If it does, the error is at most 3/8 of a
+-- period. If it does not, the range is shorter than a period by at least the error.
+-- It leaves out these ranges that are shorter than a period: with `same`, one so far from `a`, or on a domain so far from 0, that
+-- the error is above 3/8 of a period; and without `same`, one whose length is less than the error below a period.
+abbrev pub Margin : (a p lo hi : Float) → (same : Bool) → Type 0
+Margin a p lo hi same = (same ≡ true → amiss a p lo hi ≤ (3 // 8) * val p) × (same ≡ false → (val hi - val lo) + amiss a p lo hi ≤ val p)
+
+-- A range at most 2^50 periods out, on a domain that starts at most 2^48 periods from 0, has an error below 3/8 of a period.
+-- This law keeps a lower limit of the period: `amiss` has a part of 24 half steps that does not depend on the sizes.
+pub fair_error : (a p lo hi : Float) → 1 // (2 ^ 1000) ≤ val p → abs (val lo - val a) ≤ nat (2 ^ 50) * val p
+    → abs (val hi - val a) ≤ nat (2 ^ 50) * val p → abs (val a) ≤ nat (2 ^ 48) * val p → amiss a p lo hi ≤ (3 // 8) * val p
+fair_error a p lo hi above one two three =
+    let small : nat 1024 * tiny ≤ 1 // (2 ^ 1000) = unfold computes in tt in
+    let up : 𝟘 ≤ tiny = unfold computes in tt in
+    lin (above & one & two & three & small & up) (reify atom) unfold follows in tt
+
+pub zero_is : val zero ≡ 𝟘
+unfolding ◌//◌ val
+zero_is = refl
+
+mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : List (ℕ × Ivl)) where
+  -- The range is read where it is: the direction has no period, or the range is between the first knot and the last knot.
+  abbrev pub Stays : Type 0
+  Stays = (period_of s axis ≡ None) ⊎ (in_place s axis t.lo t.hi ≡ true)
+
+  -- A piece on a span that holds the double `w` and has it in its limits
+  abbrev pub Holds : Float → Type 0
+  Holds w =
+      (i : ℕ) × Has (λ x. HasDouble x w) i out
+      × (le (low_limit (along s axis).domain (knot (along s axis).knots i)) w ≡ true)
+      × (le w (high_limit (along s axis).domain (knot (along s axis).knots (suc i))) ≡ true)
+
+  mod _ (sound : IsKnots (along s axis).degree (along s axis).knots (along s axis).domain)
+      (gives : PartsOf HasBoth Clips Joins IvlAt IvlMoved s axis t side (Some out)) where
+    abbrev Whole : Ivl → Type 0
+    Whole u = PiecesOf HasBoth Clips (along s axis).degree (along s axis).knots (along s axis).domain u side (some out)
+
+    -- ---- One point
+
+    -- One piece, at the place `h`, on the span that `side` picks for it
+    abbrev pub Single : Float → Type 0
+    Single h =
+        (i : ℕ) × (r : Ivl) × (out ≡ (i, r) ∷ []) × IsAt h r
+        × IsSpanOf (along s axis).degree (along s axis).knots (along s axis).domain r.lo side i
+
+    pub point_held : eq t.lo t.hi ≡ true → IsFinite t.lo → IsFinite (home s axis t.lo side).0 → Single (home s axis t.lo side).0
+    point_held same F H = elim gives [
+          | inl (none, whole) ↦
+              subst⁻¹ (λ q. Single (home_with q (along s axis) t.lo side).0) none (of_whole t.lo F t (self F same) whole)
+          | inr (p, e, is, ends, which) ↦
+              let ends : e ≡ (t.lo, t.hi) = ends in
+              let equal : eq e.0 e.1 ≡ true = subst⁻¹ (λ (e : Float × Float). eq e.0 e.1 ≡ true) ends same in
+              elim which [
+                | inl (_, home_is, whole) ↦
+                    let home_is : eq (home s axis t.lo side).0 t.lo ≡ true = subst (λ (e : Float × Float). eq (home s axis e.0 side).0 e.0 ≡ true) ends home_is in
+                    of_whole _ H t (near_self (home s axis t.lo side).0 F H home_is same) whole
+                | inr (inl (_, _, (u, moves, whole))) ↦
+                    let moves : IvlAt t t.lo (home s axis t.lo side).0 u =
+                          subst (λ (e : Float × Float). IvlAt t e.0 (home s axis e.0 side).0 u) ends moves in
+                    of_whole _ H u (moved_is t u t.lo _ F H (same_le t.lo F, eq_le t.lo t.hi same) moves) whole
+                | inr (inr (inl (never, _, _))) ↦ absurd (split _ equal never)
+                | inr (inr (inr (never, _, _, _))) ↦ absurd (split _ equal never)
+              ]
+        ]
+      where
+        split : (b : Bool) → b ≡ true → b ≡ false → ⊥
+        split true _ never = grind only never
+        split false never _ = grind only never
+
+        eq_le : (x y : Float) → eq x y ≡ true → le x y ≡ true
+        eq_le x y h = grind_qf only h
+
+        eq_ge : (x y : Float) → eq x y ≡ true → le y x ≡ true
+        eq_ge x y h = grind_qf only h
+
+        self : IsFinite t.lo → eq t.lo t.hi ≡ true → IsAt t.lo t
+        self F h = let same = same_le t.lo F in (same, same, grind_qf only (h, same), grind_qf only h)
+
+        near_self : (h : Float) → IsFinite t.lo → IsFinite h → eq h t.lo ≡ true → eq t.lo t.hi ≡ true → IsAt h t
+        near_self h F H one two = 
+            ( eq_ge h t.lo one, eq_le h t.lo one, trans t.hi t.lo h (eq_ge t.lo t.hi two) (eq_ge h t.lo one)
+            , trans h t.lo t.hi (eq_le h t.lo one) (eq_le t.lo t.hi two) )
+
+        of_whole : (h : Float) → IsFinite h → (u : Ivl) → IsAt h u → Whole u → Single h
+        of_whole h H u at (e, ends, (_, inl (_, (i, span, is)))) =
+            (i, u, is, at, subst (λ (e : Float × Float). IsSpanOf (along s axis).degree (along s axis).knots (along s axis).domain e.0 side i) ends span)
+        of_whole h H u (_, above, below, _) (e, ends, (_, inr (less, _))) =
+            let less : lt u.lo u.hi ≡ true = subst (λ (e : Float × Float). lt e.0 e.1 ≡ true) ends less in
+            let back = trans u.hi h u.lo below above in
+            absurd (split (lt u.lo u.hi) less (grind_qf only back))
+
+    -- ---- A range
+
+    -- A double that `home` can place: in a direction with a period, its rounded distance to the low end of the domain does not overflow.
+    abbrev pub Apart : Float → Type 0
+    Apart v = (p : Float) → period_of s axis ≡ Some p → IsFinite (v -ᶠ (along s axis).domain.min)
+
+    mod _ (Lo : Good t.lo) (Hi : Good t.hi) (first : Good (along s axis).domain.min) (last : Good (along s axis).domain.max)
+        (is_period : IsPeriod (along s axis) (period_of s axis)) (less : lt t.lo t.hi ≡ true) where
+      unlike : eq t.lo t.hi ≡ true → ⊥
+      unlike same =
+          (lt_iff t.lo t.hi Lo.0 Hi.0).0 (subst⁻¹ T less tt)
+            (lin ((eq_iff t.lo t.hi Lo.0 Hi.0).0 (subst⁻¹ T same tt)) (reify atom) unfold follows in tt)
+
+      above_none : (p : Float) → Positive p → 𝟘 < val p
+      above_none p (F, above) = subst (λ x. x < val p) zero_is ((lt_iff zero p tt F).0 (subst⁻¹ T above tt))
+
+      period_good : (p : Float) → p ≡ (along s axis).domain.max -ᶠ (along s axis).domain.min → Positive p → Good p
+      period_good p made positive = (positive.0, subst⁻¹ (λ x. T (fits binary64 x)) made (sub-fits binary64 (along s axis).domain.max (along s axis).domain.min))
+
+      stays : (e : Float × Float) → e ≡ (t.lo, t.hi) → in_place s axis e.0 e.1 ≡ true → Stays
+      stays e e_is h = inr (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ true) e_is h)
+
+      abbrev LongAt : Float → Float × Float → Option Float → Type 1
+      LongAt p e q =
+          Long HasBoth Clips Joins (IvlAt t e.0) (along s axis) side (IvlMoved p t) t p e.0 e.1 (home_with q (along s axis) e.0 side).0
+            (home_with q (along s axis) e.1 side).0 out
+
+      read : (p : Float) (e : Float × Float) → period_of s axis ≡ Some p → e ≡ (t.lo, t.hi)
+          → LongAt p e (period_of s axis) → LongAt p (t.lo, t.hi) (Some p)
+      read p e is e_is long = subst (λ e. LongAt p e (Some p)) e_is (subst (LongAt p e) is long)
+
+      -- LAW 1. A piece holds the place of each double `v` of the range. A direction with no period has no more premises. With a period, the rounded
+      -- distance of `v` to the low end of the domain is finite, thus `v` has a place. There is no premise about the size of the
+      -- range, of its ends, of the domain or of the period. A range whose low end has a distance that overflows gives `None` (`far_none`),
+      -- and so does a range shorter than a period whose high end has a distance that overflows (`far_high_none`).
+      pub range_held_any : (v : Float) → Good v → Apart v → le t.lo v ≡ true → le v t.hi ≡ true
+          → (Stays × Holds v) ⊎ Holds (home s axis v side).0
+      range_held_any v V far above below = elim gives [
+            | inl (none, whole) ↦ inl (inl none, of_whole whole)
+            | inr (p, e, is, ends, which) ↦
+                let e_is : e ≡ (t.lo, t.hi) = ends in
+                elim which [
+                  | inl (same, _, _) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inl (same, _, _)) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inr (inl (_, how, whole))) ↦ inl (stays e e_is how, of_whole whole)
+                  | inr (inr (inr (_, moves, near, long))) ↦
+                      let (made, positive) = subst (IsPeriod (along s axis)) is is_period in
+                      let near : Near s axis t.lo = subst (λ (e : Float × Float). Near s axis e.0) e_is near in
+                      let up = above_none p positive in
+                      let P = period_good p made positive in
+                      let d = near_sized s axis p t.lo is first P up near in
+                      inr (subst⁻¹ (λ q. Holds (home_with q (along s axis) v side).0) is
+                        (any_holds (along s axis) p side sound (usual_of _ first) (usual_of _ last) (P, d.end.0) made up t Lo Hi (weaker t.lo t.hi less) out
+                          (λ _. near_apart s axis p t.lo is first P up Lo near)
+                          (λ _. inr (inr (d, near_count s axis p t.lo is near))) (outside (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ false) e_is moves)) (read p e is e_is long) v (V, far p is) above below))
+                ]
+          ]
+        where
+          outside : in_place s axis t.lo t.hi ≡ false → (le (along s axis).domain.min t.lo && le t.hi (along s axis).domain.max) ≡ false
+          outside h = first_no _ _ (first_no _ _ h)
+            where
+              first_no : (c d : Bool) → (c || d) ≡ false → c ≡ false
+              first_no false _ _ = refl
+              first_no true _ never = absurd (grind only never)
+
+          of_whole : Whole t → Holds v
+          of_whole (e, ends, tells) =
+              let (k, i, part, has, held, low, high) =
+                    keeps_double (along s axis).degree (along s axis).knots (along s axis).domain sound t side e ends out tells v V.0 (above, below) in
+              (i, (k, part, has, held), low, high)
+
+
+      -- A range that is not read in place, and whose low end has a rounded distance to the low end of the domain that overflows, gives `None`: this list
+      -- does not exist.
+      pub far_none : (p : Float) → period_of s axis ≡ Some p → in_place s axis t.lo t.hi ≡ false → ¬ IsFinite (t.lo -ᶠ (along s axis).domain.min) → ⊥
+      far_none p is outside far = elim gives [
+            | inl (none, _) ↦ absurd (some_none (sym is ∙ none))
+            | inr (q, e, is_q, ends, which) ↦
+                let e_is : e ≡ (t.lo, t.hi) = ends in
+                elim which [
+                  | inl (same, _, _) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inl (same, _, _)) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inr (inl (_, how, _))) ↦ no outside (subst⁻¹ T (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ true) e_is how) tt)
+                  | inr (inr (inr (_, _, near, _))) ↦
+                      let (made, positive) = subst (IsPeriod (along s axis)) is_q is_period in
+                      far (near_apart s axis q t.lo is_q first (period_good q made positive) (above_none q positive) Lo
+                        (subst (λ (e : Float × Float). Near s axis e.0) e_is near))
+                ]
+          ]
+        where
+          no : {b : Bool} → b ≡ false → T b → ⊥
+          no same passes = subst T same passes
+
+          some_none : {x : Float} → Some x ≡ None → ⊥
+          some_none never = grind only never
+
+      -- The same for a domain whose low end plus the period rounds to an infinite sum
+      pub sum_none : (p : Float) → period_of s axis ≡ Some p → in_place s axis t.lo t.hi ≡ false → ¬ IsFinite ((along s axis).domain.min +ᶠ p) → ⊥
+      sum_none p is outside far = elim gives [
+            | inl (none, _) ↦ absurd (some_none (sym is ∙ none))
+            | inr (q, e, is_q, ends, which) ↦
+                let e_is : e ≡ (t.lo, t.hi) = ends in
+                elim which [
+                  | inl (same, _, _) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inl (same, _, _)) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inr (inl (_, how, _))) ↦ no outside (subst⁻¹ T (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ true) e_is how) tt)
+                  | inr (inr (inr (_, _, near, _))) ↦
+                      let (made, positive) = subst (IsPeriod (along s axis)) is_q is_period in
+                      far (subst (λ q. IsFinite ((along s axis).domain.min +ᶠ q)) (some_inj.0 (sym is_q ∙ is))
+                        (near_sized s axis q t.lo is_q first (period_good q made positive) (above_none q positive)
+                          (subst (λ (e : Float × Float). Near s axis e.0) e_is near)).end.0)
+                ]
+          ]
+        where
+          no : {b : Bool} → b ≡ false → T b → ⊥
+          no same passes = subst T same passes
+
+          some_none : {x : Float} → Some x ≡ None → ⊥
+          some_none never = grind only never
+
+      -- The same for a range that is shorter than a period and whose high end has a distance that overflows: `home` gives a NaN for that end, `at_value` gives
+      -- the whole line, and `pieces` gives nothing for ends that are not finite.
+      pub far_high_none : (p : Float) → period_of s axis ≡ Some p → in_place s axis t.lo t.hi ≡ false → le p (t.hi -ᶠ t.lo) ≡ false
+          → ¬ IsFinite (t.hi -ᶠ (along s axis).domain.min) → ⊥
+      far_high_none q is outside short far = elim gives [
+            | inl (none, _) ↦ absurd (some_none (sym is ∙ none))
+            | inr (p, e, is_p, ends, which) ↦
+                let e_is : e ≡ (t.lo, t.hi) = ends in
+                elim which [
+                  | inl (same, _, _) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inl (same, _, _)) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inr (inl (_, how, _))) ↦ no outside (subst⁻¹ T (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ true) e_is how) tt)
+                  | inr (inr (inr (_, _, _, long))) ↦
+                      let (made, positive) = subst (IsPeriod (along s axis)) is_p is_period in
+                      elim (home_told (along s axis).domain.min (along s axis).domain.max p first last sound.7 positive.0 made t.hi Hi side) [
+                        | inl E ↦ far E
+                        | inr lost ↦ high_lost (along s axis) p side t first.0 Lo.0 (weaker t.lo t.hi less) _ _ out lost
+                            (subst (λ q. le q (t.hi -ᶠ t.lo) ≡ false) (some_inj.0 (sym is ∙ is_p)) short) (read p e is_p e_is long)
+                      ]
+                ]
+          ]
+        where
+          no : {b : Bool} → b ≡ false → T b → ⊥
+          no same passes = subst T same passes
+
+          some_none : {x : Float} → Some x ≡ None → ⊥
+          some_none never = grind only never
+
+      pub range_sits_any : (Stays × ((k i : ℕ) (part : Ivl) → HasAt out k (i, part)
+              → WellPlaced (along s axis).degree (along s axis).knots (along s axis).domain (t.lo, t.hi) i part))
+            ⊎ ((p : Float) × (period_of s axis ≡ Some p) × All (Sits (along s axis) p) out)
+      range_sits_any = elim gives [
+            | inl (none, whole) ↦ inl (inl none, of_whole whole)
+            | inr (p, e, is, ends, which) ↦
+                let e_is : e ≡ (t.lo, t.hi) = ends in
+                elim which [
+                  | inl (same, _, _) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inl (same, _, _)) ↦ absurd (unlike (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same))
+                  | inr (inr (inl (_, how, whole))) ↦ inl (stays e e_is how, of_whole whole)
+                  | inr (inr (inr (_, moves, near, long))) ↦
+                      let (made, positive) = subst (IsPeriod (along s axis)) is is_period in
+                      let near : Near s axis t.lo = subst (λ (e : Float × Float). Near s axis e.0) e_is near in
+                      let up = above_none p positive in
+                      let P = period_good p made positive in
+                      let d = near_sized s axis p t.lo is first P up near in
+                      let D = near_apart s axis p t.lo is first P up Lo near in
+                      inr (p, is, long_sits (along s axis) p side sound (usual_of _ first) (usual_of _ last) (P, d.end.0) made up t (Lo, D) Hi
+                        (weaker t.lo t.hi less) out (read p e is e_is long))
+                ]
+          ]
+        where
+          of_whole : Whole t → (k i : ℕ) (part : Ivl) → HasAt out k (i, part)
+              → WellPlaced (along s axis).degree (along s axis).knots (along s axis).domain (t.lo, t.hi) i part
+          of_whole (e, ends, tells) k i part has =
+              subst (λ e. WellPlaced (along s axis).degree (along s axis).knots (along s axis).domain e i part) ends
+                (well_placed (along s axis).degree (along s axis).knots (along s axis).domain sound t side e ends out tells k i part has)
+
+    -- The same two laws, where the distances of the two ends and of `v` are finite for each range
+    mod _ (Lo : Placeable (along s axis).domain.min t.lo) (Hi : Placeable (along s axis).domain.min t.hi) (first : Good (along s axis).domain.min)
+        (last : Good (along s axis).domain.max) (is_period : IsPeriod (along s axis) (period_of s axis)) (less : lt t.lo t.hi ≡ true) where
+      pub range_held : (v : Float) → Placeable (along s axis).domain.min v → le t.lo v ≡ true → le v t.hi ≡ true
+          → (Stays × Holds v) ⊎ Holds (home s axis v side).0
+      range_held v V above below =
+          range_held_any Lo.0 Hi.0 first last is_period less v V.0 (λ _ _. V.1) above below
+
+      pub range_sits : (Stays × ((k i : ℕ) (part : Ivl) → HasAt out k (i, part)
+              → WellPlaced (along s axis).degree (along s axis).knots (along s axis).domain (t.lo, t.hi) i part))
+            ⊎ ((p : Float) × (period_of s axis ≡ Some p) × All (Sits (along s axis) p) out)
+      range_sits = range_sits_any Lo.0 Hi.0 first last is_period less

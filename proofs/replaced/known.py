@@ -12,6 +12,7 @@ REPLACED = (
     "fn next_up(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) }",
     "fn next_down(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).next_down()) }",
     "fn next_down(self) -> f64 { -(-self).next_up() }",
+    "fn rem_euclid(self, other: f64) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).rem_euclid(f64::from_bits(other.to_bits()))) }",
     "fn signum(self) -> f64 { MaybeNan::new(f64::from_bits(self.to_bits()).signum()) }",
     "fn clamp(self, min: f64, max: f64) -> f64 { if self < min { min } else if self > max { max } else { self } }",
     "fn total_cmp(&self, other: &f64) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) }",
