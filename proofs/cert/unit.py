@@ -116,7 +116,7 @@ UNIT = Unit(
         ("debts_rt", "SeveralDebts::new"): ("map(|_| -> Self",),
     },
     left_out={
-        "cert": ("<Owed as core::fmt::Display>", "mod owed_unique", "mod unique"),
+        "cert": ("<Owed as core::fmt::Display>", "mod owed_unique", "mod unique", "fn Recorded::certified"),
         "fork": ("<Licence<'_> as fmt::Debug>",),
     },
     # The two texts are the same, but `compare.py` does not read a module that is inside a Rust file.

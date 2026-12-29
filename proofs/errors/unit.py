@@ -6,6 +6,7 @@ UNIT = Unit(
     name="errors",
     generic=True,
     rust={
+        "kinds": "crates/scx-base/src/error.rs",
         "error": "crates/scx-num/src/error.rs",
         "limits": "crates/scx-num/src/limits.rs",
         "solve": "crates/scx-algo/src/error.rs",
@@ -16,7 +17,7 @@ UNIT = Unit(
         "solve_rt": "proofs/errors/src/solve.rt",
     },
     functions={
-        ("lib", "ErrorKind::name"): "error",
+        ("lib", "ErrorKind::name"): "kinds",
         ("lib", "NumFailure::name"): "error",
         ("lib", "NumFailure::kind"): "error",
         ("lib", "Limit::name"): "error",
@@ -50,7 +51,8 @@ UNIT = Unit(
     consts={("limits_rt", "MAX_ALLOC_BYTES"): "limits", ("limits_rt", "MAX_COORDINATE_MAGNITUDE"): "limits"},
     types={("lib", "Result"): "error"},
     imports={
-        "error": {"fmt": "core"},
+        "kinds": {"fmt": "core"},
+        "error": {"fmt": "core", "ErrorKind": "scx_base::error", "chain": "scx_base::error"},
         "solve": {"fmt": "core", "NumError": "scx_num", "ErrorKind": "scx_num::error"},
     },
     fixed={},
@@ -63,27 +65,26 @@ UNIT = Unit(
         " impl StepControlFailure {} impl SolveFailure {} impl<E: EvalError> SolveError<E> {}",
     },
     enums={
-        **{("lib", n): "error" for n in ("ErrorKind", "NumFailure", "Limit", "Invalid", "NumError")},
+        ("lib", "ErrorKind"): "kinds",
+        **{("lib", n): "error" for n in ("NumFailure", "Limit", "Invalid", "NumError")},
         **{("solve_rt", n): "solve" for n in ("SolveFailure", "StepControlFailure", "SolveError")},
     },
     traits={("solve_rt", "EvalError"): ("solve", ("ends_solve", "passes_through", "never_ignored"), ("fmt::Debug", "fmt::Display"))},
     impls={("solve_rt", "<SolveError<E> as From<NumError>>"): ("solve", ())},
     left_out={
+        "kinds": ("<ErrorKind as fmt::Display>", "<Chain<'_> as fmt::Display>", "fn chain", "struct Chain"),
         "error": (
-            "<ErrorKind as fmt::Display>",
             "<NumFailure as fmt::Display>",
             "<Limit as fmt::Display>",
             "<Invalid as fmt::Display>",
             "<NumError as fmt::Display>",
             "<NumError as std::error::Error>",
-            "<Chain<'_> as fmt::Display>",
-            "fn chain",
-            "struct Chain",
         ),
         "solve": (
             "<SolveFailure as fmt::Display>",
             "<SolveError<E> as fmt::Display>",
             "<SolveError<E> as std::error::Error>",
+            "<core::convert::Infallible as EvalError>",
         ),
     },
     not_proved=(
@@ -92,5 +93,5 @@ UNIT = Unit(
         "`try_reserve_total` for a request with `len` up to `MAX_ALLOC_BYTES` that needs more than `MAX_ALLOC_BYTES` bytes: the"
         " contract does not name the size of `T`, so it accepts `true` for such a request. The contract of `fits` is exact.",
     ),
-    complete=("error", "limits", "solve"),
+    complete=("kinds", "error", "limits", "solve"),
 )
