@@ -8,7 +8,12 @@
 //!
 //! Rounding: each function rounds that kernel's double-double with a Ziv test
 //! ([`FAST_ERR`]); when it fails, again with the series carried in double-double
-//! ([`PRECISE_ERR`]); then the multi-precision fallback.
+//! ([`PRECISE_ERR`]); then the multi-precision fallback. `acos` starts with the second.
+//!
+//! All here follows a version with a proof (research note 70, section 4.4, says where it is), so
+//! the names, the expressions and the order of the operations stay as they are. Each value that
+//! [`atan_phases`], [`atan2_phases`], [`asin_phases`] and [`acos_phases`] give is the double
+//! nearest to the true angle. The multi-precision fallback in `accurate` has a proof too.
 
 use super::accurate;
 use super::dd::{self, at, round_int};
@@ -57,13 +62,14 @@ fn finish_any<const P: bool>(i: f64, d: (f64, f64)) -> (f64, f64) {
 /// (five roundings): `2^-66.3 |d|`. The dropped `-dl d^2` of `atan(dh + dl)` is below
 /// `2^-67 |d|`, the final low sum's roundings below `2^-68.6 |d|`, the truncation
 /// (`d^11/11`) below `2^-73.5 |d|`, the ratio `d` (one corrected division of
-/// double-double sums) and the table within `2^-100`. So `2^-65.3 |d|`, and `|d| <=
-/// 1.0003 atan(t)`; the `pi/2 -` and `pi -` steps take a value at most the result and
-/// add `2^-104`.
+/// double-double sums) within `2^-91` in the proof. So `2^-65.3 |d|`, and `|d| <=
+/// 1.0003 atan(t)`; the table and the `pi/2 -` and `pi -` steps, which take a value at most
+/// the result, add far less. The proof has `2^-65.3` for the results of all the functions.
 const FAST_ERR: f64 = 4.4032290636799467e-20; // 2^-64.3
 
-/// [`FAST_ERR`] with [`finish_precise`]: twice `2^-79`, its `2^-81` plus the steps'
-/// `2^-100` and, for `asin` and `acos`, `sqrt(1 - a^2)`'s `2^-103`.
+/// [`FAST_ERR`] with [`finish_precise`]: twice `2^-79`. The proof has `2^-79.7` for that
+/// function, and `2^-79.2` with the ratio, the steps and, for `asin` and `acos`, the
+/// `2^-101` of `sqrt(1 - a^2)`.
 const PRECISE_ERR: f64 = 3.308722450212111e-24; // 2^-78
 
 /// The distance of two table points.
@@ -83,7 +89,7 @@ const THIRD: (f64, f64) = (
 /// [`finish`] with the series' `d^3 (-1/3 + w)` in double-double: `w` (below `2^-16.3`)
 /// within `2^-67.3`, so the tail within `2^-81.3 |d|`; the truncation (`d^13/13`) below
 /// `2^-87.7 |d|`; the low sum adds only values below `2^-51 |d|`, and `dl` enters with
-/// its `1 - d^2`.
+/// its `1 - d^2`. By hand that is `2^-81 |d|`; the proof has `2^-79.7 |d|`.
 #[inline(never)]
 fn finish_precise(i: f64, d: (f64, f64)) -> (f64, f64) {
     let (dh, dl) = d;
@@ -360,7 +366,7 @@ pub(super) fn acos_rare(x: f64) -> f64 {
     }
 }
 
-/// [`acos_rare`], with `None` where it needs the multi-precision phase: `|x| <= 1`.
+/// [`acos_rare`], with `None` where it needs the multi-precision phase: `2^-60 <= |x| <= 1`.
 #[inline]
 fn acos_phases(x: f64) -> Option<f64> {
     let a = x.abs();
