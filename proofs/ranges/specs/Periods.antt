@@ -7,7 +7,7 @@ from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Invalid, NumError, NumFailure
 from Rattle.ranges.specs.Formulas use
-    common, contains, eff_zero, eff_zero_deg, is_some, same, one, same_to_tol, spanned, two, wrapped_by, zero
+    common, contains, eff_zero, eff_zero_deg, eff_zero_sqrt, half, is_some, same, one, same_to_tol, spanned, two, wrapped_by, zero
 from Rattle.ranges.types use AtSeam, Extent1d, PeriodicContainment
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -202,15 +202,15 @@ straight a b p low high =
         (cond (le a.min (high + eff_zero) && le (low - eff_zero) a.max) (piece from (cond (same from to) from to)) no_piece)
         (cond (not (closed a p) && (not (closed b p) && same high (a.min + p))) (piece a.min a.min) no_piece)
 
--- `b` runs over the end of the period.
-abbrev pub around : (a b : Extent1d) → (p low high : Float) → AtSeam → Pieces
-around a b p low high seam =
+-- `b` runs over the end of the period. The second piece ends at `end`.
+abbrev pub around : (a b : Extent1d) → (p low high end : Float) → AtSeam → Pieces
+around a b p low high end seam =
     cond (closed a p && joins seam) (Some (b ∷ []))
         (and_then
             (let to = cond (lt high a.min) a.min high in
              cond (le a.min (high + eff_zero) && not (closed a p && same a.min to)) (piece a.min (least a.max to)) no_piece)
             (let from = cond (lt a.max low) a.max low in
-             cond (le (low - eff_zero) a.max && not (closed a p && same a.max from)) (piece (greatest a.min from) a.max) no_piece))
+             cond (le (low - eff_zero) a.max && not (closed a p && same a.max from)) (piece (greatest a.min from) (least a.max end)) no_piece))
   where
     joins : AtSeam → Bool
     joins AtSeam.Join = true
@@ -222,19 +222,55 @@ full a low high AtSeam.Split =
     cond (contains a low (neg eff_zero)) (and_then (piece a.min high) (piece low a.max)) (Some (a ∷ []))
 full a _ _ AtSeam.Join = Some (a ∷ [])
 
-abbrev pub pieces : (a b : Extent1d) → (p low high : Float) → AtSeam → Pieces
-pieces a b p low high seam =
+abbrev pub pieces : (a b : Extent1d) → (p low high end : Float) → AtSeam → Pieces
+pieces a b p low high end seam =
     cond (lt low (high - eff_zero)) (straight a b p low high)
-        (cond (lt (high + eff_zero) low) (around a b p low high seam)
+        (cond (lt (high + eff_zero) low) (around a b p low high end seam)
             (cond (closed b p) (full a low high seam)
                 (cond (le low a.max) (piece low low) no_piece)))
 
+-- The two parts of the length of `b`: the rounded difference of the ends, and what the rounding took. Their sum is exact.
+abbrev pub exact_length : Extent1d → Float × Float
+exact_length b = two_sum b.max (neg b.min)
+
+-- One end is the other end one period on, rounded, and the length is short of `t` by 1e-6 of it at most.
+abbrev pub stored_turn : Extent1d → (t : Float) → Bool
+stored_turn b t =
+    (eq (b.min + t) b.max || eq (b.max - t) b.min) && le (t - (exact_length b).0) (eff_zero_sqrt * t)
+
+-- `whole` of the code: `b` has the length `t` or more.
+abbrev pub covers : Extent1d → (t : Float) → Bool
+covers b t = lt t (exact_length b).0 || (eq (exact_length b).0 t && le zero (exact_length b).1) || stored_turn b t
+
+-- `closed` of the code: `b` is one period, to the scaled zero.
+abbrev pub one_turn : Extent1d → (t : Float) → Bool
+one_turn b t = closed b t && (lt eff_zero t && lt (half * t) (b.max - b.min))
+
+-- `longer` of the code: `a` is longer than the period, and not closed.
+abbrev pub is_longer : Extent1d → (t : Float) → Bool
+is_longer a t = lt t (a.max - a.min) && not (closed a t)
+
+-- The answer is all of `a`, before a place of an end of `b` is computed.
+abbrev pub gives_all : (a b : Extent1d) → (t : Float) → Bool
+gives_all a b t = (covers b t && not (closed b t)) || (one_turn b t && is_longer a t)
+
+-- The two places of the ends of `b` in the period of `a`, which starts at `a.min` and goes by `q`.
+abbrev pub places : (a b : Extent1d) → (q t : Float) → Float × Float
+places a b q t =
+    let ends = ordered a.min (a.min + q) in
+    let low = wrapped_by ends.0 ends.1 t b.min in
+    (low, cond (one_turn b t) low (wrapped_by ends.0 ends.1 t b.max))
+
+-- The answer from the two places. `q` is the period that the code uses, and `t` is the size of the period.
+abbrev pub from_places : (a b : Extent1d) → (q t : Float) → (at : Float × Float) → AtSeam → Pieces
+from_places a b q t at seam = pieces a b q at.0 at.1 (cond (is_longer a t) (at.1 + t) a.max) seam
+
 abbrev pub common_periodic : (a b : Extent1d) → Float → AtSeam → Pieces
 common_periodic a b p seam =
-    let ends = ordered a.min (a.min + p) in
     cond (finite p)
         (cond (eq p zero) (single (common a b))
-            (pieces a b p (wrapped_by ends.0 ends.1 (abs p) b.min) (wrapped_by ends.0 ends.1 (abs p) b.max) seam))
+            (cond (gives_all a b (abs p)) (Some (a ∷ []))
+                (from_places a b (turning a p) (abs p) (places a b (turning a p) (abs p)) seam)))
         None
   where
     single : Option Extent1d → Pieces
