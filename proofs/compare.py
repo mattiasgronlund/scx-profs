@@ -276,9 +276,9 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     if each use of `p` is `p.iter_mut()`. The slice has the length `N`, so `try_from` always gives the array. No file of the unit has a function `get_mut`.
 125. In Rust, `core::cmp::Ordering::A` is `Ordering::A`, where Rattle has `use core::cmp::Ordering;`, and where the Rust file has no name `Ordering`.
 126. A Rust file can be of the crate `scx-mass`. There, `crate` is `scx_mass`, and `scx_num` is the crate `scx-num`, as in a file of `scx-algo`. The import
-    `use a::m::{self as b};` gives the module `a::m` the name `b`, and `imports` has `a::m as b` for it. The program refuses a checkout where `scx-num` or
-    `scx-algo` depends on another crate than those before it, because the check of `different` uses that order. A file that names a crate
-    `scx_x` without a unit can have a value of each type of `scx-num` and `scx-algo`.
+    `use a::m::{self as b};` gives the module `a::m` the name `b`, and `imports` has `a::m as b` for it. The program refuses a checkout where a crate of
+    `SCX_CRATES`, but for the last one, depends on another crate than those before it, because the check of `different` uses that order. A file that names a crate
+    `scx_x` that is not in `SCX_CRATES` can have a value of each type of the crates before its own. A file can also be of the crate `scx-base`, with the full name `scx_base::m::f`.
 127. A call `x.f(..)` can have the name of a function `S::f` that no unit compares, if `S` is a `struct` or an `enum`, and the text shows that `x` is a `Vec` of
     `std`, a `&Vec` or a `&mut Vec`: `x` has one `let`, with `: Vec<..>`, `= Vec::new();`, `= Vec::with_capacity(..);` or `= vec![..];`, or it is a parameter with such a
     type and has no `let`. Rust looks for `f` in `Vec` and in the slice, and never in `S`. This is not for a function `T::f` of a trait: a `Vec` can have it.
@@ -2138,9 +2138,9 @@ def table(unit, file, name, rattle):
 
 
 # The crates of SCX that a unit can have files of. In a full name, `crate` is `scx-num`, and the others have their own name. Each
-# one after `scx-num` depends on it, and `scx-num` depends on none of them.
-SCX_CRATES = ("scx-num", "scx-algo", "scx-nurbs", "scx-nurbs-surface", "scx-mass")
-OTHER_CRATES = tuple(c.replace("-", "_") for c in SCX_CRATES[1:])
+# one depends only on those before it.
+SCX_CRATES = ("scx-base", "scx-num", "scx-algo", "scx-nurbs", "scx-nurbs-surface", "scx-curve", "scx-surface", "scx-mass")
+OTHER_CRATES = tuple(c.replace("-", "_") for c in SCX_CRATES if c != "scx-num")
 
 
 def module(path):
@@ -3700,10 +3700,11 @@ def of_item(unit, file, ts, i):  # rule 55
     home = module(unit.rust[file]).split("::")[1:-1]
     if home and len(names) == 2 and not names[1][0].isupper() and unit.imports.get(file, {}).get(names[0]) == "super" and not any(names[0] in found_in(unit, f) for f in unit.rattle):
         names, by = ["crate", *home, *names], 2 * len(home) + 2  # `use super::m;`
-    if names[0] != "crate" and not (other and names[0] == "scx_num") or len(names) < 3:
+    base = names[0] == "scx_base" != own and not {"scx_base"} & {*found_in(unit, file), *(x.name for x in items(unit.text[file], False, unit.generic))}  # rule 77
+    if names[0] != "crate" and not (other and names[0] == "scx_num") and not base or len(names) < 3:
         return None
     first = next((n for n, x in enumerate(names) if x[0].isupper()), len(names) - 1)
-    if other:
+    if other and not base:
         names[0] = own if names[0] == "crate" else "crate"
     if first < 2:
         return None
@@ -7799,7 +7800,7 @@ def empty_field(unit, rust_file, x):  # rules 58 and 91
     if whole and x[2] in EMPTY and x[2][1] not in found_in(unit, rust_file):
         return EMPTY[x[2]]
     parts = type_split(x[4:-1], P[","]) if whole else []
-    fixed = [known.get("HashMap"), known.get("FixedState")] == ["std::collections", "scx_num::hash"]
+    fixed = [known.get("HashMap"), known.get("FixedState")] == ["std::collections", "scx_base::hash"]
     return "HashMap::with_hasher(FixedState)" if fixed and x[2] == word("HashMap") and parts[2:] == [[word("FixedState")]] else None
 
 
@@ -8825,7 +8826,16 @@ def changes(unit, used):
         else:
             every = items(text, file in unit.rattle or file in unit.others, unit.generic)
             more = [] if file in unit.rattle or file in unit.others else provided(unit, file, kind, name)
-            item = next(x for x in (*every, *more) if (x.kind, x.name) == (kind, name))
+            forms = [(kind, name)]
+            if kind == "const" and file in unit.rattle:  # The function `f` for a constant `f` of Rust.
+                forms.append(("fn", name))
+            of, _, last = name.rpartition("::")
+            if file not in unit.rattle:  # rule 138
+                forms += [("const", f"{of}::{const}") for (_, n), const in unit.trait_consts.items() if of and n.split("::") == [re.sub(r"^<.* as (\w+).*>$", r"\1", of), last]]
+            found = [x for form in forms for x in (*every, *more) if (x.kind, x.name) == form]
+            if not found:
+                raise Differs(f"the self-test does not find `{kind} {name}` in `{file}`")
+            item = found[0]
         lo, hi = item.span
         skip = set()
         i = lo
@@ -10519,6 +10529,7 @@ LATER_WRONG = (
     (77, "lib", "ranges::in_tol(x, 0.25)", "errors::in_tol(x, 0.25)", "errors::in_tol in Rattle"),
     (77, "lib", "ranges::in_tol(x, 0.25)", "ranges::is_zero(x, 0.25)", "the bodies"),
     (77, "later", "scx_num::tol::in_tol(x, 0.25)", "crate::tol::in_tol(x, 0.25)", "`in_tol`"),
+    (77, "later", "scx_num::tol::in_tol(x, 0.25)", "scx_base::tol::in_tol(x, 0.25)", "`in_tol`"),
     (77, "lib", "pub fn near", "mod ranges { } pub fn near", "later::ranges::in_tol in Rattle"),
     (78, "lib", "ghost ordered: { specs.le lo hi }", "ordered: bool", "the types are not"),
     (78, "later", "pub hi: f64 }", "pub hi: f64, ghost ordered: { u64 } }", "the types are not"),
@@ -10805,26 +10816,31 @@ NEXT_WRONG = (
 
 
 SEEN = {
+    "scx-base/src/lib": "pub mod chance; pub use chance::Chance;",
+    "scx-base/src/chance": "pub struct Chance(u64);",
     "scx-num/src/lib": "pub mod flat; pub mod wide; pub mod far; pub use flat::{Flat, flat};",
     "scx-num/src/flat": "pub struct Flat(f64); pub fn flat() -> Flat { Flat(0.0) } #[cfg(test)] mod tests { use crate::far::Far; }",
     "scx-num/src/wide": "// `far` is a word of a comment.\nuse crate::{Flat, wide}; pub struct Wide(Flat);",
     "scx-num/src/far": "pub struct Far(f64); use super::*;",
-    "scx-algo/src/lib": "pub mod later; pub mod soon;",
+    "scx-algo/src/lib": "pub mod later; pub mod soon; pub mod game;",
+    "scx-algo/src/game": "use scx_base::Chance; pub fn game(x: Chance) {}",
     "scx-algo/src/later": "use scx_num::wide::Wide; pub fn later(x: Wide) {}",
     "scx-algo/src/soon": "pub fn soon() { let x = crate::later::later; scx_num::Other::new(); }",
     "scx-mass/src/lib": "mod sums; mod area; mod lone;",
     "scx-mass/src/sums": "use scx_num::wide::Wide; use crate::area::Area; fn sums(x: Wide, y: Area) {}",
-    "scx-mass/src/area": "use scx_curve::Curve; pub struct Area(Curve);",  # `scx_curve` can depend on the two crates before `scx-mass`.
+    "scx-mass/src/area": "use scx_brep::Curve; pub struct Area(Curve);",  # `scx_brep` can depend on the crates before `scx-mass`.
     "scx-mass/src/lone": "fn lone(x: u64) -> u64 { x }",
 }
 SEES = {  # The modules that can give each one a type.
+    "scx-base/src/chance": ["scx-base/src/chance"],
+    "scx-algo/src/game": ["scx-algo/src/game", "scx-base/src/chance"],
     "scx-num/src/flat": ["scx-num/src/flat"],
     "scx-num/src/wide": ["scx-num/src/wide", "scx-num/src/flat"],
     "scx-num/src/far": [p for p in SEEN if p.startswith("scx-num/")],
     "scx-algo/src/later": ["scx-algo/src/later", "scx-num/src/wide", "scx-num/src/flat"],
     "scx-algo/src/soon": ["scx-algo/src/soon", "scx-algo/src/later", *(p for p in SEEN if p.startswith("scx-num/"))],
-    "scx-mass/src/sums": ["scx-mass/src/sums", "scx-mass/src/area", *(p for p in SEEN if p.startswith(("scx-num/", "scx-algo/")))],
-    "scx-mass/src/area": ["scx-mass/src/area", *(p for p in SEEN if p.startswith(("scx-num/", "scx-algo/")))],
+    "scx-mass/src/sums": ["scx-mass/src/sums", "scx-mass/src/area", *(p for p in SEEN if p.startswith(("scx-base/", "scx-num/", "scx-algo/")))],
+    "scx-mass/src/area": ["scx-mass/src/area", *(p for p in SEEN if p.startswith(("scx-base/", "scx-num/", "scx-algo/")))],
     "scx-mass/src/lone": ["scx-mass/src/lone"],
 }
 _ON_NUM = '[package]\nname = "x"\n[dependencies]\nscx-num = { path = "../scx-num" }\n'
@@ -10838,14 +10854,17 @@ UNNAMED = (  # Files, and whether rule 199 reads them.
     ("const _: () = { ok::<Flat>(); } pub use flat::Flat;", False),
 )
 ORDERS = (  # The texts of each `Cargo.toml`, and whether the order of the crates is the one of `SCX_CRATES`.
-    (("[dependencies]\n", _ON_NUM, _ON_NUM, _ON_NUM, _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n'), True),
-    (("", _ON_NUM + '\n[dev-dependencies]\nscx-testkit = { path = "../scx-testkit" }\n', _ON_NUM, _ON_NUM, _ON_NUM + "scx-algo.workspace = true\n"), True),
-    (("", _ON_NUM, _ON_NUM, _ON_NUM + 'scx-nurbs = { path = "../scx-nurbs" }\n', _ON_NUM), True),
-    (("", _ON_NUM, _ON_NUM + 'scx-nurbs-surface = { path = "../scx-nurbs-surface" }\n', _ON_NUM, _ON_NUM), False),
-    (("", _ON_NUM + 'scx-mass = { path = "../scx-mass" }\n', _ON_NUM, _ON_NUM, _ON_NUM), False),
-    (("", _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n', _ON_NUM), False),
-    (("", _ON_NUM + "[dependencies.scx-curve]\nworkspace = true\n", _ON_NUM), False),
-    (("[target.'cfg(unix)'.dependencies]\nscx-algo = \"1\"\n", _ON_NUM, _ON_NUM), False),
+    (("", "[dependencies]\n", *[_ON_NUM] * 5, _ON_NUM + 'scx-brep = { path = "../scx-brep" }\n'), True),
+    (("", "", _ON_NUM + '\n[dev-dependencies]\nscx-testkit = { path = "../scx-testkit" }\n', *[_ON_NUM] * 4, _ON_NUM + "scx-algo.workspace = true\n"), True),
+    (("", "", _ON_NUM, _ON_NUM, _ON_NUM + 'scx-nurbs = { path = "../scx-nurbs" }\n', *[_ON_NUM] * 3), True),
+    (("", '[dependencies]\nscx-base = { path = "../scx-base" }\n', *[_ON_NUM] * 6), True),
+    ((_ON_NUM, "", *[_ON_NUM] * 6), False),
+    (("", "", _ON_NUM, _ON_NUM + 'scx-nurbs-surface = { path = "../scx-nurbs-surface" }\n', *[_ON_NUM] * 4), False),
+    (("", "", _ON_NUM, _ON_NUM, _ON_NUM, _ON_NUM + 'scx-surface = { path = "../scx-surface" }\n', *[_ON_NUM] * 2), False),
+    (("", "", _ON_NUM + 'scx-mass = { path = "../scx-mass" }\n', *[_ON_NUM] * 5), False),
+    (("", "", _ON_NUM + 'scx-curve = { path = "../scx-curve" }\n', _ON_NUM), False),
+    (("", "", _ON_NUM + "[dependencies.scx-curve]\nworkspace = true\n", _ON_NUM), False),
+    (("", "[target.'cfg(unix)'.dependencies]\nscx-algo = \"1\"\n", _ON_NUM, _ON_NUM), False),
 )
 
 

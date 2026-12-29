@@ -5,7 +5,7 @@ from units import Unit
 UNIT = Unit(
     name="hash",
     generic=True,
-    rust={"hash": "crates/scx-num/src/hash.rs"},
+    rust={"hash": "crates/scx-base/src/hash.rs"},
     # `maps.rt` has only examples of the contracts of `HashMap`, which are not in Rust.
     rattle={"lib": "proofs/hash/src/lib.rt"},
     functions={

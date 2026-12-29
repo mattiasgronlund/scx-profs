@@ -16,7 +16,7 @@ UNIT = Unit(
         ("lib", "EndpointIncidence2::cell"): "endpoint_incidence",
         ("lib", "EndpointIncidence2::degree_two"): "endpoint_incidence",
     },
-    imports={"endpoint_incidence": {"HashMap": "std::collections", "fmath": "scx_num", "FixedState": "scx_num::hash", "Point2": "scx_num::vector2d"}},
+    imports={"endpoint_incidence": {"HashMap": "std::collections", "fmath": "scx_num", "FixedState": "scx_base::hash", "Point2": "scx_num::vector2d"}},
     fixed={
         ("lib", "hypot"): "fn hypot(x: Real, y: Real) -> Real { Vec2::new(x, y).length() }",
     },
