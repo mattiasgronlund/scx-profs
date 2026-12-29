@@ -1,7 +1,14 @@
 # Proofs for the rest of `scx-num`: state
 
-Count on SCX `110c9fc9a5`, without `fmath` and without tests: 1324 functions. 1304 have a proved copy. The other 20 only write the text of an error or a debug value.
-Each function with another behaviour thus has a proof. "Open parts" names what the proofs do not say.
+Count on SCX `9628029190` with the changes that `ALGO.md` names (draft SCX PR #877 and `Expansion::pow2`), without `fmath` and without tests: 1313 functions. 1293 have a proved copy. The other 20 only
+write the text of an error or a debug value. Each function with another behaviour thus has a proof. "Open parts" names what the proofs do not say.
+
+`compare.py` compares the text of 1280 of the 1293. The text of 13 was compared by reading only: 10 are in `different` of a `unit.py`. The other three are methods of a helper trait
+here, because only the crate of a type can have its functions: `Affine::turned_about_line` and `Affine::eased_towards` (trait `Motions`, crate `motion3`), and `Resolution::contact`
+(trait `Contacts`, crate `tolerances`).
+
+SCX `main` without these changes has 1324 functions. There, `predicates.rs` has another text: 18 of its functions have no proof, and `orient2d`, `incircle`, `orient3d` and
+`Expansion::pow2` have another body. The proofs of `predicates`, `exact_signs` and `expansion` are for the text of `ALGO.md`.
 
 "The text agrees" means that `python3 proofs/compare.py --scx DIR --part algo` finds no difference. `ALGO.md` says which Rust text `DIR` has. A crate can have
 functions that no rule of the tool accepts: its `unit.py` names each of them with the cause (for example 2 functions of `dense` and 4 of `arcs2d`).
@@ -10,33 +17,33 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 
 | Module | Functions | Lines | State |
 |---|---|---|---|
-| `rational.rs` | 53 | 639 | proved; the text agrees |
+| `rational.rs` | 54 | 642 | proved; the text agrees |
 | `units.rs` | 22 | 69 | proved; the text agrees |
 | `invert.rs` | 4 | 16 | proved; the text agrees |
-| `cert.rs` | 22 | 130 | proved; the text agrees |
+| `cert.rs` | 31 | 113 | proved; the text agrees |
 | `cert/owed.rs` | 0 | 0 | proved; the text agrees |
 | `cert/debts.rs` | 13 | 87 | proved; the text agrees |
 | `cert/fork.rs` | 37 | 253 | proved; the text agrees |
 | `small_matrix.rs` | 8 | 124 | proved; the text agrees |
-| `polygon.rs` | 3 | 26 | proved; the text agrees |
+| `polygon.rs` | 3 | 29 | proved; the text agrees |
 | `exact_sum.rs` | 6 | 26 | proved; the text agrees |
 | `series.rs` | 43 | 340 | proved; bit equality of `update` with `inv_sqrt` is open on `Ivl`; the text agrees |
 | `transform.rs` | 32 | 224 | proved; the text agrees |
 | `motion2.rs` | 21 | 129 | proved, with `onto`; the text agrees |
-| `motion3.rs` | 7 | 112 | proved; the text agrees |
-| `mesh_edit.rs` | 8 | 56 | proved; the text agrees |
-| `math.rs` | 123 | 1597 | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `recentred_pair`, and `Affine::inverse` has the text of SCX #950 (crates `affine` and `square_vectors`); the 17 other functions for circles and arcs are proved; lines 875 to 1326, `rad_to_deg` and `det3` are proved (crate `plane_frames`) in the text of SCX PR #884, which is on `main`; the text of `plane_frames` agrees |
+| `motion3.rs` | 7 | 112 | proved; the text of 5 functions agrees, and that of the two methods of `Affine` was compared by reading |
+| `mesh_edit.rs` | 8 | 71 | proved; the text agrees |
+| `math.rs` | 134 | 1721 | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `recentred_pair`, and `Affine::inverse` has the text of SCX #950 (crates `affine` and `square_vectors`); the 17 other functions for circles and arcs are proved; lines 875 to 1326, `rad_to_deg` and `det3` are proved (crate `plane_frames`) in the text of SCX PR #884, which is on `main`; the text of `plane_frames` agrees |
 | `periodic_extent1d.rs` | 20 | 295 | proved; the text agrees |
 | `affine_fit.rs` | 12 | 154 | proved; the place of a NaN distance in the order is open; the text agrees |
 | `regularized.rs` | 5 | 127 | proved on doubles; the text agrees |
-| `ordered_solve.rs` | 20 | 447 | proved for the first step of #899, which is on `main`: the refusals, the row lengths and the size check, without the scale of the columns; with a law on exact numbers for the full answer of `BlockNormal::solve` and a law for the mark `outside`; the text agrees (19 functions; `Display` has no copy) |
+| `ordered_solve.rs` | 20 | 445 | proved for the first step of #899, which is on `main`: the refusals, the row lengths and the size check, without the scale of the columns; with a law on exact numbers for the full answer of `BlockNormal::solve` and a law for the mark `outside`; the text agrees (19 functions; `Display` has no copy) |
 | `dense.rs` | 8 | 168 | proved for the same first step of #899, with laws on exact numbers; the text of 6 functions agrees; `affine_solutions` and `triangular_factor` were compared by reading only |
 | `banded.rs` | 5 | 124 | proved; the text agrees |
-| `qp.rs` | 17 | 388 | proved, in the text of SCX #894 and #976, with laws on exact numbers for the start and for each step; the answer is the minimum only on exact numbers; the text agrees |
+| `qp.rs` | 17 | 410 | proved, in the text of SCX #894 and #976, with laws on exact numbers for the start and for each step; the answer is the minimum only on exact numbers; the text agrees |
 | `jet/interval.rs` | 29 | 158 | proved, with laws of analysis; the text agrees |
 | `jet/surface.rs`, `jet/curve.rs` | 7 | 48 | proved (crate `jet_surface`); the text agrees |
-| `union_find.rs` | 2 | 18 | proved; the text agrees |
-| `matrix.rs` | 33 | 795 | proved; for `sv_decompose` the promise on the product `U W V^T` is only for exact numbers (`factors_law`); the text agrees |
+| `union_find.rs` (now in `scx-base`) | 2 | 18 | proved; the text agrees |
+| `matrix.rs` | 33 | 799 | proved; for `sv_decompose` the promise on the product `U W V^T` is only for exact numbers (`factors_law`); the text agrees |
 
 The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.

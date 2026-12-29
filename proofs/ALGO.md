@@ -10,6 +10,9 @@ All other files of the three crates have the text of `9628029190`.
 
 The comparison agrees with this text for each unit. The last part of this file says what this means, and which functions the program does not accept.
 
+With the public `main` `9628029190` without these changes, 79 of the 85 units agree. The six other units are `predicates`, `exact_signs`, `expansion`, `bernstein`, `box_tree`
+and `cdt`. Their proofs are for the text of the branch, not for the text of `main`.
+
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py` or in `proofs/units.py`.
 `python3 proofs/compare.py` alone needs no other repository.
 
