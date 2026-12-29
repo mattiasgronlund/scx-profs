@@ -1,0 +1,121 @@
+-- The solutions of a list that can still combine: the loose ones.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX, spent
+from Rattle.budget.types use Budget
+from Rattle.global_solve.specs.Formulas use combined, keeps, maximizes, replaced
+from Rattle.global_solve.types use Accumulator, Join, Looks, Operation
+from Rattle.solution.specs.Formulas use classified, is_point, is_range, paired, touches
+from Rattle.solution.types use End-Type, Pairing, Solution
+from Rattle.ranges.types use Extent1d
+from RattleGenerated.Prelude use None, Option, Some, ◌⊎◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- The looks that a caller with a budget pays for
+
+-- The looks after `more` of them. The count stops at the largest `usize`.
+abbrev pub looks_so_far : (more : ℕ) → Looks → ℕ
+looks_so_far more looks = min (looks.unpaid + more) WORD_MAX
+
+-- The looks that make no full unit
+abbrev pub looks_left : ℕ → ℕ
+looks_left looks = looks % 1024
+
+-- Each 1024 looks take a unit from the budget.
+abbrev pub charged : (looks : ℕ) → Budget → Budget
+charged looks budget = cond (leb 1024 looks) (spent (looks / 1024) budget) budget
+
+-- ---- The indices of the loose solutions
+
+abbrev pub has : List ℕ → ℕ → Bool
+has [] _ = false
+has (x ∷ rest) i = eqb x i || has rest i
+
+-- The list is in ascending order, each index once. Each index is from `low` on and before `end`.
+abbrev pub rising : (low end : ℕ) → List ℕ → Bool
+rising _ _ [] = true
+rising low end (i ∷ rest) = leb low i && ltb i end && rising (suc i) end rest
+
+-- The next loose index from `first` on. For `all`, each index is loose. `end` when there is none.
+abbrev pub NextLoose : (loose : List ℕ) → (all : Bool) → (first end result : ℕ) → Type 0
+NextLoose loose all first end result =
+    (all ≡ true → result ≡ first)
+    × (all ≡ false → (first ≤ result ⊎ result ≡ end) × ((i : ℕ) → first ≤ i → i < result → has loose i ≡ false))
+
+-- The index goes to its place in an ascending list, if it is not there.
+abbrev pub marked : ℕ → List ℕ → List ℕ
+marked i [] = i ∷ []
+marked i (x ∷ rest) = cond (ltb x i) (x ∷ marked i rest) (cond (eqb x i) (x ∷ rest) (i ∷ x ∷ rest))
+
+abbrev pub all_marked : List ℕ → List ℕ → List ℕ
+all_marked [] loose = loose
+all_marked (i ∷ rest) loose = all_marked rest (marked i loose)
+
+-- The loose indices before the place `next` go up to `j`, and all the others are after `j`.
+abbrev pub CutAfter : (loose : List ℕ) → (next j : ℕ) → Type 0
+CutAfter loose next j = (a x : ℕ) → get_elem? loose a ≡ Some x → (a < next → x ≤ j) × (next ≤ a → j < x)
+
+-- The indices after an insertion at `at`.
+abbrev pub raised : (at : ℕ) → List ℕ → List ℕ
+raised _ [] = []
+raised at (i ∷ rest) = cond (ltb i at) i (suc i) ∷ raised at rest
+
+-- The indices after the removal of the solution at `at`.
+abbrev pub lowered : (at : ℕ) → List ℕ → List ℕ
+lowered _ [] = []
+lowered at (i ∷ rest) = cond (ltb i at) (i ∷ lowered at rest) (cond (ltb at i) ((i - 1) ∷ lowered at rest) (lowered at rest))
+
+mod _ {O : Type 0} where
+  -- The code joins the two solutions no more: the test gives no new one, and it does not change them.
+  abbrev pub Quiet : (O → O → Bool) → Operation → Join → (a b : Solution O ℕ) → Type 0
+  Quiet eq op join a b = combined eq op join a b ≡ (a, b, None)
+
+  -- No two solutions of the list combine.
+  abbrev pub Apart : (O → O → Bool) → Operation → Join → List (Solution O ℕ) → Type 0
+  Apart eq op join l =
+      (a b : ℕ) (x y : Solution O ℕ) → a < b → get_elem? l a ≡ Some x → get_elem? l b ≡ Some y → Quiet eq op join x y
+
+  -- The first one is a range and the second one a point in it or at one of its ends.
+  abbrev pub Holds : (O → O → Bool) → (r p : Solution O ℕ) → Type 0
+  Holds eq r p = (is_range r.kind ≡ true) × (is_point p.kind ≡ true) × (touches (classified eq r p End-Type.Start) ≡ true)
+
+  -- If the first one of two solutions that combine is before `compared`, then one of the two is loose.
+  abbrev pub Settled : (O → O → Bool) → Operation → Join → (compared : ℕ) → (loose : List ℕ) → List (Solution O ℕ) → Type 0
+  Settled eq op join compared loose l =
+      (a b : ℕ) (x y : Solution O ℕ) → a < b → a < compared → get_elem? l a ≡ Some x → get_elem? l b ≡ Some y
+      → has loose a ≡ false → has loose b ≡ false → Quiet eq op join x y
+
+  -- No two solutions of a pair before the pair (k, j) combine, if none of them is loose.
+  abbrev pub Passed : (O → O → Bool) → Operation → Join → (loose : List ℕ) → List (Solution O ℕ) → (k j : ℕ) → Type 0
+  Passed eq op join loose l k j =
+      (a b : ℕ) (x y : Solution O ℕ) → a < b → (a < k ⊎ ((a ≡ k) × (b < j))) → get_elem? l a ≡ Some x → get_elem? l b ≡ Some y
+      → has loose a ≡ false → has loose b ≡ false → Quiet eq op join x y
+
+  -- The list of loose solutions is in ascending order, each index is there once, and each one has a solution.
+  -- `new` and `with_solutions` give it, and each function that changes an accumulator keeps it.
+  abbrev pub InOrder : Accumulator O → Type 0
+  InOrder a = rising 0 (length a.solutions) a.loose ≡ true
+
+  -- What each accumulator keeps: its list of loose solutions is right for the mode of its last join.
+  -- `new` and `with_solutions` give it, and `push`, `add_sorted` and `add_sorted_by` keep it.
+  abbrev pub Known : (O → O → Bool) → Accumulator O → Type 0
+  Known eq a =
+      (join : Join) → a.settled ≡ Some join → Settled eq a.options.operation join a.compared a.loose a.solutions
+
+  -- The same options, best value and solutions
+  abbrev pub Alike : (a b : Accumulator O) → Type 0
+  Alike a b = (a.options ≡ b.options) × (a.best_sq ≡ b.best_sq) × (a.solutions ≡ b.solutions)
+
+  abbrev pub is_none : Option (List (Solution O ℕ)) → Bool
+  is_none None = true
+  is_none (Some _) = false
+
+  -- The solution is near enough to the best one, and no held solution is identical to it: then it goes into the list.
+  abbrev pub is_new : (Solution O ℕ → Solution O ℕ → Pairing) → Solution O ℕ → Accumulator O → Bool
+  is_new test new a = keeps a.options a.best_sq new.start.value && is_none (replaced test new a.solutions)
+
+  abbrev pub is_new_sorted : (O → O → Bool) → (O → Option ℕ) → (O → ℕ → Option Extent1d) → Solution O ℕ → Accumulator O → Bool
+  is_new_sorted eq counts intervals new a = is_new (λ x y. paired eq counts intervals x y (maximizes a.options.operation)) new a

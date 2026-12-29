@@ -1,0 +1,352 @@
+-- The goals of `mark`, `raise` and `lower`: the ascending list of the loose solutions after a change.
+from RattleGenerated.Prelude use Err, None, Ok, Option, Some, ThisTarget, inl, inr, ◌⊎◌
+mod Marks ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.budget.specs use WORD_MAX
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Sequences.Search use Finds, IsPartitioned, SplitsAt
+from Rattle.core.specs.Sequences.Slice use GetsOr, IsKept, LendsFirst, LendsFrom, LendsHalves
+from Rattle.core.specs.Sequences.Slice.Chunks use CutsMut
+from Rattle.core.specs.Traits.Iterator use YieldsFirstMut
+from Rattle.core.specs.Traits.Calls use Reaches, at_start, called
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, nat_cmp
+from Rattle.global_solve.crate.needs use lower-loop-block-init-goal, lower-loop-block-preserved-goal, lower-loop-i-init-goal, lower-loop-i-preserved-goal, lower-overflow_sub-i-goal, lower-returns-goal,
+    mark-returns-goal,
+    raise-loop-block-init-goal, raise-loop-block-preserved-goal, raise-loop-i-init-goal, raise-loop-i-preserved-goal, raise-overflow_add-i-goal, raise-returns-goal
+from Rattle.global_solve.crate.proofs.Ascending use ascends, cut_at, inside, lowered_cut, lowered_out, placed, present, raised_cut, rises_raised, whole
+from Rattle.global_solve.crate.proofs.Loose use get_less
+from Rattle.global_solve.specs.Joins use lowered, marked, raised, rising
+from RattleOwnership.References use MutValue
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-append, length-take_of_le, take, take-append-drop
+from std.Bool use Bool, false, true
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from Prim use ⊥
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+
+-- ---- The comparison of two indices
+
+abbrev sorted : List ℕ → Type 0
+sorted l = (a b i j : ℕ) → a < b → get_elem? l a ≡ Some i → get_elem? l b ≡ Some j → nat_cmp i j ≡ Greater → ⊥
+
+in_sequence : (end : ℕ) (l : List ℕ) → rising 0 end l ≡ true → sorted l
+in_sequence end l up a b i j less at_a at_b above = let more = ascends 0 end l a b i j up less at_a at_b in grind (more, above)
+
+is_less : (x i : ℕ) → nat_cmp x i ≡ Less → x < i
+is_less x i is = grind (is)
+
+is_greater : (x i : ℕ) → nat_cmp x i ≡ Greater → i < x
+is_greater x i is = grind (is)
+
+is_equal : (x i : ℕ) → nat_cmp x i ≡ Equal → x ≡ i
+is_equal x i is = go (ltb x i) refl (ltb i x) refl
+  where
+    go : (s : Bool) → ltb x i ≡ s → (t : Bool) → ltb i x ≡ t → x ≡ i
+    go true a _ _ = absurd (grind only (is, a))
+    go false a true b = absurd (grind only (is, a, b))
+    go false a false b = grind only (a, b)
+
+pub mark-returns {𝓁} : mark-returns-goal {𝓁}
+mark-returns g known ok end up =
+    let list = known.args.loose.old in
+    let i = known.args.i in
+    let slice : known.deref.result.now ≡ list = grind only (known.deref.ensures.value) in
+    let finds = subst (λ l. sorted l → Finds (λ x. nat_cmp x i) l known.binary_search.result) slice known.binary_search.ensures.finds (in_sequence end list up) in
+    let bounds = subst (λ l. elim known.binary_search.result [ Ok n ↦ n < length l | Err n ↦ n ≤ length l ]) slice known.binary_search.ensures.in_bounds in
+    elim known.after-match-binary_search.branch [
+      | inl way ↦
+          let at = way.in-Err.field-0 in
+          let (below, above) = subst (Finds (λ x. nat_cmp x i) list) way.in-Err.is finds in
+          let fits : at ≤ length list = subst (λ r. elim r [ Ok n ↦ n < length list | Err n ↦ n ≤ length list ]) way.in-Err.is bounds in
+          way.insert.ensures.value ∙ placed list at i fits (λ a x low here. is_less x i (below a x low here)) (λ a x high here. is_greater x i (above a x high here))
+      | inr way ↦
+          let ((x, here, same), _) = subst (Finds (λ x. nat_cmp x i) list) way.in-Ok.is finds in
+          way.end-loose ∙ sym (present 0 end list way.in-Ok.field-0 i up (here ∙ ap Some (is_equal x i same))) ]
+
+-- ---- The cut of the list
+
+-- A closure that changes nothing is itself at each call
+pub steady {𝓁} : {F A R : Type 0} (post : F → A → R → F → Type 𝓁) (start : F) → ((it : F) (a : A) (r : R) (after : F) → post it a r after → after ≡ it)
+    → (it : F) → Reaches post start it → it ≡ start
+steady post start same it at_start = refl
+steady post start same it (called was a r after path gives) = same was a r it gives ∙ steady post start same was path
+
+drop_at : (p : ℕ) (l : List ℕ) (a : ℕ) → get_elem? (drop p l) a ≡ get_elem? l (p + a)
+drop_at zero l a = ap (λ m. get_elem? m a) (whole l) ∙ ap (get_elem? l) {x = a} {y = 0 + a} (omega only)
+drop_at (suc p) [] a = refl
+drop_at (suc p) (_ ∷ l) a = drop_at p l a ∙ ap (get_elem? (_ ∷ l)) {x = suc (p + a)} {y = suc p + a} (omega only)
+
+below_cut : (l : List ℕ) (t p : ℕ) → SplitsAt (λ i. ltb i t) l p → (a x : ℕ) → a < p → get_elem? l a ≡ Some x → x < t
+below_cut l t p (below, _) a x low here = grind only (below a x low here)
+
+above_cut : (l : List ℕ) (t p : ℕ) → SplitsAt (λ i. ltb i t) l p → (a x : ℕ) → p ≤ a → get_elem? l a ≡ Some x → t ≤ x
+above_cut l t p (_, above) a x high here = grind only (above a x high here)
+
+-- The part of the list from a place on, or an empty part
+lent : (list part : MutValue (List ℕ)) (first : ℕ) (got : Option (MutValue (List ℕ))) → first ≤ length list.old
+    → GetsOr (first ≤ length list.old) (LendsFrom list first) (IsKept list) got
+    → elim got [ Some value ↦ part ≡ value | None ↦ (part.old ≡ []) × (part.new ≡ []) ] → LendsFrom list first part
+lent list part first (Some value) _ (_, lends) is = subst (LendsFrom list first) (sym is) lends
+lent list part first None fits (never, _) _ = absurd (never fits)
+
+-- ---- The loops of `raise` and `lower`: each index changes by `f`
+
+mod _ (f : ℕ → ℕ) (Good : ℕ → Type 0) where
+  abbrev Each : List ℕ → Type 0
+  Each l = (a x : ℕ) → get_elem? l a ≡ Some x → Good x
+
+  abbrev Rest : (rest whole : MutValue (List ℕ)) → Type 0
+  Rest rest whole = Each rest.old × (rest.new ≡ map f rest.old → whole.new ≡ map f whole.old)
+
+  one_more : (it after whole : MutValue (List ℕ)) (x : MutValue ℕ) → LendsFirst it x after → x.new ≡ f x.old → Rest it whole → Rest after whole
+  one_more it after whole x (old_is, new_is) made (good, all) =
+      ( λ a y here. good (suc a) y (ap (λ l. get_elem? l (suc a)) old_is ∙ here)
+      , λ rest. all (new_is ∙ ap (λ y. y ∷ after.new) made ∙ ap (λ l. f x.old ∷ l) rest ∙ sym (ap (map f) old_is)))
+
+  good_one : (it after whole : MutValue (List ℕ)) (x : MutValue ℕ) → LendsFirst it x after → Rest it whole → Good x.old
+  good_one it after whole x (old_is, _) (good, _) = good 0 x.old (ap (λ l. get_elem? l 0) old_is)
+
+  one_block : (it block after whole : MutValue (List ℕ)) (size : ℕ) → LendsHalves it size block after → block.new ≡ map f block.old → Rest it whole → Rest after whole
+  one_block it block after whole size (front, rest, new_is) made (good, all) =
+      ( λ a y here. good (size + a) y (sym (drop_at size it.old a) ∙ ap (λ l. get_elem? l a) (sym rest) ∙ here)
+      , λ right. all
+          ( new_is ∙ ap (λ l. l ++ after.new) made ∙ ap (λ l. map f block.old ++ l) right
+          ∙ sym (map-append f block.old after.old)
+          ∙ ap (map f) (ap (λ l. l ++ after.old) front ∙ ap (λ l. take size it.old ++ l) rest ∙ take-append-drop size it.old)))
+
+  good_block : (it block after whole : MutValue (List ℕ)) (size : ℕ) → LendsHalves it size block after → Rest it whole → Each block.old
+  good_block it block after whole size (front, _, _) (good, _) a x here = good a x (of_take size it.old a x (ap (λ l. get_elem? l a) (sym front) ∙ here))
+    where
+      of_take : (n : ℕ) (l : List ℕ) (a x : ℕ) → get_elem? (take n l) a ≡ Some x → get_elem? l a ≡ Some x
+      of_take zero _ _ _ here = absurd (grind only here)
+      of_take (suc _) [] _ _ here = here
+      of_take (suc _) (_ ∷ _) zero _ here = here
+      of_take (suc n) (_ ∷ l) (suc a) x here = of_take n l a x here
+
+  no_more : (it whole : MutValue (List ℕ)) → length it.old ≡ 0 → it.new ≡ it.old → Rest it whole → whole.new ≡ map f whole.old
+  no_more it whole none kept (_, all) = all (kept ∙ empty it.old none ∙ sym (ap (map f) (empty it.old none)))
+    where
+      empty : (l : List ℕ) → length l ≡ 0 → l ≡ []
+      empty [] _ = refl
+      empty (_ ∷ _) none = absurd (omega only none)
+
+-- What the facts of `raise` and `lower` say of the cut
+part_of : (list slice : List ℕ) (part : MutValue (List ℕ)) (lent_from : MutValue (List ℕ)) (first : ℕ) → lent_from.old ≡ list → LendsFrom lent_from first part → part.old ≡ drop first list
+part_of list slice part lent_from first is (old_is, _) = old_is ∙ ap (drop first) is
+
+pub raise-loop-block-init {𝓁} : raise-loop-block-init-goal {𝓁}
+raise-loop-block-init g known =
+    let at = known.args.at in
+    let list = known.args.loose.old in
+    let first = known.partition_point-first.result in
+    let (end, small, up) = known.requires in
+    let slice : known.deref.result.now ≡ list = grind only (known.deref.ensures.value) in
+    let slice2 : known.deref_mut.result.old ≡ list = grind only (known.deref_mut.ensures.before) in
+    let fits : first ≤ length known.deref_mut.result.old = subst (λ l. first ≤ length l) (slice ∙ sym slice2) known.partition_point-first.ensures.in_bounds in
+    let (part_is, _) = lent known.deref_mut.result known.unwrap_or_default.result first known.get_mut.result fits known.get_mut.ensures.value known.unwrap_or_default.ensures.value in
+    let (_, rest_is, _, _) = known.chunks_mut.ensures.value in
+    let is : known.chunks_mut.result.rest.old ≡ drop first list = ap (λ m. m.old) rest_is ∙ part_is ∙ ap (drop first) slice2 in
+    ( λ a x here.
+        let (_, less) = inside 0 end list (first + a) x up (sym (drop_at first list a) ∙ ap (λ l. get_elem? l a) (sym is) ∙ here) in
+        omega only (less, small)
+    , λ it. it)
+
+pub raise-loop-i-init {𝓁} : raise-loop-i-init-goal {𝓁}
+raise-loop-i-init g known =
+    let it = known.loop-block.block-iterator in
+    let (_, halves, _) = subst (λ r. CutsMut it r known.borrow-next.new) known.in-Some.is known.next.ensures.value.lower in
+    let good = good_block suc (λ x. x < WORD_MAX) it.rest known.in-Some.field-0 known.borrow-next.new.rest known.chunks_mut.result.rest it.size halves known.loop-block.invariant in
+    ( subst (Each suc (λ x. x < WORD_MAX)) (sym (ap (λ m. m.old) known.into_iter.ensures.value.0)) good, λ all. all)
+
+pub raise-overflow_add-i {𝓁} : raise-overflow_add-i-goal {𝓁}
+raise-overflow_add-i g known =
+    let it = known.loop-i.i-iterator in
+    let (old_is, new_is, _) = subst (λ r. YieldsFirstMut it r known.borrow-next-2.new) known.in-Some-next.is known.next-2.ensures.value.lower in
+    let less = good_one suc (λ x. x < WORD_MAX) it.rest known.borrow-next-2.new.rest known.into_iter.result.rest known.in-Some-next.field-0 (old_is, new_is) known.loop-i.invariant in
+    omega only (less, known.wide_words.address_space)
+
+pub raise-loop-i-preserved {𝓁} : raise-loop-i-preserved-goal {𝓁}
+raise-loop-i-preserved g known =
+    let it = known.loop-i.i-iterator in
+    let (old_is, new_is, _) = subst (λ r. YieldsFirstMut it r known.borrow-next-2.new) known.in-Some-next.is known.next-2.ensures.value.lower in
+    one_more suc (λ x. x < WORD_MAX) it.rest known.borrow-next-2.new.rest known.into_iter.result.rest known.in-Some-next.field-0 (old_is, new_is) (known.end-i ∙ omega) known.loop-i.invariant
+
+pub raise-loop-block-preserved {𝓁} : raise-loop-block-preserved-goal {𝓁}
+raise-loop-block-preserved g known =
+    let it = known.loop-block.block-iterator in
+    let (_, halves, _) = subst (λ r. CutsMut it r known.borrow-next.new) known.in-Some.is known.next.ensures.value.lower in
+    let last = known.loop-i.i-iterator in
+    let whole_is : known.into_iter.result.rest ≡ known.in-Some.field-0 = known.into_iter.ensures.value.0 in
+    let ends = subst (λ r. YieldsFirstMut last r known.borrow-next-2.new) known.in-None.is known.next-2.ensures.value.lower in
+    let made = no_more suc (λ x. x < WORD_MAX) last.rest known.into_iter.result.rest (grind only (ends.0)) (grind only (ends.0, ends.1, known.drop-i-iterator)) known.loop-i.invariant in
+    one_block suc (λ x. x < WORD_MAX) it.rest known.in-Some.field-0 known.borrow-next.new.rest known.chunks_mut.result.rest it.size halves
+      (subst (λ m. m.new ≡ map suc m.old) whole_is made) known.loop-block.invariant
+
+pub raise-returns {𝓁} : raise-returns-goal {𝓁}
+raise-returns g known ok =
+    let at = known.args.at in
+    let list = known.args.loose.old in
+    let first = known.partition_point-first.result in
+    let (end, small, up) = known.requires in
+    let slice : known.deref.result.now ≡ list = grind only (known.deref.ensures.value) in
+    let slice2 : known.deref_mut.result.old ≡ list = grind only (known.deref_mut.ensures.before) in
+    let fits : first ≤ length known.deref_mut.result.old = subst (λ l. first ≤ length l) (slice ∙ sym slice2) known.partition_point-first.ensures.in_bounds in
+    let cut : SplitsAt (λ i. ltb i at) list first = subst (λ l. SplitsAt (λ i. ltb i at) l first) slice
+          (known.partition_point-first.ensures.splits (λ i. ltb i at)
+            (λ f x r after path gives. gives.lower.self-returns ∙ ap (λ f. ltb x.now f.at.now) (steady _ _ (λ _ _ _ _ made. made.lower.end-value) f path))
+            (subst (IsPartitioned (λ i. ltb i at)) (sym slice) (cut_at 0 end list at up))) in
+    let (part_is, new_is) = lent known.deref_mut.result known.unwrap_or_default.result first known.get_mut.result fits known.get_mut.ensures.value known.unwrap_or_default.ensures.value in
+    let (_, rest_is, _, _) = known.chunks_mut.ensures.value in
+    let last = known.loop-block.block-iterator in
+    let (none, kept, _, _) = subst (λ r. CutsMut last r known.borrow-next.new) known.in-None-next.is known.next.ensures.value.lower in
+    let made = no_more suc (λ x. x < WORD_MAX) last.rest known.chunks_mut.result.rest none kept known.loop-block.invariant in
+    let raised_is : known.borrow-deref_mut.new ≡ raised at list =
+          sym known.deref_mut.ensures.after ∙ new_is
+          ∙ ap (λ l. take first known.deref_mut.result.old ++ l) (known.end-value-2 ∙ sym (ap (λ m. m.new) rest_is) ∙ made ∙ ap (λ m. map suc m.old) rest_is ∙ ap (map suc) part_is)
+          ∙ ap (λ l. take first l ++ map suc (drop first l)) slice2
+          ∙ raised_cut at list first (below_cut list at first cut) (above_cut list at first cut) in
+    known.mark.ensures.value ok (suc end) (ap (rising 0 (suc end)) raised_is ∙ rises_raised 0 end at list up) ∙ ap (marked at) raised_is
+
+-- ---- `lower`
+
+take_front : (n : ℕ) (l r : List ℕ) → n ≤ length l → take n (take n l ++ r) ≡ take n l
+take_front zero _ _ _ = refl
+take_front (suc _) [] _ fits = absurd (omega only fits)
+take_front (suc n) (x ∷ l) r fits = ap (λ m. x ∷ m) (take_front n l r (omega only fits))
+
+drop_front : (n : ℕ) (l r : List ℕ) → n ≤ length l → drop n (take n l ++ r) ≡ r
+drop_front zero _ r _ = whole r
+drop_front (suc _) [] _ fits = absurd (omega only fits)
+drop_front (suc n) (_ ∷ l) r fits = drop_front n l r (omega only fits)
+
+-- The list without the index `at`, which is there or not
+abbrev Without : (list m : List ℕ) (at first : ℕ) → Type 0
+Without list m at first =
+    ((get_elem? list first ≡ Some at) × (m ≡ take first list ++ drop (first + 1) list)) ⊎ ((get_elem? list first ≡ Some at → ⊥) × (m ≡ list))
+
+after_out : (end : ℕ) (list m : List ℕ) (at first : ℕ) → rising 0 end list ≡ true → SplitsAt (λ i. ltb i at) list first → first ≤ length list → Without list m at first
+    → (first ≤ length m) × Each (λ i. i - 1) (λ x. 1 ≤ x) (drop first m) × (take first m ++ map (λ i. i - 1) (drop first m) ≡ lowered at list)
+after_out end list m at first up cut fits (inl (there, is)) =
+    let next : first + 1 ≡ suc first = omega in
+    let rest_is : drop first m ≡ drop (suc first) list = ap (drop first) is ∙ drop_front first list (drop (first + 1) list) fits ∙ ap (λ n. drop n list) next in
+    let front_is : take first m ≡ take first list = ap (take first) is ∙ take_front first list (drop (first + 1) list) fits in
+    let above : (a x : ℕ) → suc first ≤ a → get_elem? list a ≡ Some x → at < x = λ a x high here. ascends 0 end list first a at x up (omega only high) there here in
+    ( grind (is, length-append (take first list) (drop (first + 1) list), length-take_of_le first list fits)
+    , λ a x here. let more = above (suc first + a) x (omega only) (sym (drop_at (suc first) list a) ∙ ap (λ l. get_elem? l a) (sym rest_is) ∙ here) in omega only more
+    , ap (λ l. l ++ map (λ i. i - 1) (drop first m)) front_is ∙ ap (λ l. take first list ++ map (λ i. i - 1) l) rest_is
+      ∙ lowered_out at list first (below_cut list at first cut) there above)
+after_out end list m at first up cut fits (inr (none, is)) =
+    let from = above_cut list at first cut in
+    let above : (a x : ℕ) → first ≤ a → get_elem? list a ≡ Some x → at < x = λ a x high here. more a x high here (eqb x at) refl in
+    ( subst (λ l. first ≤ length l) (sym is) fits
+    , λ a x here. let more = above (first + a) x (omega only) (sym (drop_at first list a) ∙ ap (λ l. get_elem? (drop first l) a) (sym is) ∙ here) in omega only more
+    , ap (λ l. take first l ++ map (λ i. i - 1) (drop first l)) is ∙ lowered_cut at list first (below_cut list at first cut) above)
+  where
+    more : (a x : ℕ) → first ≤ a → get_elem? list a ≡ Some x → (s : Bool) → eqb x at ≡ s → at < x
+    more a x high here false other = let least = above_cut list at first cut a x high here in grind only (least, other)
+    more a x high here true same = place (ltb first a) refl
+      where
+        is_at : x ≡ at
+        is_at = grind only same
+        place : (s : Bool) → ltb first a ≡ s → at < x
+        place false last = let equal : first ≡ a = grind only (last, high) in absurd (none (ap (get_elem? list) equal ∙ here ∙ ap Some is_at))
+        place true later = nearer (get_elem? list first) refl
+          where
+            nearer : (o : Option ℕ) → get_elem? list first ≡ o → at < x
+            nearer None gone = absurd (gap list first a x (grind only later) gone here)
+              where
+                gap : (l : List ℕ) (a b x : ℕ) → a < b → get_elem? l a ≡ None → get_elem? l b ≡ Some x → ⊥
+                gap [] _ _ _ _ _ here = grind only here
+                gap (_ ∷ _) zero _ _ _ gone _ = grind only gone
+                gap (_ ∷ _) (suc _) zero _ less _ _ = absurd (omega only less)
+                gap (_ ∷ l) (suc a) (suc b) x less gone here = gap l a b x (omega only less) gone here
+            nearer (Some y) first_is =
+                let least = above_cut list at first cut first y (omega only) first_is in
+                let less = ascends 0 end list first a y x up (grind only later) first_is here in
+                omega only (least, less)
+
+pub lower-loop-block-init {𝓁} : lower-loop-block-init-goal {𝓁}
+lower-loop-block-init g known =
+    let at = known.args.at in
+    let list = known.args.loose.old in
+    let m = known.if-eq.loose in
+    let first = known.partition_point-first.result in
+    let (end, up) = known.requires in
+    let slice : known.deref.result.now ≡ list = grind only (known.deref.ensures.value) in
+    let slice2 : known.deref-2.result.now ≡ list = grind only (known.deref-2.ensures.value) in
+    let slice3 : known.deref_mut.result.old ≡ m = grind only (known.deref_mut.ensures.before) in
+    let in_list : first ≤ length list = subst (λ l. first ≤ length l) slice known.partition_point-first.ensures.in_bounds in
+    let cut : SplitsAt (λ i. ltb i at) list first = subst (λ l. SplitsAt (λ i. ltb i at) l first) slice
+          (known.partition_point-first.ensures.splits (λ i. ltb i at)
+            (λ f x r after path gives. gives.lower.self-returns ∙ ap (λ f. ltb x.now f.at.now) (steady _ _ (λ _ _ _ _ made. made.lower.end-value) f path))
+            (subst (IsPartitioned (λ i. ltb i at)) (sym slice) (cut_at 0 end list at up))) in
+    let without : Without list m at first = elim known.if-eq.branch [
+          | inl way ↦ inl (grind (known.eq.ensures.value, way.if-eq.is, known.get.ensures.value, slice2), way.loose-is ∙ way.remove.ensures.rest)
+          | inr way ↦ inr ((λ there. grind (known.eq.ensures.value, way.if-eq.is, known.get.ensures.value, slice2, there, get_less list first at there)), way.loose-is) ] in
+    let (in_m, some, lowered_is) = after_out end list m at first up cut in_list without in
+    let fits : first ≤ length known.deref_mut.result.old = subst (λ l. first ≤ length l) (sym slice3) in_m in
+    let (part_is, new_is) = lent known.deref_mut.result known.unwrap_or_default.result first known.get_mut.result fits known.get_mut.ensures.value known.unwrap_or_default.ensures.value in
+    let (_, rest_is, _, _) = known.chunks_mut.ensures.value in
+    let is : known.chunks_mut.result.rest.old ≡ drop first m = ap (λ m. m.old) rest_is ∙ part_is ∙ ap (drop first) slice3 in
+    (subst (Each (λ i. i - 1) (λ x. 1 ≤ x)) (sym is) some, λ it. it)
+
+pub lower-loop-i-init {𝓁} : lower-loop-i-init-goal {𝓁}
+lower-loop-i-init g known =
+    let it = known.loop-block.block-iterator in
+    let (_, halves, _) = subst (λ r. CutsMut it r known.borrow-next.new) known.in-Some.is known.next.ensures.value.lower in
+    let good = good_block (λ i. i - 1) (λ x. 1 ≤ x) it.rest known.in-Some.field-0 known.borrow-next.new.rest known.chunks_mut.result.rest it.size halves known.loop-block.invariant in
+    ( subst (Each (λ i. i - 1) (λ x. 1 ≤ x)) (sym (ap (λ m. m.old) known.into_iter.ensures.value.0)) good, λ all. all)
+
+pub lower-overflow_sub-i {𝓁} : lower-overflow_sub-i-goal {𝓁}
+lower-overflow_sub-i g known =
+    let it = known.loop-i.i-iterator in
+    let (old_is, new_is, _) = subst (λ r. YieldsFirstMut it r known.borrow-next-2.new) known.in-Some-next.is known.next-2.ensures.value.lower in
+    good_one (λ i. i - 1) (λ x. 1 ≤ x) it.rest known.borrow-next-2.new.rest known.into_iter.result.rest known.in-Some-next.field-0 (old_is, new_is) known.loop-i.invariant
+
+pub lower-loop-i-preserved {𝓁} : lower-loop-i-preserved-goal {𝓁}
+lower-loop-i-preserved g known =
+    let it = known.loop-i.i-iterator in
+    let (old_is, new_is, _) = subst (λ r. YieldsFirstMut it r known.borrow-next-2.new) known.in-Some-next.is known.next-2.ensures.value.lower in
+    one_more (λ i. i - 1) (λ x. 1 ≤ x) it.rest known.borrow-next-2.new.rest known.into_iter.result.rest known.in-Some-next.field-0 (old_is, new_is) known.end-i known.loop-i.invariant
+
+pub lower-loop-block-preserved {𝓁} : lower-loop-block-preserved-goal {𝓁}
+lower-loop-block-preserved g known =
+    let it = known.loop-block.block-iterator in
+    let (_, halves, _) = subst (λ r. CutsMut it r known.borrow-next.new) known.in-Some.is known.next.ensures.value.lower in
+    let last = known.loop-i.i-iterator in
+    let whole_is : known.into_iter.result.rest ≡ known.in-Some.field-0 = known.into_iter.ensures.value.0 in
+    let ends = subst (λ r. YieldsFirstMut last r known.borrow-next-2.new) known.in-None.is known.next-2.ensures.value.lower in
+    let made = no_more (λ i. i - 1) (λ x. 1 ≤ x) last.rest known.into_iter.result.rest (grind only (ends.0)) (grind only (ends.0, ends.1, known.drop-i-iterator)) known.loop-i.invariant in
+    one_block (λ i. i - 1) (λ x. 1 ≤ x) it.rest known.in-Some.field-0 known.borrow-next.new.rest known.chunks_mut.result.rest it.size halves
+      (subst (λ m. m.new ≡ map (λ i. i - 1) m.old) whole_is made) known.loop-block.invariant
+
+pub lower-returns {𝓁} : lower-returns-goal {𝓁}
+lower-returns g known ok =
+    let at = known.args.at in
+    let list = known.args.loose.old in
+    let m = known.if-eq.loose in
+    let first = known.partition_point-first.result in
+    let (end, up) = known.requires in
+    let slice : known.deref.result.now ≡ list = grind only (known.deref.ensures.value) in
+    let slice2 : known.deref-2.result.now ≡ list = grind only (known.deref-2.ensures.value) in
+    let slice3 : known.deref_mut.result.old ≡ m = grind only (known.deref_mut.ensures.before) in
+    let in_list : first ≤ length list = subst (λ l. first ≤ length l) slice known.partition_point-first.ensures.in_bounds in
+    let cut : SplitsAt (λ i. ltb i at) list first = subst (λ l. SplitsAt (λ i. ltb i at) l first) slice
+          (known.partition_point-first.ensures.splits (λ i. ltb i at)
+            (λ f x r after path gives. gives.lower.self-returns ∙ ap (λ f. ltb x.now f.at.now) (steady _ _ (λ _ _ _ _ made. made.lower.end-value) f path))
+            (subst (IsPartitioned (λ i. ltb i at)) (sym slice) (cut_at 0 end list at up))) in
+    let without : Without list m at first = elim known.if-eq.branch [
+          | inl way ↦ inl (grind (known.eq.ensures.value, way.if-eq.is, known.get.ensures.value, slice2), way.loose-is ∙ way.remove.ensures.rest)
+          | inr way ↦ inr ((λ there. grind (known.eq.ensures.value, way.if-eq.is, known.get.ensures.value, slice2, there, get_less list first at there)), way.loose-is) ] in
+    let (in_m, some, lowered_is) = after_out end list m at first up cut in_list without in
+    let fits : first ≤ length known.deref_mut.result.old = subst (λ l. first ≤ length l) (sym slice3) in_m in
+    let (part_is, new_is) = lent known.deref_mut.result known.unwrap_or_default.result first known.get_mut.result fits known.get_mut.ensures.value known.unwrap_or_default.ensures.value in
+    let (_, rest_is, _, _) = known.chunks_mut.ensures.value in
+    let last = known.loop-block.block-iterator in
+    let (none, kept, _, _) = subst (λ r. CutsMut last r known.borrow-next.new) known.in-None-next.is known.next.ensures.value.lower in
+    let made = no_more (λ i. i - 1) (λ x. 1 ≤ x) last.rest known.chunks_mut.result.rest none kept known.loop-block.invariant in
+    sym known.deref_mut.ensures.after ∙ new_is
+    ∙ ap (λ l. take first known.deref_mut.result.old ++ l) (known.end-value-2 ∙ sym (ap (λ m. m.new) rest_is) ∙ made ∙ ap (λ m. map (λ i. i - 1) m.old) rest_is ∙ ap (map (λ i. i - 1)) part_is)
+    ∙ ap (λ l. take first l ++ map (λ i. i - 1) (drop first l)) slice3
+    ∙ lowered_is
