@@ -524,6 +524,10 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     gives the value of `E`, as for the constant. The two are different only in their address: a `static` has one, and a constant can have more. So the rule refuses a Rust file that has `ptr`, `addr_of`, `as_ptr`, a raw pointer or another
     name of `STATIC_PLACES`, or `&N` alone. `&N[..]`, `N.get(i)` and a row that they give, also as a `&'static [f64]`, are permitted: the two texts then give a slice with the same values. This says nothing about its address. `consts` names each `static` of the file.
 236. A name of capital letters and digits, such as `D1`, is not a constant where the file has a `struct` with this name and no constant with it. It stays a name, so the two texts must have the same one.
+237. A closure of rule 100 can change what it captures: `let mut c = |..| { E };`. Then each of its first parameters in the head is `v: &mut A`, and each call gives `&mut v`. `v` has one of two forms. It is a parameter
+    `mut v: impl FnMut(..)` of the function, `A` is `impl FnMut(..)`, and `E` only calls `v`. Or `v` has the one binding `let mut v = std::mem::replace(o, w).into_iter().peekable();` in a block that has the closure in it, where
+    `o: &mut Vec<X>` is a parameter that nothing else binds. Then `A` is `Peekable<IntoIter<X>>`, and `E` only has `v.next_if(..)`. The closure captures a reference to `v`, so a call reads and changes `v` itself, as the
+    function does. No other text has the name `v` from the closure to the end of the statement with its last call. (Rust refuses such a use too: the closure has the only reference.)
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -2516,6 +2520,8 @@ def agree(unit, file, rust_file, name, a, b, used):
             continue  # Rule 130 has the only form that is possible.
         if unit.generic and not x and n.split("::")[0] == "Vec" and y == f"std::vec::{n}":
             continue  # The `Vec` of Rust that no import names is this one.
+        if unit.generic and not x and (n, y) in (("Peekable", "core::iter::Peekable"), ("IntoIter", "std::vec::IntoIter")):
+            continue  # Rust has the name only in a head of `lifted`, and rule 237 has the only form that is possible.
         if not x and (n, y) == ("FloatCast::cast", "core::num::casts::FloatCast::cast"):
             continue  # Rule 20 has the only form that is possible.
         if unit.generic and not x and (n, y) == ("FloatCast", "core::num::casts::FloatCast"):
@@ -8178,8 +8184,9 @@ def lift(unit, file, outer, name, head):
     count = len(g.params) - len(own)
     need(count >= 0 and not g.patterns, "the head has other parameters")
     caught, given = g.params[:count], g.params[count:]
-    values = [x for x in caught if x[0] not in [p for p, _ in f.params]]  # rule 190
-    need(all(x in f.params or x in values for x in caught), "the head has a first parameter that `outer` does not have with that type")
+    lent = [x for x in caught if x not in f.params and x[1][:2] == toks("&mut")]  # rule 237
+    values = [x for x in caught if x not in lent and x[0] not in [p for p, _ in f.params]]  # rule 190
+    need(all(x in f.params or x in values or x in lent for x in caught), "the head has a first parameter that `outer` does not have with that type")
     generic, objects = {x[0]: x for x in g.where}, []
     for n, (x, (p, t)) in enumerate(zip(own, given)):
         need(x[0] == p, "the names of the parameters are not the same")
@@ -8203,6 +8210,9 @@ def lift(unit, file, outer, name, head):
         counts = t == [word("usize")] and ts[lets[0] + 4 : lets[0] + 9] == toks(".len();") and bound_times(f, s) == 1 and any(p == s and starts(a, 0, "&[") for p, a in f.params)
         need(counts or not {x[1] for x in t} & {"f32", *(n[1] for n in ZEROS)} - {"bool"}, f"no type in the text decides the numbers in `{v[1]}`")
         kept.append(lets[0])
+    if lent:
+        need(lent == caught and ts[k + 1] == word("mut"), "it is not `let mut`, or not each first parameter is a value that it changes")
+        kept += lent_lets(ts, (hi - len(f.body) - 1, k, e), f, lent, body, need)
     names, inner = {p for p, _ in caught}, {x[0] for x in own} | {t for x in bindings(body) for t in x if t[0] == "id"}
     start = hi - len(f.body) - 1
     local = {t for a, b in binding_spans(ts[start:hi]) for t in ts[start + a : start + b] if t[0] == "id" and not k < start + a < e} | {p for p, _ in f.params}
@@ -8212,6 +8222,11 @@ def lift(unit, file, outer, name, head):
     need(names <= reads and not names & inner, "a first parameter is not a value that it reads")
     calls_ = [i for i in range(lo, hi) if ts[i] == me and not k < i < c]
     need(all(i > e and ts[i + 1] == P["("] and ts[i - 1] not in (P["."], P["::"]) for i in calls_), "it has a use that is not a call after its `let`")
+    if lent and calls_:  # rule 237
+        stop = e
+        while stop <= calls_[-1] or ts[stop - 1] not in (P[";"], P["}"]) and ts[stop] != P["}"]:
+            stop = end(ts, stop) if ts[stop] in CLOSE else stop + 1
+        need(not any(ts[i] in names and ts[i - 1] not in (P["."], P["::"]) for i in range(e, stop)), "`outer` uses a value that it changes, before its last call")
     closures = [i for i in range(start, hi) if ts[i] == BAR and not has_operand(ts, i) and BAR in ts[i + 1 : hi]]
     for i, j in [(start + a, start + b) for a, b in binding_spans(ts[start:hi])] + [(i, ts.index(BAR, i + 1)) for i in closures]:
         if not names & set(ts[i:j]) or k < i < e or i in kept:
@@ -8233,7 +8248,7 @@ def lift(unit, file, outer, name, head):
             j = end(ts, j) if ts[j] in CLOSE else j + 1
         parts = [j for j in parts if j < stop]
         need(len(parts) == len(own), "a call has another number of arguments")
-        cut += [(at[i + 2][0], at[i + 2][0], "".join(f"{p[1]}, " for p, _ in caught))]
+        cut += [(at[i + 2][0], at[i + 2][0], "".join(f"{'&mut ' if lent else ''}{p[1]}, " for p, _ in caught))]
         for n in objects:
             named = ts[parts[n] + 1][0] == "id" and ts[parts[n] + 1] not in KEYWORDS and ts[parts[n] + 2] in (P[","], P[")"])  # rule 190
             need(ts[parts[n]] == P["&"] and (ts[parts[n] + 1] == BAR or named and starts(given[n][1], 0, "impl")), "a call does not give it `&|..| ..`")
@@ -8250,6 +8265,26 @@ def lift(unit, file, outer, name, head):
     for a, b, new in sorted(cut):  # The parts do not overlap.
         made, last = made + text[last:a] + new, b
     return text[: at[lo][0]] + made + text[last : at[hi - 1][1]] + f"\n{head} {body_text}\n" + text[at[hi - 1][1] :]
+
+
+def lent_lets(ts, places, f, lent, body, need):  # rule 237
+    """The places of the `let` of the values that a closure changes. `places` has the start of the body of `f`, and the start and the end of the closure."""
+    (start, k, e), found = places, []
+    for v, t in lent:
+        after = [i + 1 for i, x in enumerate(body) if x == v and ts_at(body, i - 1) not in (P["."], P["::"])]
+        need(bound_times(f, v) == 1, f"`{v[1]}` has more than one binding")
+        if (v, [word("mut"), *t[2:]]) in f.params:
+            need(starts(t, 2, "impl FnMut(") and all(ts_at(body, i) == P["("] for i in after), f"it does not only call `{v[1]}`")
+            continue
+        lets = [i for i in range(start, k) if starts(ts, i, f"let mut {v[1]} = std::mem::replace(")]
+        need(len(lets) == 1 and starts(ts, lets[0] + 13, ").into_iter().peekable();") and block_end(ts, lets[0]) > e, f"`{v[1]}` is not a list that it takes from the front")
+        o, comma, w = ts[lets[0] + 10 : lets[0] + 13]
+        need(o[0] == w[0] == "id" and comma == P[","] and bound_times(f, o) == 1, f"the list of `{v[1]}` is not known")
+        lists = [single(x) for p, x in f.params if p == o and starts(x, 0, "&mut Vec<")]
+        need(lists and single(t) == [*toks("&mut Peekable<IntoIter<"), *lists[0][4:], ("p", ">")], f"the type of `{v[1]}` is not that of the items of `{o[1]}`")
+        need(all(starts(body, i, ".next_if(") for i in after), f"it does not only have `{v[1]}.next_if(..)`")
+        found.append(lets[0])
+    return found
 
 
 def by_size(text, name):
@@ -15208,6 +15243,112 @@ CAPITAL_WRONG = (
     (236, "dual", "const K2", "const D1: f64 = 1.0; const K2", "D1"),  # The name can be the constant or the `struct`.
     (236, "lib", "const K2", "const D1: Real = 1.0; const K2", "D1"),
 )
+TAKEN_RUST = """
+pub fn merge<T: Copy>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>, mut compared: impl FnMut()) {
+    let room = Vec::with_capacity(more.len());
+    let mut had = std::mem::replace(out, room).into_iter().peekable();
+    let mut next = |on: &dyn Fn(usize) -> bool| {
+        compared();
+        had.next_if(|&(span, _)| on(span))
+    };
+    for (span, u) in more {
+        while let Some(before) = next(&|on| on < span) { out.push(before); }
+        while let Some((_, x)) = next(&|on| on == span) { out.push((span, x)); }
+        out.push((span, u));
+    }
+    out.extend(had);
+}
+"""
+TAKEN_RATTLE = """
+#[total]
+pub fn merge<T: Copy>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>, mut compared: impl FnMut() + Unconditional + Drop) {
+    let room = Vec::with_capacity(more.len());
+    let mut had = std::mem::replace(out, room).into_iter().peekable();
+    for (span, u) in more {
+        while let Some(before) = next(&mut had, &mut compared, |on| on < span) { out.push(before); }
+        while let Some((_, x)) = next(&mut had, &mut compared, |on| on == span) { out.push((span, x)); }
+        out.push((span, u));
+    }
+    out.extend(had);
+}
+#[total]
+fn next<T: Copy, C: FnMut() + Unconditional + Drop, F: Fn(usize) -> bool + Unconditional + Drop>(
+    had: &mut Peekable<IntoIter<(usize, T)>>, compared: &mut C, on: F,
+) -> Option<(usize, T)> {
+    compared();
+    had.next_if(|&(span, _)| on(span))
+}
+"""
+TAKEN_HEAD = "fn next<T: Copy, C: FnMut(), F: Fn(usize) -> bool>(had: &mut Peekable<IntoIter<(usize, T)>>, compared: &mut C, on: F) -> Option<(usize, T)>"
+TAKEN = Unit(
+    name="taken",
+    generic=True,
+    rust={"over": "crates/scx-nurbs-surface/src/over.rs"},
+    rattle={"lib": "proofs/taken/src/lib.rt"},
+    functions={("lib", "merge"): "over", ("lib", "next"): "over"},
+    lifted={("over", "merge", "next"): TAKEN_HEAD},
+    imports={"over": {}},
+    fixed={},
+    heads={"lib": "use std::iter::Peekable; use std::marker::Unconditional; use std::vec::IntoIter;"},
+    text={"over": TAKEN_RUST, "lib": "use std::iter::Peekable;\nuse std::marker::Unconditional;\nuse std::vec::IntoIter;\n" + TAKEN_RATTLE},
+)
+TAKEN_FINE = (
+    (237, "*", ("on < span", "on <= span")),
+    (237, "*", ("compared();", "compared(); compared();")),
+    (237, "*", (".into_iter().peekable();", ".into_iter().peekable(); had.peek();")),  # A use before the closure.
+    (237, "*", ("out.extend(had);", "had.peek(); out.extend(had);")),  # And after its last call.
+)
+TAKEN_WRONG = (
+    (237, "lib", "on < span", "on <= span", "merge (over): the bodies"),
+    (237, "lib", "compared();", "", "next (over): the bodies"),
+    (237, "over", "compared();", "", "a first parameter is not a value that it reads"),
+    (237, "over", "|&(span, _)| on(span)", "|&(span, _)| !on(span)", "next (over): the bodies"),
+    (237, "lib", "next(&mut had, &mut compared, |on| on < span)", "next(&mut compared, &mut had, |on| on < span)", "merge (over): the bodies"),
+    (237, "lib", "next(&mut had, &mut compared, |on| on < span)", "next(&mut more, &mut compared, |on| on < span)", "merge (over): the bodies"),
+    (237, "over", "let mut next", "let next", "it is not `let mut`"),
+    (237, "over", "had.next_if(|&(span, _)| on(span))", "had.next()", "next_if"),
+    (237, "over", "had.next_if(|&(span, _)| on(span))", "had = more.into_iter().peekable(); had.next_if(|&(span, _)| on(span))", "next_if"),
+    (237, "over", "compared();", "let c = &mut compared; compared();", "it does not only call `compared`"),
+    (237, "over", "for (span, u) in more {", "for (span, u) in more { had.peek();", "uses a value that it changes"),
+    (237, "over", "for (span, u) in more {", "had.peek(); for (span, u) in more {", "uses a value that it changes"),
+    (237, "over", "out.push((span, u));", "compared(); out.push((span, u));", "uses a value that it changes"),
+    (237, "over", "for (span, u) in more {", "let mut had = Vec::new().into_iter().peekable(); for (span, u) in more {", "`had` has more than one binding"),
+    (237, "over", "for (span, u) in more {", "let compared = || (); for (span, u) in more {", "`compared` has more than one binding"),
+    (237, "over", ".into_iter().peekable();", ".into_iter().skip(1).peekable();", "is not a list that it takes from the front"),
+    (237, "over", "std::mem::replace(out, room)", "std::mem::replace(room, out)", "the type of `had`"),
+    (237, "over", "std::mem::replace(out, room)", "std::mem::replace(out, 1)", "the list of `had` is not known"),
+    (237, "over", "let mut had = std::mem::replace(out, room).into_iter().peekable();", "{ let mut had = std::mem::replace(out, room).into_iter().peekable(); }", "is not a list that it takes from the front"),
+    (237, "over", "let room = Vec::with_capacity(more.len());", "let room = Vec::with_capacity(more.len()); let out = &mut vec![(1, 2)];", "the list of `had` is not known"),
+    (237, "over", "out: &mut Vec<(usize, T)>", "out: &mut Vec<(u32, T)>", "the type of `had`"),
+    (237, "over", "mut compared: impl FnMut()", "mut compared: impl FnMut() -> bool", "`compared` is not a list"),
+    (237, "over", "for (span, u) in more {", "let far = more.next(); for (span, u) in more {", "it has a use that is not a call"),
+    (237, "lib", "use std::vec::IntoIter;", "use core::array::IntoIter;", "`IntoIter` is nothing in Rust"),
+    (237, "lib", "use std::iter::Peekable;", "use std::iter::Fuse as Peekable;", "Peekable"),
+    (237, "over", "on: &dyn Fn(usize) -> bool", "on: &dyn Fn(u32) -> bool", "the type of `on`"),
+)
+
+
+def lent_heads():
+    """The head of the closure in `units.py` is not one that rule 237 has: the answer for each text."""
+    made = (
+        ("compared: &mut C", "compared: &mut C, more: Vec<(usize, T)>", "compared();", "compared(); more.len();", "not each first parameter is a value that it changes"),
+        (TAKEN_HEAD, TAKEN_HEAD.replace(" C: FnMut(),", "").replace("&mut C", "&mut impl Fn()"), "mut compared: impl FnMut()", "mut compared: impl Fn()", "it does not only call `compared`"),
+        ("compared: &mut C", "compared: C", "", "", "the head has a first parameter that `outer` does not have with that type"),
+        ("had: &mut Peekable<IntoIter<(usize, T)>>", "had: &mut IntoIter<(usize, T)>", "", "", "the type of `had` is not that of the items of `out`"),
+        ("had: &mut Peekable<IntoIter<(usize, T)>>, compared: &mut C", "compared: &mut C", "", "", "it reads had"),
+        (") -> Option<(usize, T)>", ") -> Option<(u32, T)>", "", "", "next (over)"),
+    )
+    good = []
+    for head, other, old, new, why in made:
+        assert TAKEN_HEAD.count(head) == 1 and (not old or TAKEN_RUST.count(old) == 1)
+        try:
+            compare(dataclasses.replace(TAKEN.changed("over", TAKEN_RUST.replace(old, new) if old else TAKEN_RUST), lifted={("over", "merge", "next"): TAKEN_HEAD.replace(head, other)}))
+            good.append(False)
+        except Differs as e:
+            good.append(why in str(e))
+    return good
+
+
 SQUARED_RUST = """
 use scx_num::binomial::binomials;
 pub struct Grid { n: usize, c: Vec<f64> }
@@ -15304,6 +15445,7 @@ def examples():
         ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
         ("235", STANDING, STANDING_FINE, STANDING_WRONG),
         ("236", CAPITAL, CAPITAL_FINE, CAPITAL_WRONG),
+        ("237", TAKEN, TAKEN_FINE, TAKEN_WRONG),
         ("144, with a function of `ONLY_ITS_NUMBER`", SQUARED, SQUARED_FINE, SQUARED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]
@@ -15336,6 +15478,8 @@ def examples():
     print(f"self-test of `no_overflow`: {len(laws)} questions, {laws.count(False)} errors")
     methods_ += of_units()
     print(f"self-test of the texts in `units.py` for the rules 184 to 189: 4 questions, {methods_[-4:].count(False)} errors")
+    methods_ += (heads := lent_heads())
+    print(f"self-test of the heads of rule 237: {len(heads)} texts, {heads.count(False)} errors")
     methods_ += only_known()
     print(f"self-test of `replaced/known.py`: 14 texts, {methods_[-14:].count(False)} errors")
     seen = modules_seen({f"crates/{p}.rs": x for p, x in SEEN.items()})
