@@ -13,6 +13,9 @@
 
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
+use std::iter::Peekable;
+use std::marker::Unconditional;
+use std::vec::IntoIter;
 
 use basis_over::{about, basis_at, join, moved, tensor};
 use extents::Extent2d;
@@ -33,6 +36,7 @@ const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 pub fn pieces<level l, T: Ranged<l>>(kv: &KnotVector, u: T, side: Approach) -> Option<Vec<(usize, T)>>
 where l >= 1, logic l,
     ensures { specs.PiecesOf T-Ranged.has_ends T-Ranged.clips kv.now.degree kv.now.knots kv.now.domain u side result }
+    ensures ordered { specs.EachOnce result }
 {
     let (lo, hi) = u.ends();
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
@@ -589,25 +593,66 @@ where l >= 1, logic l,
     (T::lift(to) + (t - T::lift(from))).clip(to, to)
 }
 
-/// The pieces `more` added to `out`, one that touches a piece on the same span joined to it: a
-/// range read twice, a rounding apart, is evaluated once.
+/// The pieces `more` merged into `out`, both in the order of their spans ([`pieces`]), one that
+/// touches a piece on the same span joined to it: a range read twice, a rounding apart, is
+/// evaluated once. One walk along both, as `more` has a span once and `out` as often as lists were
+/// merged into it: a dense direction has as many pieces as spans.
 #[total]
 fn add<level l, T: Ranged<l>>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>)
 where l >= 1, logic l,
+    requires { specs.InTurn out.old }
+    requires { specs.OnceEach more }
     ensures { specs.Adds T-Ranged.has_ends T-Ranged.joined out.old more out.new }
+    ensures ordered { specs.InTurn out.new }
+    ensures apart { specs.StaysApart T-Ranged.has_ends T-Ranged.joined out.old more out.new }
 {
-    for (span, u) in more {
-        let (lo, hi) = u.ends();
-        let touching = out.iter().position(|(on, x)| {
-            let (from, to) = x.ends();
-            *on == span && from <= hi && lo <= to
-        });
-        match touching {
-            Some(k) => {
-                let (_, x) = &mut out[k];
-                *x = x.join(u);
-            }
-            None => out.push((span, u)),
-        }
+    merge(out, more, || ());
+}
+
+/// [`add`], with a call of `compared` for each comparison of spans.
+#[total]
+fn merge<level l, T: Ranged<l>>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>, mut compared: impl FnMut() + Unconditional + Drop)
+where l >= 1, logic l,
+    requires { specs.InTurn out.old }
+    requires { specs.OnceEach more }
+    ensures { specs.Adds T-Ranged.has_ends T-Ranged.joined out.old more out.new }
+    ensures ordered { specs.InTurn out.new }
+    ensures apart { specs.StaysApart T-Ranged.has_ends T-Ranged.joined out.old more out.new }
+{
+    if out.is_empty() {
+        *out = more;
+        return;
     }
+    let room = Vec::with_capacity(out.len() + more.len());
+    let mut had = std::mem::replace(out, room).into_iter().peekable();
+    for (span, mut u) in more {
+        'less: while let Some(before) = next(&mut had, &mut compared, |on| on < span) {
+            out.push(before);
+        }
+        'same: while let Some((_, x)) = next(&mut had, &mut compared, |on| on == span) {
+            let ((from, to), (lo, hi)) = (x.ends(), u.ends());
+            if from <= hi && lo <= to {
+                u = u.join(x);
+            } else {
+                out.push((span, x));
+            }
+        }
+        out.push((span, u));
+    }
+    out.extend(had);
+}
+
+/// The closure `next` of `merge`: the first piece of `had` that is not taken yet, if `on` holds of its span. The Rust closure
+/// has the parameter `&dyn Fn(usize) -> bool`. A `dyn Fn` has no contract, thus this is a function with a type for `on`.
+#[total]
+fn next<level l, T: Ranged<l>, C: FnMut() + Unconditional + Drop, F: Fn(usize) -> bool + Unconditional + Drop>(
+    had: &mut Peekable<IntoIter<(usize, T)>>,
+    compared: &mut C,
+    on: F,
+) -> Option<(usize, T)>
+where l >= 1, logic l,
+    ensures { specs.TakesFirst (λ i is. F-Fn.post on i is) had.old result had.new }
+{
+    compared();
+    had.next_if(|&(span, _)| on(span))
 }

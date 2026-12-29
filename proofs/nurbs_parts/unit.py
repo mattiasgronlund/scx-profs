@@ -3,7 +3,7 @@
 from units import Unit
 
 OVER = (
-    "add", "at_value", "pieces", "NurbsSurface::origin", "NurbsSurface::over_pieces", "NurbsSurface::parts", "NurbsSurface::piece_less",
+    "add", "at_value", "merge", "pieces", "NurbsSurface::origin", "NurbsSurface::over_pieces", "NurbsSurface::parts", "NurbsSurface::piece_less",
     "NurbsSurface::point_less", "NurbsSurface::point_over", "NurbsSurface::point_piece",
 )
 SURFACE = ("copies_met", "degree", "domain", "home", "home_by", "knot_vector", "param_domain", "period", "period_meets_knots", "points", "turns_to", "weighted_points", "weights")
