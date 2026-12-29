@@ -76,6 +76,8 @@ UNIT = Unit(
     },
     complete=("point_set",),
     not_proved=(
+        "that no point is a vertex of `convex_hull` two times, and thus that a hull of finite points has not more vertices than points."
+        " The contract gives less than twice as many vertices as points",
         "the order of the passes of `convex_hull` if a coordinate is a NaN: the bits of a NaN are open, and thus its place in `total_cmp`."
         " No public function gives it such a point: `tighten` takes only the points with two finite coordinates",
         "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",
