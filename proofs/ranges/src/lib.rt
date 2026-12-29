@@ -29,6 +29,8 @@ const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 const MAX: Real = MaybeNan::new(f64::MAX);
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+const HALF: Real = 0.5;
+const MILLIONTH: Real = 1e-6;
 const TWO: Real = 2.0;
 const FOUR: Real = 4.0;
 const SIXTEEN: Real = 16.0;
@@ -696,11 +698,36 @@ impl Extent1d {
             return Ok(out);
         }
 
+        let turn = period.abs();
+        // A turn or more, by the exact length between its ends, holds a copy of every value: the
+        // places of its ends do not say so. So does a turn as it is stored: one end is the other a
+        // turn on, rounded, and what the rounding took is little beside a turn. The size of the ends
+        // alone tells nothing: one just short of a turn leaves a gap. One turn told as closed is
+        // split at its seam below.
+        let (length, rest) = two_sum(other.max, -other.min);
+        let stored = (other.min + turn == other.max || other.max - turn == other.min)
+            && turn - length <= MILLIONTH * turn;
+        let whole = length > turn || length == turn && rest >= 0.0 || stored;
+        // (at a period of about the zero, a point is told as closed too: below, all of `self` is
+        // the answer, cut at the point's place where it is split)
+        let closed = other.is_closed(turn) && turn > EFF_ZERO && other.length() > HALF * turn;
+        let longer = self.length() > turn && !self.is_closed(turn);
+        if whole && !other.is_closed(turn) || closed && longer {
+            out.push(*self);
+            return Ok(out);
+        }
+
+        let period = self.turning(period);
         let (lo, hi) = ordered(self.min, self.min + period);
         let this_min = self.min;
         let this_max = self.max;
-        let mut other_min = wrap(lo, hi, period.abs(), other.min);
-        let mut other_max = wrap(lo, hi, period.abs(), other.max);
+        let mut other_min = wrap(lo, hi, turn, other.min);
+        // (the ends of a whole turn are one place, also where they round apart)
+        let mut other_max = if closed {
+            other_min
+        } else {
+            wrap(lo, hi, turn, other.max)
+        };
         // a piece of the answer: `None` where a non-finite `period` left an end non-finite
         let piece = |a: Real, b: Real| -> Result<Self>
             ensures { specs.IsPiece a b result }
@@ -728,6 +755,8 @@ impl Extent1d {
             }
         } else if other_min > other_max + EFF_ZERO {
             let this_closed = self.is_closed(period);
+            // `other` ends a period on, which a longer interval goes past
+            let end = if longer { other_max + turn } else { this_max };
             if this_closed && !dont_cross {
                 out.push(*other);
             } else {
@@ -744,7 +773,7 @@ impl Extent1d {
                         other_min = this_max;
                     }
                     if !(this_closed && are_same(this_max, other_min)) {
-                        out.push(piece(this_min.max(other_min), this_max)?);
+                        out.push(piece(this_min.max(other_min), this_max.min(end))?);
                     }
                 }
             }
