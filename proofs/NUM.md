@@ -109,22 +109,28 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   `Fit::Rigid` does not keep each distance for very small sets: corners of size 1e-10 give `Rigid` for a mirror and for a scale of 5.
 - `union_find`: `join` joins nothing if a root is outside the slice. "changes no set and no root" (`root`) is false on a cycle.
 - `Extent3d::max_distance_squared` is the square of the diagonal of the union, not "the largest squared distance": 2.0 for 1.25. It is an upper bound.
-- `Extent1d::periodic_wrap`: SCX #997 repaired the result outside the interval for a value of about 2^52 periods or more. Still wrong: a value that the first pass brings into the
-  interval can be at another place (`near_place_lost`). For [-0.7, 0.7] and 140737582803238.6, which is 2^46.5 periods out, the result is 0.1875, but the exact place is 0.2027.
-  For [-0.9, 0.9] and 2251804481914228.5, the error is 14 % of a period. The result is NaN if the length overflows.
+- `Extent1d::periodic_wrap`: SCX #997 and #1915 repaired the result, and both are on `main`. Each place is whole periods from the value, up to about 3e-12 and roundings at the size
+  of the ends (`wrapped_everywhere`). The result is NaN if the length overflows, and an infinity if the length of the periods overflows. The doc comment says this.
 - `Extent3d::sphere_bound`: the sphere can fail to hold the box. [1+e, 1+2e]^3 with e = 2^-52 gives the radius 0 at the upper corner, and
   [0, 1e-170]^3 gives the radius 0.
 - `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
   `scx-algo/src/hash_table.rs` calls it with a point and its voxel.
   `Extent2d` has the correct test. `Extent3d::contains_point` gives `true` for (NaN, NaN, NaN), and for each point with a NaN tolerance.
-- `Extent1d::intersect_periodic` loses common values, also for small numbers: [0, 1] and [-0.5, 3.6] with the period 2 give no interval, but [0, 1] is common.
-  [0, 1] and [0.5, 2.5] with the period 1 give only [0.5, 0.5]. It loses values if `other` is longer than the period, or if `self` is ([0, 3] and [0.5, 1],
-  period 2, gives no [2.5, 3]). Only tests call it.
-- `Extent1d::contains_periodic_value`: it can hold a value that is outside, because it counts the rounded length of `[min, min + period]` (`period_not_length`). For [1023.1, 1023.6],
-  the period 1, the tolerance 1e-9 and the value -998976.3999999432, the result is `contained: true`, but the value is 5.7e-8 outside. Also, 1e17 with the period 2 is not in [0, 1], but the exact 0 is. `scx-blend` and `scx-surface` call it through `Extent2d::contains_periodic_point`. `scx-boolean` and `scx-local` call it with angles, where this cannot
-  occur. For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
-  wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. No clause says what `contained: false` means, and the contract
-  of `are_disjoint_periodic` is only the formula of the code.
+- `Extent1d::intersect_periodic`: if `self` is longer than the period, only its first period counts: [0, 3] and [0.5, 1] with the period 2 give no [2.5, 3]. The doc comment says this.
+  Three answers are wrong on `main` `9628029190`, each for extreme numbers. The Rust code gives them too.
+  [0, 0.25] and [-1e20, -1e20] with the period 1 give [-1e20, -1e20], which is far outside `self` (`count_necessary`).
+  [1e20, 1e20] and [0, 1] with the period -1 give [0, 0], but `self` with the period 1 (`lost_period`).
+  [0, 1] and [0, 2e-12] with the period 1e-12 give only [0, 2e-12], but `other` is two periods long (`small_period`).
+  Proved: a second interval of a period or more gives all of `self` (`covers_all`), the sign of the period has no effect (`sign_free`), and each part is in `self` up to 1e-12 and
+  roundings (`within_for`). Each law has conditions on the sizes. Not proved: that a part is whole periods from `other`, and that no common value is lost for a shorter `other`.
+- `Extent1d::contains_periodic_value`: SCX #1915 repaired it, and it is on `main`. `answer_true` and `answer_false` give the two answers on exact numbers, with an error of 16 units of
+  2^-53 at the size of the ends and the tolerance. The ends, the period and the tolerance are at most 2^990 in sum. `answer_true` has no other condition. For a place that is not beside a
+  limit, `answer_false` needs a period of at least 1.6e-11, a value and sizes of at most 2^43 periods, and a value of at most 2^998. `missed_examples` has values that the function misses
+  outside these conditions. `sign_free` proves that the sign of the period has no effect.
+  One answer is wrong near the largest double, on `main` too (`large_missed`): [-2^1023, 0], the value 2^1023, the period 1.5 * 2^1023 and the tolerance 1e-9 give `contained: false`, but
+  one period brings the value to the middle of the interval. `scx-boolean` and `scx-local` call it with angles, where this cannot occur.
+  For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
+  wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. The contract of `are_disjoint_periodic` is only the formula of the code.
 - `ParamDomain::negated`: "exact" is false by a rounding (the end is a rounded sum). `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
   extreme periods.
 - `Extent1d::snap_value` gives 5 for [0, 1], v = 5 and a tolerance that is negative or NaN, and with a tolerance above half of the length it can take the farther end.
@@ -279,8 +285,8 @@ The check: try to prove the contract for a wrong implementation. The main laws o
   and `y`, where `L` is a lower limit of the distance from the origin. `atan` is at most `2^-46` wider than its argument. `acos_s` and `sin_cos_s` for `Ivl` in `trig` had this too and are repaired: inside the range the ends are
   those that `wide` makes from the two function values, finite and from -1 to 4 or from -1 to 2 (`ArcLimits`, `QuarterLimits`). So is `exact_radius_nearest` in `arcs2d`, where the tries were not connected to the code.
 - Only the safe direction is proved: `can_meet_ray` accepts always `true`, and `separation_lower` accepts always 0 (`extents`).
-- `wrap` (`ranges`): `outside_placed` fixes the place for a value that the first pass leaves outside. For each other value, the contract has only the formula of the code and the laws
-  `wrapped_lands` (at most 2^50 periods) and `wrapped_anywhere`, which permits another place in the interval, because the exact place is false there.
+- `wrap` (`ranges`): `wrapped_everywhere` fixes the place for each finite value, with no limit on the number of periods. No law says that the parts of `intersect_periodic` are whole periods from
+  the second interval.
 - The source of the first group was `errors`. `fits` and `try_filled` name the size of `T` now; `try_reserve_total` does not.
 
 ## Functions with no proof that they end
@@ -294,6 +300,11 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 
 ## Open parts
 
+- `NurbsSurface::parts`, `point_over` and `point_less` of `scx-nurbs-surface` (crates `nurbs_parts`, `nurbs_parts_jets`, `basis_over` and `knots`): proved for intervals, `Jet2` and `D1<Ivl>`, with no
+  limit of size, for the text of SCX #2340. A piece holds the place of `home` for each double of the range, and each exact copy that is not within a rounding of an end of the domain
+  (`parts_hold` in `Final.antt`; `copy_lost` is a lost copy at an end). `point_over` holds the surface at these places, or it is the whole line (`point_over_doubles`, `point_over_reals`). On `main` before
+  #2340, `parts` can miss a place in three ways: on a span shorter than the rounding of `home`, for a range from the last knot, and for a range that ends between the last knot and the rounded `a + p`.
+  Open: that the derivatives of the rules are the limit derivatives of the spline, and that `point_over` for `f64` has the bits of `point`.
 - `Vec2::is_zero` and `Vec3::is_zero` (`vectors`): the answer agrees with the exact length against `|tol|`, with a relative margin of 7/4 (plane) and 9/4 (space) of 2^-53, for
   2^-500 <= |tol| <= 2^510. A true answer gives finite components for each `tol`. There is no law outside this range, but examples of wrong answers.
 - `scaled_zero` of a box (`extents`): the result is finite and within 13/4 of 2^-53 (relative) of `1e-12 (1 + M)`, where `M` is the largest size of a coordinate.

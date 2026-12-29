@@ -29,9 +29,15 @@ const NEG_INFINITY: Real = MaybeNan::new(f64::NEG_INFINITY);
 const MAX: Real = MaybeNan::new(f64::MAX);
 const ZERO: Real = 0.0;
 const ONE: Real = 1.0;
+const HALF: Real = 0.5;
+const MILLIONTH: Real = 1e-6;
 const TWO: Real = 2.0;
 const FOUR: Real = 4.0;
+const SIXTEEN: Real = 16.0;
 const EPSILON: Real = MaybeNan::new(f64::EPSILON);
+const SKIP_LENGTH: Real = 1024.0;
+const SKIP_SIZE: Real = 512.0;
+const SKIP_TURNS: Real = 2.5;
 
 pub const EFF_ZERO: Real = 1.0e-12;
 /// `EPS_REL` of `consts.rs`.
@@ -41,13 +47,17 @@ pub const EFF_ZERO_SQRT: Real = 1.0e-6;
 pub const EFF_ZERO_DEG: Real = 1.0e-4;
 pub const BIG_DOUBLE: Real = 1.0e20;
 
-/// `is_finite` and `clamp` of `f64`, which `MaybeNan<f64>` does not have.
+/// `is_finite`, `is_infinite` and `clamp` of `f64`, which `MaybeNan<f64>` does not have.
 pub trait FloatTests: Copy {
     ghost finite_bits: { Self → Bool };
+    ghost infinite_bits: { Self → Bool };
     ghost clamped: { Self → Self → Self → Self };
 
     fn is_finite(self) -> bool
         ensures { result ≡ finite_bits self };
+
+    fn is_infinite(self) -> bool
+        ensures { result ≡ infinite_bits self };
 
     fn clamp(self, min: Self, max: Self) -> Self
         ensures { result ≡ clamped self min max };
@@ -55,12 +65,19 @@ pub trait FloatTests: Copy {
 
 impl FloatTests for Real {
     ghost finite_bits = { specs.finite };
+    ghost infinite_bits = { specs.is_infinite };
     ghost clamped = { specs.clamped };
 
     #[inline]
     #[total]
     fn is_finite(self) -> bool {
         self.abs() < INFINITY
+    }
+
+    #[inline]
+    #[total]
+    fn is_infinite(self) -> bool {
+        self.abs() == INFINITY
     }
 
     /// The Rust function panics when `min <= max` is false. The callers show that it is true.
@@ -692,11 +709,36 @@ impl Extent1d {
             return Ok(out);
         }
 
+        let turn = period.abs();
+        // A turn or more, by the exact length between its ends, holds a copy of every value: the
+        // places of its ends do not say so. So does a turn as it is stored: one end is the other a
+        // turn on, rounded, and what the rounding took is little beside a turn. The size of the ends
+        // alone tells nothing: one just short of a turn leaves a gap. One turn told as closed is
+        // split at its seam below.
+        let (length, rest) = two_sum(other.max, -other.min);
+        let stored = (other.min + turn == other.max || other.max - turn == other.min)
+            && turn - length <= MILLIONTH * turn;
+        let whole = length > turn || length == turn && rest >= 0.0 || stored;
+        // (at a period of about the zero, a point is told as closed too: below, all of `self` is
+        // the answer, cut at the point's place where it is split)
+        let closed = other.is_closed(turn) && turn > EFF_ZERO && other.length() > HALF * turn;
+        let longer = self.length() > turn && !self.is_closed(turn);
+        if whole && !other.is_closed(turn) || closed && longer {
+            out.push(*self);
+            return Ok(out);
+        }
+
+        let period = self.turning(period);
         let (lo, hi) = ordered(self.min, self.min + period);
         let this_min = self.min;
         let this_max = self.max;
-        let mut other_min = wrap(lo, hi, period.abs(), other.min);
-        let mut other_max = wrap(lo, hi, period.abs(), other.max);
+        let mut other_min = wrap(lo, hi, turn, other.min);
+        // (the ends of a whole turn are one place, also where they round apart)
+        let mut other_max = if closed {
+            other_min
+        } else {
+            wrap(lo, hi, turn, other.max)
+        };
         // a piece of the answer: `None` where a non-finite `period` left an end non-finite
         let piece = |a: Real, b: Real| -> Result<Self>
             ensures { specs.IsPiece a b result }
@@ -724,6 +766,8 @@ impl Extent1d {
             }
         } else if other_min > other_max + EFF_ZERO {
             let this_closed = self.is_closed(period);
+            // `other` ends a period on, which a longer interval goes past
+            let end = if longer { other_max + turn } else { this_max };
             if this_closed && !dont_cross {
                 out.push(*other);
             } else {
@@ -740,7 +784,7 @@ impl Extent1d {
                         other_min = this_max;
                     }
                     if !(this_closed && are_same(this_max, other_min)) {
-                        out.push(piece(this_min.max(other_min), this_max)?);
+                        out.push(piece(this_min.max(other_min), this_max.min(end))?);
                     }
                 }
             }
@@ -796,16 +840,32 @@ impl Extent1d {
             };
         }
 
+        let turn = period.abs();
+        let period = self.turning(period);
         let (lo, hi) = ordered(self.min, self.min + period);
         let mut map = v;
         if !(v >= lo - zero && v <= hi + zero) {
-            map = wrap(lo, hi, period.abs(), v);
+            map = wrap(lo, hi, turn, v);
         }
 
-        contained = map > self.min - zero && map < self.max + zero;
-
+        // Within some roundings of a limit, or of the start's limits one period up, the rounded
+        // place does not tell: the exact distances of `v`'s copies do.
+        let sizes = self.min.abs() + self.max.abs() + period.abs() + zero;
+        let near = FOUR * EFF_ZERO + SIXTEEN * EPSILON * sizes;
+        let limits = [self.min - zero, self.max + zero, hi - zero, hi + zero];
+        let close = limits.iter().any(|limit| (map - limit).abs() <= near);
         let mut kept_down = false;
-        if !contained && are_same_to_tol(map, hi, zero) {
+        if close {
+            if let Some(copy) = self.copy_held(v, turn, map, zero) {
+                contained = true;
+                kept_down = copy != map;
+                map = copy;
+            }
+        } else {
+            contained = map > self.min - zero && map < self.max + zero;
+        }
+
+        if !contained && !close && are_same_to_tol(map, hi, zero) {
             // a period down, kept where it lies in the interval; the C++ sets it to the
             // start instead (WR-509, #1518; tangency-labs/smlib#46)
             let down = map - period;
@@ -819,8 +879,6 @@ impl Extent1d {
         let periodic_value =
             if contained && ((v - self.min).abs() < zero || (v - self.max).abs() < zero) {
                 v
-            } else if contained && map > self.max + zero {
-                map - period
             } else {
                 map
             };
@@ -846,6 +904,61 @@ impl Extent1d {
         }
     }
 
+    /// `period` by its size. One that is no more than the zero, is lost in the start, or overflows from it, turns nothing
+    /// and is left as given.
+    #[total]
+    fn turning(&self, period: Real) -> Real
+        ensures { result ≡ specs.turning self.now period }
+    {
+        let turn = period.abs();
+        let width = (self.min + turn) - self.min;
+        if turn > EFF_ZERO && width > EFF_ZERO && width.is_finite() {
+            turn
+        } else {
+            period
+        }
+    }
+
+    #[total]
+    fn copy_held(&self, v: Real, turn: Real, map: Real, tol: Real) -> Option<Real>
+        ensures { result ≡ specs.copy_held self.now v turn map tol }
+    {
+        let (off, lost) = two_sum(v % turn, -(self.min % turn));
+        let (length, short) = two_sum(self.max, -self.min);
+        // how far the copy `k` lies past the start
+        let past = |k: Real| -> (Real, Real)
+            ensures { result ≡ specs.past_start (off.now, lost.now) turn.now k }
+        {
+            let (whole, rest) = two_prod(k, turn);
+            let (at, more) = two_sum(off, whole);
+            (at, more + (lost + rest))
+        };
+        let held = |k: Real| -> bool
+            ensures {
+                result ≡ specs.in_reach (length.now, short.now)
+                    (specs.past_start (past.now.off.now, past.now.lost.now) past.now.turn.now k) tol.now
+            }
+        {
+            let (at, rest) = past(k);
+            // no copy is past a length that overflows
+            at + rest >= -tol && (length.is_infinite() || (at - length) + (rest - short) <= tol)
+        };
+        let own = ((map - self.min - off) / turn).round();
+        let first = (-off / turn).ceil();
+        let k = [own, own - ONE, own + ONE, first, first - ONE, first + ONE]
+            .into_iter()
+            .find(|&k| held(k))?;
+        let (low, high) = (self.min - tol, self.max + tol);
+        // `wrap` can leave its place a little past the limit it was told by
+        if k == own && map >= low && map <= high {
+            return Some(map);
+        }
+        let (at, rest) = past(k);
+        let (place, more) = two_sum(self.min, at);
+        // not `clamp`: that panics for ends out of order
+        Some((place + (more + rest)).max(low).min(high))
+    }
+
     #[total]
     pub fn is_closed(&self, period: Real) -> bool
         ensures { result ≡ specs.closed self.now period }
@@ -861,6 +974,14 @@ impl Extent1d {
         let on = c.dist_to_min < tol || c.dist_to_max < tol;
         (on, c.dist_to_min.min(c.dist_to_max))
     }
+}
+
+// `a * b + c` with one rounding.
+#[total]
+fn fma(a: Real, b: Real, c: Real) -> Real
+    ensures { result ≡ specs.mul_add a b c }
+{
+    a.mul_add(b, c)
 }
 
 #[total]
@@ -883,6 +1004,15 @@ fn wrap(min: Real, max: Real, turn: Real, v: Real) -> Real
     }
     let far = v;
     v = turned_in(min, max, period, v);
+    // The place with one rounding, from the value as it was given. For small sizes it never changes `v`:
+    // `skip_same` in `specs/Skipped.antt`.
+    let short = turn <= SKIP_LENGTH && far.abs() <= SKIP_SIZE && v.abs() <= SKIP_SIZE;
+    if !(short && (v - far).abs() <= SKIP_TURNS * turn) {
+        let place = fma(((v - far) / turn).round(), turn, far);
+        if (v - place).abs() > EFF_ZERO {
+            v = place;
+        }
+    }
     if (v < min - EFF_ZERO || v > max + EFF_ZERO) && v.is_finite() {
         v = residue(min, max, turn, far);
     }

@@ -1,16 +1,30 @@
 -- The float operations of the functions of `extent1d.rs` that know a period, in the order of the code.
-from RattleFloats.Ieee use Float, eq, finite, le, lt
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌+◌, ◌-◌, ◌/◌, abs, neg
-from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from RattleFloats.Ieee use Float, binary64, eq, finite, le, lt, rem, ties_away, toward_positive
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, mul_add, neg, to_whole
+from Rattle.fmath_dd.specs.Model use two_sum
+from Rattle.fmath_split.specs.Model use two_prod_fma
+from Rattle.core.specs.Numbers.F64.Plain use greatest, is_infinite, least
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Invalid, NumError, NumFailure
 from Rattle.ranges.specs.Formulas use
-    common, contains, eff_zero, eff_zero_deg, is_some, same, same_to_tol, spanned, two, wrapped_by, zero
+    common, contains, eff_zero, eff_zero_deg, eff_zero_sqrt, half, is_some, same, one, same_to_tol, spanned, two, wrapped_by, zero
 from Rattle.ranges.types use AtSeam, Extent1d, PeriodicContainment
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleLanguage.Options use find
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use map as option_map
 from std.Path use ◌≡◌
+
+abbrev pub four : Float
+four = lit 4616189618054758400
+
+abbrev pub sixteen : Float
+sixteen = lit 0x4030000000000000
+
+-- `f64::EPSILON`, 2^-52.
+abbrev pub epsilon : Float
+epsilon = lit 4372995238176751616
 
 -- `Inversion::is_success`.
 abbrev pub succeeds : Rattle.ranges.types.Inversion → Bool
@@ -23,6 +37,12 @@ ordered a b = cond (lt b a) (b, a) (a, b)
 -- The length is the period, to the scaled zero. A period of zero does not count.
 abbrev pub closed : Extent1d → Float → Bool
 closed e p = not (eq p zero) && same (e.max - e.min) p
+
+-- The period by its size, if it turns: it is above the zero, and the start moves by it. Any other period stays.
+abbrev pub turning : Extent1d → Float → Float
+turning e p =
+    let width = (e.min + abs p) - e.min in
+    cond (lt eff_zero (abs p) && (lt eff_zero width && finite width)) (abs p) p
 
 -- ---- `contains_periodic_value`
 
@@ -38,6 +58,80 @@ abbrev pub mapped : Extent1d → (m p v : Float) → Float
 mapped e m p v =
     let ends = ordered e.min (e.min + p) in
     cond (le (ends.0 - m) v && le v (ends.1 + m)) v (wrapped_by ends.0 ends.1 (abs p) v)
+
+-- ---- `copy_held`
+
+-- How far the remainder of `v` is past the remainder of the start, and what the difference lost.
+abbrev pub offset : Extent1d → (v t : Float) → Float × Float
+offset e v t = two_sum (rem binary64 v t) (neg (rem binary64 e.min t))
+
+-- The length of the interval, and what the difference lost.
+abbrev pub reach_past : Extent1d → Float × Float
+reach_past e = two_sum e.max (neg e.min)
+
+-- How far the copy `k` is past the start, in two numbers, for the offset `o`.
+abbrev pub past_start : (o : Float × Float) → (t k : Float) → Float × Float
+past_start o t k =
+    let w = two_prod_fma k t in
+    let s = two_sum o.0 w.0 in
+    (s.0, s.1 + (o.1 + w.1))
+
+-- The distance `d` from the start is in the interval of the length `l`, up to the tolerance. A length that overflows has no end.
+abbrev pub in_reach : (l d : Float × Float) → (tol : Float) → Bool
+in_reach l d tol = le (neg tol) (d.0 + d.1) && (is_infinite l.0 || le ((d.0 - l.0) + (d.1 - l.1)) tol)
+
+-- The copy `k` of `v` is in the interval, up to the tolerance.
+abbrev pub held : Extent1d → (v t tol k : Float) → Bool
+held e v t tol k = in_reach (reach_past e) (past_start (offset e v t) t k) tol
+
+-- The count of the place `x`.
+abbrev pub own_count : Extent1d → (v t x : Float) → Float
+own_count e v t x = to_whole ties_away (((x - e.min) - (offset e v t).0) / t)
+
+-- The count of the first copy that is not below the start.
+abbrev pub first_count : Extent1d → (v t : Float) → Float
+first_count e v t = to_whole toward_positive (neg (offset e v t).0 / t)
+
+-- The nearest number of the two limits, by the operations of the code
+abbrev pub limited : (low high x : Float) → Float
+limited low high x = least (greatest x low) high
+
+-- The copy `k`, rounded, and not outside the limits
+abbrev pub copy_at : Extent1d → (v t tol k : Float) → Float
+copy_at e v t tol k =
+    let d = past_start (offset e v t) t k in
+    let s = two_sum e.min d.0 in
+    limited (e.min - tol) (e.max + tol) (s.0 + (s.1 + d.1))
+
+-- The place for the count `k`: `x` for its own count if `x` is not outside the limits, else the copy.
+abbrev pub copy_place : Extent1d → (v t x tol k : Float) → Float
+copy_place e v t x tol k = cond (eq k (own_count e v t x) && contains e x tol) x (copy_at e v t tol k)
+
+-- The counts in the order of the search: the count of the place, that of the first copy, and the two beside each.
+abbrev pub tried : Extent1d → (v t x : Float) → List Float
+tried e v t x =
+    let o = own_count e v t x in
+    let f = first_count e v t in
+    o ∷ (o - one) ∷ (o + one) ∷ f ∷ (f - one) ∷ (f + one) ∷ []
+
+-- The place of the first count that is in the interval.
+abbrev pub copy_held : Extent1d → (v t x tol : Float) → Option Float
+copy_held e v t x tol = option_map (copy_place e v t x tol) (find (held e v t tol) (tried e v t x))
+
+-- ---- The answer
+
+-- Some roundings of a limit, at the size of the ends, the period and the tolerance
+abbrev pub near_limit : Extent1d → (m p : Float) → Float
+near_limit e m p = four * eff_zero + sixteen * epsilon * (abs e.min + abs e.max + abs p + m)
+
+abbrev pub close_to : Extent1d → (m p x limit : Float) → Bool
+close_to e m p x limit = le (abs (x - limit)) (near_limit e m p)
+
+-- The place is beside a limit of the interval, or beside a limit of the lower end one period up.
+abbrev pub close : Extent1d → (m p x : Float) → Bool
+close e m p x =
+    let hi = (ordered e.min (e.min + p)).1 in
+    close_to e m p x (e.min - m) || (close_to e m p x (e.max + m) || (close_to e m p x (hi - m) || close_to e m p x (hi + m)))
 
 -- The value is at the top of the period, and one period down it is in the interval.
 abbrev pub goes_down : Extent1d → (m p x : Float) → Bool
@@ -59,25 +153,40 @@ direct e m v = record {
   dist_to_max = abs (v - e.max);
 }
 
--- `x` is `mapped e m p v`.
-abbrev pub turned_in : Extent1d → (m p v x : Float) → PeriodicContainment
-turned_in e m p v x =
-    let down = goes_down e m p x in
-    let held = inside e m x || down in
-    let y = placed e m p x in
-    record {
-      contained = held;
-      periodic_value =
-          cond (held && (lt (abs (v - e.min)) m || lt (abs (v - e.max)) m)) v
-              (cond (held && lt (e.max + m) y) (y - p) y);
-      dist_to_min = shorter p (cond down (abs (y - e.min)) (y - e.min));
-      dist_to_max = shorter p (abs (e.max - y));
-    }
+-- The answer for the place `y`. `held` is the answer of the search, and `down` is true for a copy that is not the first place.
+abbrev pub answer : Extent1d → (m p v : Float) → (held down : Bool) → (y : Float) → PeriodicContainment
+answer e m p v held down y = record {
+  contained = held;
+  periodic_value =
+      cond (held && (lt (abs (v - e.min)) m || lt (abs (v - e.max)) m)) v y;
+  dist_to_min = shorter p (cond down (abs (y - e.min)) (y - e.min));
+  dist_to_max = shorter p (abs (e.max - y));
+}
 
+-- The answer for a place that is not beside a limit. `x` is `mapped e m p v`.
+abbrev pub turned_in : Extent1d → (m p v x : Float) → PeriodicContainment
+turned_in e m p v x = answer e m p v (inside e m x || goes_down e m p x) (goes_down e m p x) (placed e m p x)
+
+-- The answer for a place beside a limit, by the copy that is found.
+abbrev pub by_copy : Extent1d → (m p v x : Float) → Option Float → PeriodicContainment
+by_copy e m p v x (Some y) = answer e m p v true (not (eq y x)) y
+by_copy e m p v x None = answer e m p v false false x
+
+abbrev pub searched : Extent1d → (m p v x : Float) → PeriodicContainment
+searched e m p v x = cond (close e m p x) (by_copy e m p v x (copy_held e v (abs p) x m)) (turned_in e m p v x)
+
+-- The answer for a period that `turning` gives.
+abbrev pub contained_by : Extent1d → (v p tol : Float) → PeriodicContainment
+contained_by e v p tol =
+    let m = margin tol in
+    cond (contains e v m || eq p zero) (direct e m v) (searched e m p v (mapped e m p v))
+
+-- The period turns by its size. Only the test for a period of zero is before that.
 abbrev pub contained_periodic : Extent1d → (v p tol : Float) → PeriodicContainment
 contained_periodic e v p tol =
     let m = margin tol in
-    cond (contains e v m || eq p zero) (direct e m v) (turned_in e m p v (mapped e m p v))
+    let t = turning e p in
+    cond (contains e v m || eq p zero) (direct e m v) (searched e m t v (mapped e m t v))
 
 abbrev pub clamped_periodic : Extent1d → (v p tol : Float) → Float
 clamped_periodic e v p tol =
@@ -124,15 +233,15 @@ straight a b p low high =
         (cond (le a.min (high + eff_zero) && le (low - eff_zero) a.max) (piece from (cond (same from to) from to)) no_piece)
         (cond (not (closed a p) && (not (closed b p) && same high (a.min + p))) (piece a.min a.min) no_piece)
 
--- `b` runs over the end of the period.
-abbrev pub around : (a b : Extent1d) → (p low high : Float) → AtSeam → Pieces
-around a b p low high seam =
+-- `b` runs over the end of the period. The second piece ends at `end`.
+abbrev pub around : (a b : Extent1d) → (p low high end : Float) → AtSeam → Pieces
+around a b p low high end seam =
     cond (closed a p && joins seam) (Some (b ∷ []))
         (and_then
             (let to = cond (lt high a.min) a.min high in
              cond (le a.min (high + eff_zero) && not (closed a p && same a.min to)) (piece a.min (least a.max to)) no_piece)
             (let from = cond (lt a.max low) a.max low in
-             cond (le (low - eff_zero) a.max && not (closed a p && same a.max from)) (piece (greatest a.min from) a.max) no_piece))
+             cond (le (low - eff_zero) a.max && not (closed a p && same a.max from)) (piece (greatest a.min from) (least a.max end)) no_piece))
   where
     joins : AtSeam → Bool
     joins AtSeam.Join = true
@@ -144,19 +253,55 @@ full a low high AtSeam.Split =
     cond (contains a low (neg eff_zero)) (and_then (piece a.min high) (piece low a.max)) (Some (a ∷ []))
 full a _ _ AtSeam.Join = Some (a ∷ [])
 
-abbrev pub pieces : (a b : Extent1d) → (p low high : Float) → AtSeam → Pieces
-pieces a b p low high seam =
+abbrev pub pieces : (a b : Extent1d) → (p low high end : Float) → AtSeam → Pieces
+pieces a b p low high end seam =
     cond (lt low (high - eff_zero)) (straight a b p low high)
-        (cond (lt (high + eff_zero) low) (around a b p low high seam)
+        (cond (lt (high + eff_zero) low) (around a b p low high end seam)
             (cond (closed b p) (full a low high seam)
                 (cond (le low a.max) (piece low low) no_piece)))
 
+-- The two parts of the length of `b`: the rounded difference of the ends, and what the rounding took. Their sum is exact.
+abbrev pub exact_length : Extent1d → Float × Float
+exact_length b = two_sum b.max (neg b.min)
+
+-- One end is the other end one period on, rounded, and the length is short of `t` by 1e-6 of it at most.
+abbrev pub stored_turn : Extent1d → (t : Float) → Bool
+stored_turn b t =
+    (eq (b.min + t) b.max || eq (b.max - t) b.min) && le (t - (exact_length b).0) (eff_zero_sqrt * t)
+
+-- `whole` of the code: `b` has the length `t` or more.
+abbrev pub covers : Extent1d → (t : Float) → Bool
+covers b t = lt t (exact_length b).0 || (eq (exact_length b).0 t && le zero (exact_length b).1) || stored_turn b t
+
+-- `closed` of the code: `b` is one period, to the scaled zero.
+abbrev pub one_turn : Extent1d → (t : Float) → Bool
+one_turn b t = closed b t && (lt eff_zero t && lt (half * t) (b.max - b.min))
+
+-- `longer` of the code: `a` is longer than the period, and not closed.
+abbrev pub is_longer : Extent1d → (t : Float) → Bool
+is_longer a t = lt t (a.max - a.min) && not (closed a t)
+
+-- The answer is all of `a`, before a place of an end of `b` is computed.
+abbrev pub gives_all : (a b : Extent1d) → (t : Float) → Bool
+gives_all a b t = (covers b t && not (closed b t)) || (one_turn b t && is_longer a t)
+
+-- The two places of the ends of `b` in the period of `a`, which starts at `a.min` and goes by `q`.
+abbrev pub places : (a b : Extent1d) → (q t : Float) → Float × Float
+places a b q t =
+    let ends = ordered a.min (a.min + q) in
+    let low = wrapped_by ends.0 ends.1 t b.min in
+    (low, cond (one_turn b t) low (wrapped_by ends.0 ends.1 t b.max))
+
+-- The answer from the two places. `q` is the period that the code uses, and `t` is the size of the period.
+abbrev pub from_places : (a b : Extent1d) → (q t : Float) → (at : Float × Float) → AtSeam → Pieces
+from_places a b q t at seam = pieces a b q at.0 at.1 (cond (is_longer a t) (at.1 + t) a.max) seam
+
 abbrev pub common_periodic : (a b : Extent1d) → Float → AtSeam → Pieces
 common_periodic a b p seam =
-    let ends = ordered a.min (a.min + p) in
     cond (finite p)
         (cond (eq p zero) (single (common a b))
-            (pieces a b p (wrapped_by ends.0 ends.1 (abs p) b.min) (wrapped_by ends.0 ends.1 (abs p) b.max) seam))
+            (cond (gives_all a b (abs p)) (Some (a ∷ []))
+                (from_places a b (turning a p) (abs p) (places a b (turning a p) (abs p)) seam)))
         None
   where
     single : Option Extent1d → Pieces

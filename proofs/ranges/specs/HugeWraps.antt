@@ -1,0 +1,193 @@
+-- `wrapped` for each period and each base for which the end of the domain is a double, and a range of each size. `Wraps` has the law for a
+-- period of at most 2^946. Where a size is above 2^1022, the premise is that the code makes no NaN.
+from Prim.Native.Nat use ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg as neg_float, abs as absᶠ, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.ranges.specs.Domains use CountsTurns, Parts, Shifted, StepDown, StepUp, TurnsOf, Wrapped, furthest_turns, is_whole, product, rest, turn_count, turn_fixed
+from Rattle.ranges.specs.Far use apart_any, few_any, few_top
+from Rattle.ranges.specs.Formulas use clamped, one
+from Rattle.ranges.specs.HugeSteps use top
+from Rattle.ranges.specs.Moves use abs_under, abs_up
+from Rattle.ranges.specs.Paired use MovedBy, far_counted_any, furthest_copy, paired_near
+from Rattle.ranges.specs.Overflows use nan_left, nan_plus, no_nan, unlike
+from Rattle.ranges.specs.Shifts use sound_down, sound_up
+from Rattle.ranges.specs.Wraps use Every, HeardAt, Taken, Tops, Wrappable, heard_tops, moved_holds, of_tops, true_or, whole_any, whole_holds
+from Rattle.ranges.types use ParamDomain
+from RattleFloats.Ieee use Float, binary64, fin, inf, is_nan, le, nan
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use mul_made
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use Some
+from reals.Rational.Rat use abs, nat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_dec
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.List use [], ◌∷◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A period and a base that the constructors permit: the end of the domain is a double.
+pub record Sized (p b : Float) : Type 0 where
+  pub base : Good b
+  pub period : Good p
+  pub up : 𝟘 < val p
+  pub end : Good (b +ᶠ p)
+
+-- The same for a period and a base of at most 2^1022
+pub record SizedTop (p b : Float) : Type 0 where
+  pub sized : Sized p b
+  pub base_size : abs (val b) ≤ top
+  pub period_size : val p ≤ top
+
+-- ---- Parts with no NaN
+
+-- No end of a part is a NaN.
+abbrev pub KnownParts : Parts → Type 0
+KnownParts parts = Every (λ part. (is_nan part.0 ≡ false) × (is_nan part.1 ≡ false)) parts
+
+nan_clamped : (x b e : Float) → is_nan x ≡ true → is_nan (clamped x b e) ≡ true
+nan_clamped (nan _ _ _) b e _ = grind_qf
+nan_clamped (fin _ _ _) _ _ never = absurd (grind_qf only never)
+nan_clamped (inf _) _ _ never = absurd (grind_qf only never)
+
+known_clamped : (x b e : Float) → is_nan (clamped x b e) ≡ false → is_nan x ≡ false
+known_clamped x b e known = no_nan _ (λ is. unlike _ (nan_clamped x b e is) known)
+
+fits_known : (u e : Float) → le u e ≡ true → is_nan u ≡ false
+fits_known (nan _ _ _) _ never = absurd (grind_qf only never)
+fits_known (fin _ _ _) _ _ = refl
+fits_known (inf _) _ _ = refl
+
+nan_rest : (u k p : Float) → is_nan u ≡ true → is_nan (rest u k p).1 ≡ true
+nan_rest (nan s q m) k p _ =
+    let n = neg_float (product k p).0 in
+    let h = nan s q m +ᶠ n in
+    let f = h -ᶠ nan s q m in
+    nan_plus (nan s q m -ᶠ (h -ᶠ f)) (n -ᶠ f) (nan_left (nan s q m) (h -ᶠ f) refl)
+nan_rest (fin _ _ _) _ _ never = absurd (grind_qf only never)
+nan_rest (inf _) _ _ never = absurd (grind_qf only never)
+
+-- Where no end of a part is a NaN, the numbers that the parts are made from are no NaN.
+pub heard_known : (p b lo hi : Float) (parts : Parts) → KnownParts parts → (k : Float) (m : MovedBy p b lo hi parts k)
+    → HeardAt p b lo hi k m.1 × (is_nan m.0 ≡ false)
+heard_known p b lo hi parts known k (a, u, down, up, ways) = by (le u e) refl
+  where
+    e : Float
+    e = b +ᶠ p
+
+    one_part : le u e ≡ true → parts ≡ (clamped a b e, greatest u (clamped a b e)) ∷ []
+    one_part = ways.0
+
+    two_parts : le u e ≡ false → (w : Float) × Shifted StepUp u one p w × (parts ≡ (clamped a b e, e) ∷ (b, clamped w b e) ∷ [])
+    two_parts = ways.1
+
+    by : (c : Bool) → le u e ≡ c → HeardAt p b lo hi k u × (is_nan a ≡ false)
+    by true is =
+        let ends = subst KnownParts (one_part is) known in
+        let A = known_clamped a b e ends.0 in
+        ( (sound_down lo k p a A down, sound_up hi k p u (fits_known u e is) up, λ never. absurd (unlike _ is never)), A )
+    by false is =
+        let (w, way, same) = two_parts is in
+        let ends = subst KnownParts same known in
+        let A = known_clamped a b e ends.0.0 in
+        let W = sound_up u one p w (known_clamped w b e ends.1.1) way in
+        let U : is_nan u ≡ false = no_nan _ (λ bad. unlike _ (nan_rest u one p bad) W) in
+        ( (sound_down lo k p a A down, sound_up hi k p u U up, λ _. W), A )
+
+-- A low end that is no NaN after the move by k periods: then the first count was found with no NaN. A NaN is not below the base and
+-- not above the end, thus the count stays, and the move is the same.
+pub first_sound : (p b t k a : Float) → CountsTurns p b t k → Shifted StepDown t k p a → is_nan a ≡ false
+    → is_nan (rest t (turn_count p b t) p).1 ≡ false
+first_sound p b t k a (at, first, k_is) way known = by (is_nan at) refl
+  where
+    k₁ : Float
+    k₁ = turn_count p b t
+
+    kept : (at : Float) → is_nan at ≡ true → turn_fixed p b k₁ at ≡ k₁
+    kept (nan _ _ _) _ = grind_qf
+    kept (fin _ _ _) never = absurd (grind_qf only never)
+    kept (inf _) never = absurd (grind_qf only never)
+
+    by : (c : Bool) → is_nan at ≡ c → is_nan (rest t k₁ p).1 ≡ false
+    by false is = sound_down t k₁ p at is first
+    by true is = sound_down t k₁ p a known (subst (λ k. Shifted StepDown t k p a) (k_is ∙ kept at is) way)
+
+mod _ (p b : Float) (d : SizedTop p b) where
+  base_top : Tops p b b b
+  base_top =
+      let none : abs (val b - val b) ≤ 𝟘 = abs_under _ _ (lin (refl {a = val b}) (reify atom) unfold follows in tt) (lin (refl {a = val b}) (reify atom) unfold follows in tt) in
+      record {
+        from = record {
+            place = d.sized.base; base = d.sized.base; period = d.sized.period; up = d.sized.up; base_size = d.base_size;
+            period_size = d.period_size; start = d.base_size; few = lin (none & d.sized.up) (reify atom) unfold follows in tt
+          };
+        to = d.sized.base; order = lin (refl {a = val b}) (reify atom) unfold follows in tt; to_size = d.base_size
+      }
+
+  pub wrappable_top : (lo hi : Float) → Good lo → Good hi → abs (val lo) ≤ top → abs (val hi) ≤ top → val lo ≤ val hi
+      → is_whole p b lo hi ≡ false → Tops p b lo hi
+  wrappable_top lo hi X Y start end order short = record {
+      from = record {
+          place = X; base = d.sized.base; period = d.sized.period; up = d.sized.up; base_size = d.base_size; period_size = d.period_size; start = start;
+          few = few_top p b lo d.sized.period d.sized.base X d.sized.up d.base_size start (grind_qf only short)
+        };
+      to = Y; order = order; to_size = end
+    }
+
+  -- `wrapped`: all parts are in the period, and each number of the range, less whole periods, is in a part.
+  pub wrapped_top : (lo hi : Float) (parts : Parts) → Good lo → Good hi → abs (val lo) ≤ top → abs (val hi) ≤ top → val lo ≤ val hi
+      → Wrapped (ParamDomain.Periodic p b) lo hi (Some parts) → Taken p b lo hi parts
+  wrapped_top lo hi parts X Y start end order (_, long, short) = elim (true_or (is_whole p b lo hi)) [
+      | inl is ↦ subst (Taken p b lo hi) (sym (long is)) (whole_holds p b lo hi (of_tops p b b b base_top))
+      | inr is ↦
+          let z = wrappable_top lo hi X Y start end order is in
+          let less : le p (hi -ᶠ lo) ≡ false = grind_qf only is in
+          moved_holds p b lo hi parts (of_tops p b lo hi z) (heard_tops p b lo hi parts z less) less (short is)
+    ]
+
+mod _ (p b : Float) (d : Sized p b) where
+  -- A range of each size: its count is right if the first one is found with no NaN.
+  pub wrappable_any : (lo hi : Float) → Good lo → Good hi → val lo ≤ val hi → is_whole p b lo hi ≡ false
+      → is_nan (rest lo (turn_count p b lo) p).1 ≡ false → Wrappable p b lo hi
+  wrappable_any lo hi X Y order short sound =
+      let near_by : le (furthest_turns *ᶠ p) (absᶠ (lo -ᶠ b)) ≡ false = grind_qf only short in
+      record {
+        from = record {
+            place = X; base = d.base; period = d.period; up = d.up; end = d.end; sound = sound;
+            apart = apart_any p b lo d.period d.base X d.up near_by; few = few_any p b lo d.period d.base X d.up near_by
+          };
+        to = Y; order = order
+      }
+
+  -- The parts of a range of each size, if no end of a part is a NaN
+  pub wrappable_known : (lo hi k : Float) (parts : Parts) → Good lo → Good hi → val lo ≤ val hi → is_whole p b lo hi ≡ false
+      → KnownParts parts → CountsTurns p b lo k → MovedBy p b lo hi parts k → Wrappable p b lo hi
+  wrappable_known lo hi k parts X Y order short known counted moved =
+      wrappable_any lo hi X Y order short (first_sound p b lo k moved.0 counted moved.2 (heard_known p b lo hi parts known k moved).1)
+
+  -- `wrapped` for a range of each size: the law of `wrapped_top`, if no end of a part is a NaN
+  pub wrapped_known : (lo hi : Float) (parts : Parts) → Good lo → Good hi → val lo ≤ val hi → KnownParts parts
+      → Wrapped (ParamDomain.Periodic p b) lo hi (Some parts) → Taken p b lo hi parts
+  wrapped_known lo hi parts X Y order known (_, long, short) = elim (true_or (is_whole p b lo hi)) [
+      | inl is ↦ subst (Taken p b lo hi) (sym (long is)) (whole_any p b lo hi d.base d.period d.up d.end)
+      | inr is ↦
+          let (k, a, u, counted, down, up, ways) = short is in
+          moved_holds p b lo hi parts (wrappable_known lo hi k parts X Y order is known counted (a, u, down, up, ways))
+            (λ m. (heard_known p b lo hi parts known m.0 (m.1, m.2, m.4, m.5, m.6)).0) (grind_qf only is) (short is)
+    ]
+
+  -- `Paired.paired` for these sizes, and a low end of each size
+  pub paired_top : (lo hi k : Float) (parts : Parts) → Good lo
+      → Wrapped (ParamDomain.Periodic p b) lo hi (Some parts)
+      → TurnsOf (ParamDomain.Periodic p b) lo (Some k)
+      → le p (hi -ᶠ lo) ≡ false → le (absᶠ k) furthest_copy ≡ true
+      → (is_whole p b lo hi ≡ false) × MovedBy p b lo hi parts k
+  paired_top lo hi k parts X wrapped_ (some_, counted) less near_by =
+      paired_near p b d.base d.period d.up lo hi k parts (by _ refl) wrapped_ (some_, counted) less
+    where
+      by : (c : Bool) → le (furthest_turns *ᶠ p) (absᶠ (lo -ᶠ b)) ≡ c → le (furthest_turns *ᶠ p) (absᶠ (lo -ᶠ b)) ≡ false
+      by false is = is
+      by true is = absurd (far_counted_any p b d.base d.period d.up lo k X counted is near_by)
+

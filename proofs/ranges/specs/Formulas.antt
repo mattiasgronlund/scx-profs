@@ -1,7 +1,7 @@
 -- The float operations of each function, in the order of the code.
 from Rattle.fmath_dd.specs.Model use two_sum
-from RattleFloats.Ieee use Float, binary64, eq, finite, le, lt, rem, toward_positive
-from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, neg, to_whole
+from RattleFloats.Ieee use Float, binary64, eq, finite, le, lt, rem, ties_away, toward_positive
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, mul_add, neg, to_whole
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from Rattle.ranges.types use Extent1d, ExtentPointType, Hull1d, Inversion, ParamDomain, Reach
 from RattleGenerated.Prelude use None, Option, Some
@@ -14,6 +14,9 @@ zero = lit 0
 
 abbrev pub one : Float
 one = lit 4607182418800017408
+
+abbrev pub half : Float
+half = lit 4602678819172646912
 
 abbrev pub two : Float
 two = lit 4611686018427387904
@@ -200,6 +203,33 @@ corrected a b p v = cond (lt v (a - eff_zero)) (v + p) (cond (lt (b + eff_zero) 
 abbrev pub stepped : (a b p v : Float) → Float
 stepped a b p v = corrected a b p (moved a b p v)
 
+-- The place of `v` with one rounding: `v` and as many periods `t` as the first pass moved it, to `m`.
+abbrev pub placed : (t v m : Float) → Float
+placed t v m = mul_add (to_whole ties_away ((m - v) / t)) t v
+
+-- That place, where it is more than 1e-12 from `m`.
+abbrev pub replaced : (t v m : Float) → Float
+replaced t v m = cond (lt eff_zero (abs (m - placed t v m))) (placed t v m) m
+
+-- 512
+abbrev pub skip_size : Float
+skip_size = lit 4647714815446351872
+
+-- 2.5
+abbrev pub skip_turns : Float
+skip_turns = lit 4612811918334230528
+
+-- 1024
+abbrev pub skip_length : Float
+skip_length = lit 4652218415073722368
+
+-- For a period to 1024, sizes to 512 and up to 2.5 periods, the code does not calculate that place.
+abbrev pub skipped : (t v m : Float) → Bool
+skipped t v m = (le t skip_length && (le (abs v) skip_size && le (abs m) skip_size)) && le (abs (m - v)) (skip_turns * t)
+
+abbrev pub replaced_far : (t v m : Float) → Float
+replaced_far t v m = cond (skipped t v m) m (replaced t v m)
+
 -- The value is still outside, and it is finite.
 abbrev pub is_outside : (a b v : Float) → Bool
 is_outside a b v = (lt v (a - eff_zero) || lt (b + eff_zero) v) && finite v
@@ -227,16 +257,26 @@ residue a b t v =
     cond (eq (past a t v) zero) (cond (lt (lost a t v) zero || (eq (lost a t v) zero && lt b v)) b a)
         (cond (lies_in a b (rem binary64 v t)) (rem binary64 v t) (clamped (a + past a t v) a b))
 
--- A value that the first pass leaves outside gets its place from the value `v` before that pass.
+-- A value that is outside after this gets its place from the value `v` before that pass.
 abbrev pub settled : (a b t v m : Float) → Float
 settled a b t v m = cond (is_outside a b m) (residue a b t v) m
 
 -- `p` is the length of the interval, and `t` is the period.
 abbrev pub turned : (a b p t v : Float) → Float
-turned a b p t v = cond (lies_in a b v || eq (v + p) v) v (snapped a b (settled a b t v (stepped a b p v)))
+turned a b p t v = cond (lies_in a b v || eq (v + p) v) v (snapped a b (settled a b t v (replaced t v (stepped a b p v))))
+
+-- With the place for each value, also where the code does not calculate it.
+abbrev pub wrapped_always : (a b t v : Float) → Float
+wrapped_always a b t v = cond (le (b - a) eff_zero) v (turned a b (b - a) t (snapped a b v))
+
+-- What the code does. `wrapped_all` in `specs/Skipped.antt` proves that the two agree for each value, if t is the length b - a.
+-- For another t, `wrapped_same` proves it with the limits `Limits`.
+abbrev pub turned_far : (a b p t v : Float) → Float
+turned_far a b p t v =
+    cond (lies_in a b v || eq (v + p) v) v (snapped a b (settled a b t v (replaced_far t v (stepped a b p v))))
 
 abbrev pub wrapped_by : (a b t v : Float) → Float
-wrapped_by a b t v = cond (le (b - a) eff_zero) v (turned a b (b - a) t (snapped a b v))
+wrapped_by a b t v = cond (le (b - a) eff_zero) v (turned_far a b (b - a) t (snapped a b v))
 
 -- `periodic_wrap`: the period is the length of the interval.
 abbrev pub wrapped : (a b v : Float) → Float

@@ -1,0 +1,311 @@
+-- Operations on doubles that can overflow: what the result is, and that a NaN stays.
+from Prim.Native.Nat use ℕ, ◌^◌
+from Prim.Native.Nat use ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use neg as neg_float, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+use Rattle.fmath_dd.specs.Model as sums
+from Rattle.ranges.specs.Domains use StepDown, StepUp
+from Rattle.ranges.specs.Formulas use zero
+from Rattle.ranges.specs.HugeSteps use in_most, part
+from Rattle.ranges.specs.Moves use abs_under
+from Rattle.ranges.specs.Rounded use near, sum_is, tiny, unit
+from RattleFloats.Ieee use Float, binary64, canonicalize, eq, fin, inf, is_nan, nan, round, with_sign
+from RattleFloats.Proofs.ErrorFree use Good, add-fits, in_range
+from RattleFloats.Proofs.FloatOps use Made, add_made, add_val, round_gives
+from RattleFloats.Proofs.Held use Held, Held-abs, Held-neg
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_error_normal, fl_mono, fl_of_nonneg, grid_of-//, grid_of_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌
+from RattleFloats.Support.Numbers use pow_pos
+from RattleFloats.Support.Scale use grid, overflow, round_under, round_val
+from RattleFloats.Value use IsFinite, fl, grid_of, largest, signed, val
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from native.Nat use lt_of_le_of_lt, lt_of_not-le
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //-mul, //_nonneg, ℚ_algebra, ≤_antisymm, ≤_dec
+use reals.Rational.RatLaws as QL
+use reals.Solver.Order as Ord
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- An operation that can overflow
+
+shape : (s : Bool) (a c : ℕ) → IsFinite (round binary64 s a c) ⊎ (round binary64 s a c ≡ inf s)
+shape s a c = grind only
+
+pub settled : (r : Float) (x : ℚ) → Made binary64 r x → IsFinite r ⊎ ((s : Bool) × (r ≡ inf s))
+settled r x (s, a, c, _, result, _) = elim (shape s a c) [
+    | inl finite ↦ inl (subst⁻¹ IsFinite result finite)
+    | inr over ↦ inr (s, result ∙ over)
+  ]
+
+pub part_up : 𝟘 ≤ part
+part_up = unfold computes in tt
+
+-- A result of 0 or more does not overflow to -infinity.
+pub above : (r : Float) (x : ℚ) → Made binary64 r x → 𝟘 ≤ x → IsFinite r ⊎ (r ≡ inf false)
+above r x (false, a, c, _, result, _) _ = elim (shape false a c) [
+    | inl finite ↦ inl (subst⁻¹ IsFinite result finite)
+    | inr over ↦ inr (result ∙ over)
+  ]
+above r x (true, a, c, positive, result, is) up =
+    let none = //_nonneg a c in
+    let small : abs (neg (a // c)) ≤ nat (2 ^ 1020) =
+          let least : 𝟘 ≤ nat (2 ^ 1020) = unfold computes in tt in
+          abs_under _ _ (lin (none & least) (reify atom) unfold follows in tt) (lin (up & is & least) (reify atom) unfold follows in tt) in
+    inl (subst⁻¹ IsFinite result (round_gives binary64 true a c positive (inl (in_range _ small))).0)
+
+-- A result does not overflow to +infinity if its exact value is at most 62/64 of 2^1024, and the same for the other side.
+pub not_up : (r : Float) (x : ℚ) → Made binary64 r x → x ≤ nat 62 * part → r ≡ inf false → ⊥
+not_up r x (false, a, c, positive, result, is) small up =
+    let size : abs (a // c) ≤ nat 63 * part =
+          abs_under _ _ (lin (is & small & part_up) (reify atom) unfold follows in tt) (lin (//_nonneg a c & part_up) (reify atom) unfold follows in tt) in
+    subst IsFinite (sym result ∙ up) (round_gives binary64 false a c positive (inl (in_most _ size))).0
+not_up r x (true, a, c, _, result, _) _ up = elim (shape true a c) [
+    | inl finite ↦ subst IsFinite (sym result ∙ up) finite
+    | inr down ↦ grind_qf only (sym down ∙ sym result ∙ up)
+  ]
+
+pub not_down : (r : Float) (x : ℚ) → Made binary64 r x → neg x ≤ nat 62 * part → r ≡ inf true → ⊥
+not_down r x (true, a, c, positive, result, is) small down =
+    let size : abs (neg (a // c)) ≤ nat 63 * part =
+          abs_under _ _ (lin (//_nonneg a c & part_up) (reify atom) unfold follows in tt) (lin (is & small & part_up) (reify atom) unfold follows in tt) in
+    subst IsFinite (sym result ∙ down) (round_gives binary64 true a c positive (inl (in_most _ size))).0
+not_down r x (false, a, c, _, result, _) _ down = elim (shape false a c) [
+    | inl finite ↦ subst IsFinite (sym result ∙ down) finite
+    | inr up ↦ grind_qf only (sym up ∙ sym result ∙ down)
+  ]
+
+-- ---- A NaN stays a NaN
+
+pub nan_left : (x y : Float) → is_nan x ≡ true → is_nan (x -ᶠ y) ≡ true
+nan_left (nan _ _ _) (nan _ _ _) _ = refl
+nan_left (nan _ _ _) (inf _) _ = refl
+nan_left (nan _ _ _) (fin _ _ _) _ = refl
+nan_left (inf _) _ never = absurd (grind_qf only never)
+nan_left (fin _ _ _) _ never = absurd (grind_qf only never)
+
+pub nan_plus : (x y : Float) → is_nan x ≡ true → is_nan (x +ᶠ y) ≡ true
+nan_plus (nan _ _ _) (nan _ _ _) _ = refl
+nan_plus (nan _ _ _) (inf _) _ = refl
+nan_plus (nan _ _ _) (fin _ _ _) _ = refl
+nan_plus (inf _) _ never = absurd (grind_qf only never)
+nan_plus (fin _ _ _) _ never = absurd (grind_qf only never)
+
+pub nan_right : (x y : Float) → is_nan y ≡ true → is_nan (x +ᶠ y) ≡ true
+nan_right (nan _ _ _) (nan _ _ _) _ = refl
+nan_right (inf _) (nan _ _ _) _ = refl
+nan_right (fin _ _ _) (nan _ _ _) _ = refl
+nan_right _ (inf _) never = absurd (grind_qf only never)
+nan_right _ (fin _ _ _) never = absurd (grind_qf only never)
+
+pub nan_down : (x r : Float) → is_nan x ≡ true → StepDown x r → is_nan r ≡ true
+nan_down (nan s q p) r _ (n, _, same, is) = subst (λ y. is_nan y ≡ true) (sym (is ∙ ap canonicalize same)) refl
+nan_down (inf _) _ never _ = absurd (grind_qf only never)
+nan_down (fin _ _ _) _ never _ = absurd (grind_qf only never)
+
+pub nan_up : (x r : Float) → is_nan x ≡ true → StepUp x r → is_nan r ≡ true
+nan_up (nan s q p) r _ (n, _, same, is) = subst (λ y. is_nan y ≡ true) (sym (is ∙ ap canonicalize same)) refl
+nan_up (inf _) _ never _ = absurd (grind_qf only never)
+nan_up (fin _ _ _) _ never _ = absurd (grind_qf only never)
+
+pub nan_not_zero : (x y : Float) → is_nan y ≡ true → (eq x zero && eq y zero) ≡ false
+nan_not_zero x y is = grind_qf only is
+
+-- ---- NaN and infinity in the error of a sum
+
+-- The sum of a finite number with an infinite one has an error that is a NaN.
+pub lost_right : (x kp : Float) (s : Bool) → IsFinite x → kp ≡ inf s → is_nan (sums.two_sum x (neg_float kp)).1 ≡ true
+lost_right x kp s X is = subst⁻¹ (λ y. is_nan (sums.two_sum x (neg_float y)).1 ≡ true) is (go x s X)
+  where
+    go : (x : Float) (s : Bool) → IsFinite x → is_nan (sums.two_sum x (neg_float (inf s))).1 ≡ true
+    go (fin _ _ _) false _ = refl
+    go (fin _ _ _) true _ = refl
+    go (inf _) _ never = absurd never
+    go (nan _ _ _) _ never = absurd never
+
+-- The same where the second step of the sum overflows
+pub lost_middle : (x m h f : Float) (s : Bool) → IsFinite x → IsFinite m → IsFinite h → f ≡ inf s → is_nan ((x -ᶠ (h -ᶠ f)) +ᶠ (m -ᶠ f)) ≡ true
+lost_middle x m h f s X M H is = subst⁻¹ (λ f. is_nan ((x -ᶠ (h -ᶠ f)) +ᶠ (m -ᶠ f)) ≡ true) is (go x m h s X M H)
+  where
+    go : (x m h : Float) (s : Bool) → IsFinite x → IsFinite m → IsFinite h → is_nan ((x -ᶠ (h -ᶠ inf s)) +ᶠ (m -ᶠ inf s)) ≡ true
+    go (fin _ _ _) (fin _ _ _) (fin _ _ _) false _ _ _ = refl
+    go (fin _ _ _) (fin _ _ _) (fin _ _ _) true _ _ _ = refl
+    go (inf _) _ _ _ never _ _ = absurd never
+    go (nan _ _ _) _ _ _ never _ _ = absurd never
+    go _ (inf _) _ _ _ never _ = absurd never
+    go _ (nan _ _ _) _ _ _ never _ = absurd never
+    go _ _ (inf _) _ _ _ never = absurd never
+    go _ _ (nan _ _ _) _ _ _ never = absurd never
+
+-- The same where the first step overflows
+pub lost_first : (x m h : Float) (s : Bool) → IsFinite x → IsFinite m → h ≡ inf s
+    → is_nan ((x -ᶠ (h -ᶠ (h -ᶠ x))) +ᶠ (m -ᶠ (h -ᶠ x))) ≡ true
+lost_first x m h s X M is = subst⁻¹ (λ h. is_nan ((x -ᶠ (h -ᶠ (h -ᶠ x))) +ᶠ (m -ᶠ (h -ᶠ x))) ≡ true) is (go x m s X M)
+  where
+    go : (x m : Float) (s : Bool) → IsFinite x → IsFinite m → is_nan ((x -ᶠ (inf s -ᶠ (inf s -ᶠ x))) +ᶠ (m -ᶠ (inf s -ᶠ x))) ≡ true
+    go (fin _ _ _) (fin _ _ _) false _ _ = refl
+    go (fin _ _ _) (fin _ _ _) true _ _ = refl
+    go (inf _) _ _ never _ = absurd never
+    go (nan _ _ _) _ _ never _ = absurd never
+    go _ (inf _) _ _ never = absurd never
+    go _ (nan _ _ _) _ _ never = absurd never
+
+pub unlike : (c : Bool) → c ≡ true → c ≡ false → ⊥
+unlike c one two = grind only (one, two)
+
+-- ---- A result that is a double as an exact number does not overflow below 2^1024.
+
+abbrev pub edge : ℚ
+edge = nat 64 * part
+
+value_finite : (r : Float) (s : Bool) (a c : ℕ) → HasValue r s a c → IsFinite r
+value_finite (fin _ _ _) _ _ _ _ = tt
+value_finite (inf _) _ _ _ never = absurd never
+value_finite (nan _ _ _) _ _ _ never = absurd never
+
+signed_finite : (s : Bool) (r : Float) → IsFinite r → IsFinite (with_sign s r)
+signed_finite _ (fin _ _ _) _ = tt
+signed_finite _ (inf _) never = absurd never
+signed_finite _ (nan _ _ _) never = absurd never
+
+size_signed : (s : Bool) (q : ℚ) → 𝟘 ≤ q → abs (signed s q) ≡ q
+size_signed false q up = Ord.abs_of_nonneg ℚ_algebra q up
+size_signed true q up = Ord.abs-neg ℚ_algebra q ∙ Ord.abs_of_nonneg ℚ_algebra q up
+
+pub held_finite : (r : Float) (q : ℚ) → Made binary64 r q → Held binary64 q → abs q < edge → IsFinite r
+held_finite r q (s, a, c, positive, result, is) held small =
+    let x = a // c in
+    let up : 𝟘 ≤ x = //_nonneg a c in
+    let size : abs q ≡ x = ap abs is ∙ size_signed s x up in
+    let same : fl binary64 x ≡ x = subst (Held binary64) size (Held-abs binary64 q held) in
+    let g = grid binary64 a c in
+    let g_is : x ≡ g // (2 ^ 1074) =
+          sym same ∙ fl_of_nonneg binary64 x up ∙ ap (λ (n : ℕ). n // (2 ^ 1074)) (grid_of-// binary64 a c positive) in
+    let g_val : nat g ≡ x * nat (2 ^ 1074) = lin (//-mul g (2 ^ 1074) (pow_pos 1074) & multiple (nat (2 ^ 1074)) g_is) (reify atom) unfold follows in tt in
+    let below : ¬ (2 ^ 2098 ≤ℕ g) = λ over.
+          let most : nat (2 ^ 1074) * edge ≤ nat (2 ^ 2098) = unfold computes in tt in
+          let P : 𝟘 < nat (2 ^ 1074) = lin (QL.nat_mono 1 (2 ^ 1074) (pow_pos 1074)) (reify atom) unfold follows in tt in
+          small (Ord.mul_cancel ℚ_algebra _ _ _ P (lin (QL.nat_mono _ _ over & most & g_val & size) (reify atom) unfold follows in tt)) in
+    let R = value_finite _ _ _ _ (round_val binary64 a c (lt_of_not-le below)) in
+    subst⁻¹ IsFinite (result ∙ sym (with_sign-round s binary64 false a c)) (signed_finite s _ R)
+
+pub no_nan : (c : Bool) → (c ≡ true → ⊥) → c ≡ false
+no_nan true never = absurd (never refl)
+no_nan false _ = refl
+
+-- ---- A sum that is a double, or infinite with the sign of the exact sum
+
+abbrev pub Ended : (c : Float) (q : ℚ) → Type 0
+Ended c q = (Good c × (val c ≡ fl binary64 q)) ⊎ ((c ≡ inf false) × (largest binary64 ≤ q)) ⊎ ((c ≡ inf true) × (q ≤ neg (largest binary64)))
+
+pub ended : (x y : Float) → Good x → Good y → Ended (x +ᶠ y) (val x + val y)
+ended x y X Y = elim (settled (x +ᶠ y) (val x + val y) (add_made binary64 x y X.0 Y.0)) [
+    | inl F ↦ inl ((F, add-fits binary64 x y), sum_is x y F)
+    | inr (s, over) ↦ elim (≤_dec (val x + val y) (largest binary64)) [
+        | inr high ↦ elim (≤_dec (neg (largest binary64)) (val x + val y)) [
+            | inl _ ↦ inr (inl (up s over (lin high (reify atom) unfold follows in tt), lin high (reify atom) unfold follows in tt))
+            | inr low ↦ absurd (high (lin (low & none) (reify atom) unfold follows in tt))
+          ]
+        | inl high ↦ elim (≤_dec (neg (largest binary64)) (val x + val y)) [
+            | inl low ↦ absurd (subst IsFinite over (add_val binary64 x y X.0 Y.0 (low, high)).0)
+            | inr low ↦ inr (inr (down s over (lin low (reify atom) unfold follows in tt), lin low (reify atom) unfold follows in tt))
+          ]
+      ]
+  ]
+  where
+    none : nat 62 * part ≤ largest binary64
+    none = unfold computes in tt
+
+    made : Made binary64 (x +ᶠ y) (val x + val y)
+    made = add_made binary64 x y X.0 Y.0
+
+    up : (s : Bool) → x +ᶠ y ≡ inf s → largest binary64 ≤ val x + val y → x +ᶠ y ≡ inf false
+    up false is _ = is
+    up true is high = absurd (not_down _ _ made (lin (high & none & part_up) (reify atom) unfold follows in tt) is)
+
+    down : (s : Bool) → x +ᶠ y ≡ inf s → val x + val y ≤ neg (largest binary64) → x +ᶠ y ≡ inf true
+    down true is _ = is
+    down false is low = absurd (not_up _ _ made (lin (low & none & part_up) (reify atom) unfold follows in tt) is)
+
+-- ---- A number that is rounded to a double is below 2^1024.
+
+edge_held : Held binary64 edge
+unfolding fl grid_of
+edge_held = ≤_antisymm _ _ (unfold computes in tt) (unfold computes in tt)
+
+pub under_edge : (r : Float) (q : ℚ) → Good r → val r ≡ fl binary64 q → abs q < edge
+under_edge r q R is = λ over.
+    let (low, high) = Good_in_range r R in
+    let less : largest binary64 < edge = λ back. unfold computes in back in
+    let one : q < edge = λ up. less (lin (fl_mono binary64 _ _ up & edge_held & is & high) (reify atom) unfold follows in tt) in
+    let two : neg q < edge = λ down. less (lin (fl_mono binary64 q (neg edge) (lin down (reify atom) unfold follows in tt) & Held-neg binary64 _ edge_held & is & low) (reify atom) unfold follows in tt) in
+    elim (≤_dec 𝟘 q) [
+      | inl up ↦ one (lin (over & Ord.abs_of_nonneg ℚ_algebra q up) (reify atom) unfold follows in tt)
+      | inr down ↦ two (lin (over & Ord.abs_of_nonpos ℚ_algebra q (lin down (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt)
+    ]
+
+-- The rounding error of such a number is less than one unit of the largest doubles, 2^971.
+pub error_under : (r : Float) (q : ℚ) → Good r → val r ≡ fl binary64 q → abs (val r - q) < nat 64 * unit * part
+error_under r q R is = elim (≤_dec (1 // (2 ^ 1022)) (abs q)) [
+    | inl normal ↦
+        let (one, two) = fl_error_normal binary64 q normal in
+        let size : abs (val r - q) ≤ unit * abs q = abs_under _ _ (lin (one & is) (reify atom) unfold follows in tt) (lin (two & is) (reify atom) unfold follows in tt) in
+        λ back. small (lin (back & size) (reify atom) unfold follows in tt)
+    | inr least ↦
+        let (one, two) = near q in
+        let few : 1 // (2 ^ 1022) + tiny ≤ unit * part = unfold computes in tt in
+        let one_ : 𝟘 < unit * part = λ back. unfold computes in back in
+        let size : abs (val r - q) ≤ unit * part = abs_under _ _ (lin (one & is & least & few) (reify atom) unfold follows in tt) (lin (two & is & least & few) (reify atom) unfold follows in tt) in
+        λ back. one_ (lin (back & size) (reify atom) unfold follows in tt)
+  ]
+  where
+    small : abs q < edge
+    small = under_edge r q R is
+
+-- ---- No overflow, from the largest double or from a larger result that is a double
+
+least_up : 𝟘 ≤ largest binary64
+least_up = unfold computes in tt
+
+-- A result does not overflow to +infinity if its exact value is at most the largest double, and the same for the other side.
+pub not_over : (r : Float) (x : ℚ) → Made binary64 r x → x ≤ largest binary64 → r ≡ inf false → ⊥
+not_over r x (false, a, c, positive, result, is) small up =
+    subst IsFinite (sym result ∙ up) (round_gives binary64 false a c positive (inl
+      ( lin (//_nonneg a c & least_up) (reify atom) unfold follows in tt, lin (is & small) (reify atom) unfold follows in tt ))).0
+not_over r x (true, a, c, _, result, _) _ up = elim (shape true a c) [
+    | inl finite ↦ subst IsFinite (sym result ∙ up) finite
+    | inr down ↦ grind_qf only (sym down ∙ sym result ∙ up)
+  ]
+
+pub not_below : (r : Float) (x : ℚ) → Made binary64 r x → neg (largest binary64) ≤ x → r ≡ inf true → ⊥
+not_below r x (true, a, c, positive, result, is) small down =
+    subst IsFinite (sym result ∙ down) (round_gives binary64 true a c positive (inl
+      ( lin (is & small) (reify atom) unfold follows in tt, lin (//_nonneg a c & least_up) (reify atom) unfold follows in tt ))).0
+not_below r x (false, a, c, _, result, _) _ down = elim (shape false a c) [
+    | inl finite ↦ subst IsFinite (sym result ∙ down) finite
+    | inr up ↦ grind_qf only (sym up ∙ sym result ∙ down)
+  ]
+
+-- A result of 0 or more is a double if the result of a larger number is a double.
+pub smaller_finite : (r r' : Float) (q q' : ℚ) → Made binary64 r q → Made binary64 r' q' → 𝟘 ≤ q → q ≤ q' → IsFinite r' → IsFinite r
+smaller_finite r r' q q' (s, a, c, positive, result, is) (s', a', c', positive', result', is') up less F =
+    elim (≤_dec q (largest binary64)) [
+      | inl small ↦ subst⁻¹ IsFinite result (round_gives binary64 s a c positive (inl
+          ( lin (is & up & least_up) (reify atom) unfold follows in tt, lin (is & small) (reify atom) unfold follows in tt ))).0
+      | inr large ↦ high s s' result result' is is' (lin (large & least_up) (reify atom) unfold follows in tt)
+    ]
+  where
+    high : (s s' : Bool) → r ≡ round binary64 s a c → r' ≡ round binary64 s' a' c' → q ≡ signed s (a // c) → q' ≡ signed s' (a' // c')
+        → 𝟘 < q → IsFinite r
+    high true _ _ _ is _ more = absurd (more (lin (is & //_nonneg a c) (reify atom) unfold follows in tt))
+    high false true _ _ _ is' more = absurd (more (lin (less & is' & //_nonneg a' c') (reify atom) unfold follows in tt))
+    high false false result result' is is' _ =
+        let below = round_under binary64 a' c' (subst IsFinite result' F) in
+        let more : a // c ≤ a' // c' = lin (less & is & is') (reify atom) unfold follows in tt in
+        let grids = grid_of_mono binary64 _ _ more in
+        let one = grid_of-// binary64 a c positive in
+        let two = grid_of-// binary64 a' c' positive' in
+        subst⁻¹ IsFinite result (value_finite _ _ _ _ (round_val binary64 a c
+          (subst (λ g. g <ℕ overflow binary64) one (lt_of_le_of_lt grids (subst⁻¹ (λ g. g <ℕ overflow binary64) two below)))))
