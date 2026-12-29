@@ -50,12 +50,14 @@ UNIT = Unit(
         ("ball_rt", "exponent"): "ball",
         ("ball_rt", "scaled"): "ball",
         ("ball_rt", "Ball::enclosing"): "ball",
+        ("ball_rt", "Ball::about"): "ball",
         ("ball_rt", "Ball::scaled"): "ball",
         ("ball_rt", "Ball::smallest"): "ball",
         ("ball_rt", "Ball::covers"): "ball",
         ("ball_rt", "Ball::reach"): "ball",
         ("ball_rt", "Ball::reach2"): "ball",
         ("ball_rt", "farthest2"): "ball",
+        ("ball_rt", "length_up"): "ball",
         ("ball_rt", "larger"): "ball",
         ("ball_rt", "Ball::diameter"): "ball",
         ("ball_rt", "Ball::holds"): "ball",
@@ -146,6 +148,7 @@ UNIT = Unit(
     closures={("ball_rt", "scaled"): ("by = |x| -> Real",)},
     consts={
         ("ball_rt", "PLAIN"): "ball",
+        ("ball_rt", "LEAST_SQUARED"): "ball",
         ("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint",
     },
     types={("footprint_rt", "Region"): "footprint"},
@@ -181,6 +184,10 @@ UNIT = Unit(
     # `f64::total_cmp` for `Real`, which has none. Its contract leaves the place of a NaN open.
     # `NumberOrder` has the same text. Its contract is for two numbers.
     rattle_only={
+        # `next_up` of `f64`, which `Real` does not have.
+        ("ball_rt", "Steps"): "trait Steps: Copy { fn next_up(self) -> Self; }",
+        ("ball_rt", "<f64 as Steps>"): "impl Steps for f64 { fn next_up(self) -> Self {"
+        " MaybeNan::new(f64::from_bits(self.to_bits()).next_up()) } }",
         ("lib", "FloatOrder"): "trait FloatOrder: Copy { fn total_cmp(&self, other: &Self) -> Ordering; }",
         ("lib", "<f64 as FloatOrder>"): "impl FloatOrder for f64 {"
         " fn total_cmp(&self, other: &Self) -> Ordering { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
