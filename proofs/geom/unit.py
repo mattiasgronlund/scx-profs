@@ -53,6 +53,10 @@ UNIT = Unit(
         ("ball_rt", "Ball::scaled"): "ball",
         ("ball_rt", "Ball::smallest"): "ball",
         ("ball_rt", "Ball::covers"): "ball",
+        ("ball_rt", "Ball::reach"): "ball",
+        ("ball_rt", "Ball::reach2"): "ball",
+        ("ball_rt", "farthest2"): "ball",
+        ("ball_rt", "larger"): "ball",
         ("ball_rt", "Ball::diameter"): "ball",
         ("ball_rt", "Ball::holds"): "ball",
         ("ball_rt", "through"): "ball",
@@ -107,7 +111,7 @@ UNIT = Unit(
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
-        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3, "scale_by_pow2": "scx_num::rational"},
+        "ball": {"Point3": VECTOR3, "Vec3": VECTOR3, "scale_by_pow2": "scx_num::rational", "sqrt": VECTOR3},
         "footprint": {"Point2": "scx_num::vector2d"},
         "line": {"EFF_ZERO": MATH, "EFF_ZERO_SQ": MATH, "Point3": MATH, "Vec3": VECTOR3}
         | {n: "scx_num::line" for n in LINES},
@@ -149,7 +153,7 @@ UNIT = Unit(
         " footprint; mod line; mod num_line; mod plane; mod polygon; mod polyline; mod segment_band; type Real"
         " = MaybeNan<f64>;",
         "ball_rt": "use core::num::MaybeNan; use core::num::casts::FloatCast; use std::vec::Vec;"
-        " use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, Vec3 }; use crate::{ TWO, ZERO };"
+        " use rational::scale_by_pow2; use vectors::{ FloatTests, Point3, Vec3, sqrt }; use crate::{ TWO, ZERO };"
         " type Real = MaybeNan<f64>; impl Ball {}",
         "footprint_rt": "use core::marker::Unconditional; use core::num::MaybeNan; use std::vec::Vec;"
         " use vectors::{FloatTests, Point2}; use crate::num_line::nearest_on_segment_2d;"
@@ -183,7 +187,7 @@ UNIT = Unit(
     complete=("ball", "footprint", "line", "plane", "num_line", "polygon", "polyline", "segment_band"),
     not_proved=(
         # False in rare cases: the rounding can give a wrong support.
-        "That `Ball::enclosing` gives the smallest ball, or a ball that holds every finite point. It can miss a point that comes"
-        " before the fourth point of a ball through four, in the order of `shuffle`.",
+        "That `Ball::enclosing` gives the smallest ball. The rounding can give a wrong support. Proved is: the radius is at"
+        " most twice that of the smallest ball, with the rounding.",
     ),
 )
