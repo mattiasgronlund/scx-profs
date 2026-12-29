@@ -3,13 +3,15 @@ from Prim.Native.Nat use ◌^◌
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌+◌
 from Rattle.core.specs.Numbers.F64.Plain use greatest
 from Rattle.fmath_dd.specs.Promises use power
-from Rattle.geom.specs.Ball use IsEnclosing, covers
+from Rattle.geom.specs.Ball use IsEnclosing, covers, from_origin, larger
+from Rattle.geom.specs.Plane use to_point
 from Rattle.geom.specs.Polyline use same_point
 from Rattle.geom.types use ball-Ball as Ball
 from Rattle.rational.specs.Scaling use IsScaledBy
-from Rattle.vectors.specs use FiniteP, finite, largest, zero
-from Rattle.vectors.types use Point3
-from RattleFloats.Ieee use Float, binary64, eq as same_float, fits as is_fit, le
+from Rattle.ranges.specs use StepUp
+from Rattle.vectors.specs use FiniteP, finite, gap, largest, length, zero
+from Rattle.vectors.types use Point3, Vec3
+from RattleFloats.Ieee use Float, binary64, eq as same_float, fits as is_fit, le, lt
 from RattleFloats.Support.Numbers use T
 from RattleFloats.Value use IsFinite, least_normal, val
 from RattleGenerated.Prelude use None, Option, Some
@@ -71,33 +73,77 @@ IsFiniteBall b = FiniteP b.center × IsFinite b.radius
 abbrev pub same_ball : Ball → Ball → Bool
 same_ball a b = same_point a.center b.center && same_float a.radius b.radius
 
+-- ---- The ball about the first point
+
+-- What `length_up` gives for `v`: the length of `v` times 2 ^ -e, and this times 2 ^ e. If the way back gives a value that
+-- is below the length, then the result is the next double up.
+abbrev pub IsLengthUp : Vec3 Float → Float → Type 0
+IsLengthUp v r =
+    (e : ℤ) × IsExponent (largest v.x v.y v.z) e
+    × (w : Point3 Float) × IsScaledPoint (to_point v) (neg_ℤ e) w
+    × (back : Float) × IsScaledBy (length (from_origin w)) e back
+    × (again : Float) × IsScaledBy back (neg_ℤ e) again
+    × (lt again (length (from_origin w)) ≡ true → StepUp back r)
+    × (lt again (length (from_origin w)) ≡ false → r ≡ back)
+
+-- The largest result of `length_up` for the differences from `c`, from `far` on.
+abbrev pub LargestUp : Point3 Float → Float → List (Point3 Float) → Float → Type 0
+LargestUp c far [] r = r ≡ far
+LargestUp c far (p ∷ ps) r = (m : Float) × IsLengthUp (gap p c) m × LargestUp c (larger far m) ps r
+
+-- The ball about the first of the points. There is none for no points.
+abbrev pub IsAbout : List (Point3 Float) → Option Ball → Type 0
+IsAbout [] result = result ≡ None
+IsAbout (p ∷ ps) result = (r : Float) × LargestUp p zero ps r × (result ≡ Some (record { center = p; radius = r }))
+
+-- 1e-145 as a float, by its bits.
+abbrev pub least_squared : Float
+least_squared = lit 2437567441023246835
+
+-- ---- The way back
+
+-- `first` if it has a smaller radius than `b`.
+abbrev pub smaller_ball : Option Ball → Ball → Ball
+smaller_ball None b = b
+smaller_ball (Some first) b = cond (lt first.radius b.radius) first b
+
 -- The ball times 2 ^ e. If this times 2 ^ -e is not the first ball, the scale rounded it, and the radius becomes larger
--- by three of the least doubles.
-abbrev pub IsWayBack : ℤ → Ball → Ball → Type 0
-IsWayBack e b d =
+-- by three of the least doubles. The ball about the first point replaces such a ball if its radius is smaller.
+abbrev pub IsWayBack : List (Point3 Float) → ℤ → Ball → Ball → Type 0
+IsWayBack ps e b d =
     (c : Ball) × IsScaledBall b e c × (again : Ball) × IsScaledBall c (neg_ℤ e) again
-    × (d ≡ cond (same_ball again b) c (record { center = c.center; radius = c.radius + lit 3 }))
+    × (same_ball again b ≡ true → d ≡ c)
+    × (same_ball again b ≡ false → (first : Option Ball) × IsAbout ps first
+      × (d ≡ smaller_ball first (record { center = c.center; radius = c.radius + lit 3 })))
 
--- The ball on its way back, or `None` if a part of it is too large for a double.
-abbrev pub IsBack : ℤ → Option Ball → Option Ball → Type 0
-IsBack e None result = result ≡ None
-IsBack e (Some b) result =
-    (d : Ball) × IsWayBack e b d × ((IsFiniteBall d × (result ≡ Some d)) ⊎ ((¬ IsFiniteBall d) × (result ≡ None)))
+-- The result from the ball of the loops: the ball about the first point if the radius is below 1e-145. Else it is the
+-- ball as it is if there is no scale, and the ball on its way back if there is one. It is `None` if a part of the ball on
+-- its way back is too large for a double.
+abbrev pub IsBack : List (Point3 Float) → ℤ → Option Ball → Option Ball → Type 0
+IsBack ps e None result = result ≡ None
+IsBack ps e (Some b) result =
+    (lt b.radius least_squared ≡ true → IsAbout ps result)
+    × (lt b.radius least_squared ≡ false
+      → (e ≡ pos 0 → result ≡ Some b)
+        × (¬ (e ≡ pos 0)
+          → (d : Ball) × IsWayBack ps e b d × ((IsFiniteBall d × (result ≡ Some d)) ⊎ ((¬ IsFiniteBall d) × (result ≡ None)))))
 
--- What `enclosing` gives for finite points. Points that need no scale go to the loops as they are. Other points go to
--- them times 2 ^ -e, and the ball comes back times 2 ^ e.
+-- The points that go to the loops: the points as they are if they need no scale, and else the points times 2 ^ -e.
+abbrev pub IsWorked : ℤ → List (Point3 Float) → List (Point3 Float) → Type 0
+IsWorked e ps qs = (e ≡ pos 0 → qs ≡ ps) × (¬ (e ≡ pos 0) → EachScaled (neg_ℤ e) ps qs)
+
+-- What `enclosing` gives for finite points.
 abbrev pub IsScaledEnclosing : List (Point3 Float) → Option Ball → Type 0
 IsScaledEnclosing ps result =
-    (e : ℤ) × IsExponent (widest zero ps) e
-    × (e ≡ pos 0 → IsEnclosing ps result)
-    × (¬ (e ≡ pos 0) → (qs : List (Point3 Float)) × EachScaled (neg_ℤ e) ps qs
-      × (inner : Option Ball) × IsEnclosing qs inner × IsBack e inner result)
+    (e : ℤ) × IsExponent (widest zero ps) e × (qs : List (Point3 Float)) × IsWorked e ps qs
+    × (inner : Option Ball) × IsEnclosing qs inner × IsBack ps e inner result
 
 -- The points need the scale, and the ball of the scaled points has a part that is not finite on its way back.
 abbrev pub IsTooLarge : List (Point3 Float) → Type 0
 IsTooLarge ps =
     (e : ℤ) × IsExponent (widest zero ps) e × (¬ (e ≡ pos 0)) × (qs : List (Point3 Float)) × EachScaled (neg_ℤ e) ps qs
-    × (inner : Ball) × IsEnclosing qs (Some inner) × (d : Ball) × IsWayBack e inner d × (¬ IsFiniteBall d)
+    × (inner : Ball) × IsEnclosing qs (Some inner) × (lt inner.radius least_squared ≡ false)
+    × (d : Ball) × IsWayBack ps e inner d × (¬ IsFiniteBall d)
 
 -- There is no ball for no points. With points there is one, or the points need the scale and the ball is too large.
 abbrev pub NoBall : List (Point3 Float) → Option Ball → Type 0

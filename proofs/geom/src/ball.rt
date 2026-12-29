@@ -28,6 +28,27 @@ const THIN: Real = 1e-7;
 // The sizes that need no scale.
 const PLAIN: core::ops::RangeInclusive<Real> = 1e-60..=1e60;
 
+// The least radius that the squares of the loops can decide.
+const LEAST_SQUARED: Real = 1e-145;
+
+/// `next_up` of `f64`, which `MaybeNan<f64>` does not have.
+trait Steps: Copy {
+    ghost Up: { Self → Self → Type 0 };
+
+    fn next_up(self) -> Self
+        ensures { Up self result };
+}
+
+impl Steps for Real {
+    ghost Up = { specs.StepUp };
+
+    #[inline]
+    #[total]
+    fn next_up(self) -> Self {
+        MaybeNan::new(f64::from_bits(self.to_bits()).next_up())
+    }
+}
+
 // 0 for a size that needs no scale, and else the exponent of the power of two that is not above the size. For a
 // subnormal size it is -1023.
 #[total]
@@ -52,10 +73,11 @@ fn scaled(p: Point3, exp: i64) -> Point3
 impl Ball {
     // `None` if no point is finite, and else only if the ball of the scaled points is too large for a double.
     // The radius is a number that is not negative.
-    // `encloses`: the ball of the finite points, or the ball of the scaled points, scaled back.
-    // `holds`: the ball is finite. Its exact distance to each finite point is not above the radius, to a small part of the
-    // radius and of the largest coordinate. `Ball::holds` gives `true` for each finite point. The radius is at most twice
-    // the radius of each exact ball that holds the points.
+    // `encloses`: the ball of the finite points, or the ball of the scaled points, scaled back. It is the ball of `about` if
+    // the squares cannot decide the radius, or if this ball is smaller than the one with the 3 steps.
+    // `holds`: the ball is finite. The exact distance of its centre to each finite point is not above the radius, to a part
+    // 2 ^ -50 of the radius. `Ball::holds` gives `true` for each finite point. The radius is at most twice the radius of each
+    // exact ball that holds the points, to a part 2 ^ -50 of it and five of the least doubles.
     #[total]
     pub fn enclosing(points: &[Point3]) -> Option<Ball>
         ensures refuses { specs.NoBall (specs.finite_points points.now) result }
@@ -66,18 +88,44 @@ impl Ball {
         let mut p = points.to_vec();
         p.retain(|q| q.is_finite());
         let exp = exponent(p.iter().map(|q| q.max_dimension()).fold(ZERO, larger));
-        if exp == 0 {
-            return Self::smallest(p);
-        }
-        for q in &mut p {
-            *q = scaled(*q, -exp);
+        if exp != 0 {
+            for q in &mut p {
+                *q = scaled(*q, -exp);
+            }
         }
         let near = Self::smallest(p)?;
+        if near.radius < LEAST_SQUARED {
+            return Self::about(points);
+        }
+        if exp == 0 {
+            return Some(near);
+        }
         let mut ball = near.scaled(exp);
         if ball.scaled(-exp) != near {
             ball.radius += MaybeNan::new(f64::from_bits(3));
+            if let Some(first) = Self::about(points).filter(|b| b.radius < ball.radius) {
+                ball = first;
+            }
         }
         (ball.center.is_finite() && ball.radius.is_finite()).then_some(ball)
+    }
+
+    // The ball about the first finite point, or `None` if no point is finite. The radius is the largest result of
+    // `length_up` for the other points.
+    // `fits`: the radius is finite if no point is very far from the first one.
+    // `holds`: if the radius is finite, then the ball holds each finite point, as `enclosing` promises.
+    #[cold]
+    #[total]
+    fn about(points: &[Point3]) -> Option<Self>
+        ensures made { specs.IsAbout (specs.finite_points points.now) result }
+        ensures finds { specs.HasRadius result }
+        ensures fits { specs.FitsIfNear (specs.finite_points points.now) result }
+        ensures holds { specs.HoldsIfFinite (specs.finite_points points.now) result }
+    {
+        let mut finite = points.iter().filter(|q| q.is_finite());
+        let center = *finite.next()?;
+        let radius = finite.map(|&q| length_up(q - center)).fold(ZERO, larger);
+        Some(Self { center, radius })
     }
 
     // The centre and the radius have the promise of `scale_by_pow2`.
@@ -240,6 +288,24 @@ fn farthest2(center: Point3, r: &[Point3]) -> Real
 {
     let squares = r.iter().map(|q| q.distance_squared(center));
     squares.fold(ZERO, larger)
+}
+
+// The length that the scale gives. The result is the next double up if the way back rounds down.
+// `near`: the result is not below the exact length, to a part 5 / 2 ^ 53 of it, also for a subnormal length. It is above the
+// exact length by at most a part 27 / 2 ^ 55 and two of the least doubles.
+#[total]
+fn length_up(v: Vec3) -> Real
+    ensures made { specs.IsLengthUp v result }
+    ensures near { specs.IsNearLength v result }
+{
+    let exp = exponent(v.max_dimension());
+    let length = scaled(v.to_point(), -exp).to_vec().length();
+    let back = scale_by_pow2(length, exp);
+    if scale_by_pow2(back, -exp) < length {
+        back.next_up()
+    } else {
+        back
+    }
 }
 
 // `a` where one of the two is a NaN.
