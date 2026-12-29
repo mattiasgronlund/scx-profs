@@ -435,7 +435,8 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
     has room for each number. Between the `let` and the last use of `l`, nothing names `v`. `l` has one binding and only these uses. No text of the unit has `size_hint`, which could tell the two iterators apart.
 190. Rule 100 has two more forms. A first parameter of the head can be a name `x` that the function binds with one `let x = ..;` before the closure, without `mut`. The block of this `let` has the closure in it, and
     nothing else binds `x`. So `x` has the same value at each call. The type of `x` in the head has no integer type and no `f32`, because no text shows such a type of a literal. And a parameter `f: &dyn Fn(A) -> R`
-    of the closure can be `f: impl Fn(A) -> R` in the head. The closure only calls `f`. Then a call can also give it `&name`, and this argument stays.
+    of the closure can be `f: impl Fn(A) -> R` in the head. The closure only calls `f`. Then a call can also give it `&name`, and this argument stays. The type of `x` can be `usize` for `let x = s.len();`, where `s` is a
+    parameter `&[T]` of the function and nothing else binds `s`. A parameter `mut p: A` of the closure is `mut p: A` in the head.
 191. `for ((slot, a), b) in v.iter_mut().zip(s).zip(s.iter().skip(1)) { B; *slot = E; C }` in Rust is `let mut slots = v.iter_mut(); for (a, b) in s.iter().zip(s.iter().skip(1)) { let slot = slots.next(); B;
     if let Some(slot) = slot { *slot = E; } C }`. The text shows that `v` is an array of `N` items, and that `s` has `M` items or fewer, where `M <= N` are literals: `s` has the three bindings `let mut s = [X; M];`,
     `let s = s.get_mut(..E).unwrap_or(&mut []);` and `let s = &*s;`. So each step has a slot, and the `if` always runs its block. The assignment can be in a block of the body. `slots` and `slot` have no other use, the body
@@ -1201,10 +1202,10 @@ def without_level(head):  # rule 92
         return head
     j = angles(head, i)
     parts = type_split(single(head[i:j])[1:-1], P[","])
-    level = [x[1] for x in parts if x[0] == word("level") and len(x) == 2 and x[1][0] == "id"]
+    level = [x[1] for x in parts if len(x) == 2 and x[0] == word("level") and x[1][0] == "id"]
     at = head.index(word("where")) if word("where") in head else len(head)
     facts = [x for x in type_split(head[at + 1 :], P[","]) if x]
-    if len(level) != 1 or head.count(word("level")) != 1:
+    if len(level) != 1 or head.count(word("level")) != 1 or [] in parts[:-1]:
         raise Differs(f"the level of a trait or an `impl` is not understood: {show(head)}")
     (one_,) = level
     facts = [x for x in facts if x not in ([one_, ("p", ">="), ("i", 1)], [word("logic"), one_])]
@@ -8165,6 +8166,7 @@ def lift(unit, file, outer, name, head):
     need(d and ts[d + 1] == P["{"] and ts[end(ts, d + 1)] == P[";"], "its text is not `|..| { .. };`")
     e = end(ts, d + 1)
     body, own = ts[d + 1 : e], [x for x in type_split(ts[c + 1 : d], P[","]) if x]
+    own = [[x[1], x[2], x[0], *x[3:]] if x[0] == word("mut") and len(x) > 3 else x for x in own]  # As in `Generic`.
     need(all(len(x) > 2 and x[0][0] == "id" and x[1] == P[":"] for x in own), "each parameter must have a name and a type")
     count = len(g.params) - len(own)
     need(count >= 0 and not g.patterns, "the head has other parameters")
@@ -8190,7 +8192,9 @@ def lift(unit, file, outer, name, head):
     for v, t in values:  # rule 190
         lets = [i for i in range(hi - len(f.body) - 1, k) if ts[i] == word("let") and ts[i + 1 : i + 3] == [v, P["="]]]
         need(len(lets) == 1 and bound_times(f, v) == 1 and block_end(ts, lets[0]) > e, f"`{v[1]}` is not a parameter, and not the name of one `let` before it")
-        need(not {x[1] for x in t} & {"f32", *(n[1] for n in ZEROS)} - {"bool"}, f"no type in the text decides the numbers in `{v[1]}`")
+        s = ts[lets[0] + 3]
+        counts = t == [word("usize")] and ts[lets[0] + 4 : lets[0] + 9] == toks(".len();") and bound_times(f, s) == 1 and any(p == s and starts(a, 0, "&[") for p, a in f.params)
+        need(counts or not {x[1] for x in t} & {"f32", *(n[1] for n in ZEROS)} - {"bool"}, f"no type in the text decides the numbers in `{v[1]}`")
         kept.append(lets[0])
     names, inner = {p for p, _ in caught}, {x[0] for x in own} | {t for x in bindings(body) for t in x if t[0] == "id"}
     start = hi - len(f.body) - 1
@@ -10614,6 +10618,7 @@ LATER_WRONG = (
     (58, "later", "pub at: f64,", "pub at: Later,", "a field that no rule covers"),
     (92, "lib", "impl<level l> Elem<l> for Count", "impl<level l> Elem<l> for Span", "0 items"),
     (92, "lib", "pub trait Elem<level l>: Copy", "pub trait Elem<level l, level m>: Copy", "the level of a trait"),
+    (92, "lib", "impl<level l> Elem<l> for Count", "impl<, level l> Elem<l> for Count", "the level of a trait"),
     (93, "lib", "run<E: EvalError>(r: Result<Real, E>) -> Result<Real, SolveError<E>> { r.map_err(|e| call_failed(OP, e)) }", "run<E: EvalError>(r: Result<Real, E>) -> Result<Real, SolveError<E>> { r.map_err(|e| call_failed(e, OP)) }", "the bodies"),
     (93, "later", "r.map_err(SolveError::call(OP))", "r.map_err(SolveError::Eval)", "the bodies"),
     (93, "later", "SolveError::call(OP)(e)", "SolveError::call(\"other\")(e)", "the bodies"),
@@ -13079,6 +13084,19 @@ fn scaled<const N: usize>(c: &[f64; N], up: bool, solve: fn(&[f64; N]) -> f64) -
     let r = solve(&b);
     if up { r } else { -r }
 }
+fn highest(xs: &[f64], lo: f64) -> f64 {
+    let m = xs.len();
+    let climb = |mut k: usize, key: &dyn Fn(usize) -> f64| {
+        for _ in 0..m {
+            if key(k + 1) > key(k) {
+                k += 1;
+            }
+        }
+        k
+    };
+    let k = climb(0, &|i| xs[i % m] - lo);
+    xs[k % m]
+}
 fn counted(n: u8, x: f64) -> f64 {
     let signed = |y: f64| { if n > 3 { y } else { -y } };
     signed(x)
@@ -13213,6 +13231,21 @@ fn scaled<const N: usize>(c: &[Real; N], up: bool) -> Real {
     if up { r } else { -r }
 }
 #[total]
+fn highest(xs: &[Real], lo: Real) -> Real {
+    let m = xs.len();
+    let k = climb(m, 0, |i| xs[i % m] - lo);
+    xs[k % m]
+}
+#[total]
+fn climb(m: usize, mut k: usize, key: impl Fn(usize) -> Real) -> usize {
+    for _ in 0..m {
+        if key(k + 1) > key(k) {
+            k += 1;
+        }
+    }
+    k
+}
+#[total]
 fn counted(n: u8, x: Real) -> Real {
     signed(n, x)
 }
@@ -13236,7 +13269,7 @@ STARTED = Unit(
     generic=True,
     rust={"started": "crates/scx-algo/src/started.rs"},
     rattle={"lib": "proofs/started/src/lib.rt"},
-    functions={("lib", n): "started" for n in ("Few::new", "Few::push", "Few::as_slice", "Two::errs", "Two::raised", "Two::slope", "sum_of", "step", "between", "pick", "mean", "scaled", "solve", "both", "third", "solved", "counted", "signed")},
+    functions={("lib", n): "started" for n in ("Few::new", "Few::push", "Few::as_slice", "Two::errs", "Two::raised", "Two::slope", "sum_of", "step", "between", "pick", "mean", "scaled", "solve", "both", "third", "solved", "highest", "climb", "counted", "signed")},
     structs={("lib", n): "started" for n in ("Spot", "Few", "Two")},
     imports={"started": {}},
     known={"started": {"Deref": "core::ops"}},
@@ -13263,6 +13296,7 @@ STARTED = Unit(
         " { f64::from_bits(self.to_bits()).total_cmp(&f64::from_bits(other.to_bits())) } }",
     },
     lifted={("started", "between", "pick"): "fn pick(near: Option<f64>, lo: f64, start: Option<f64>, fallback: impl Fn() -> f64) -> f64",
+    ("started", "highest", "climb"): "fn climb(m: usize, mut k: usize, key: impl Fn(usize) -> f64) -> usize",
     ("started", "counted", "signed"): "fn signed(n: u8, y: f64) -> f64"},
     chosen={("started", "scaled", "solve"): "fn solve<const N: usize>(c: &[f64; N]) -> f64 { match *c.as_slice() {"
     " [a, b] => both(&[a, b]), [a, b, d] => third(&[a, b, d]), _ => 0.0, } }"},
@@ -13360,6 +13394,19 @@ STARTED_WRONG = (
     (190, "started", "fn counted(n: u8, x: f64) -> f64 {", "fn counted(x: f64) -> f64 { let n = 3;", "no type in the text decides the numbers"),
     (190, "started", "fn counted(n: u8, x: f64) -> f64 {", "fn counted(x: f64) -> f64 { { let n = 3; }", "not the name of one `let` before it"),
     (190, "lib", "pick(near, last,", "pick(Some(1.0), last,", "the bodies"),
+    (190, "started", "let m = xs.len();", "let m = 4;", "no type in the text decides the numbers in `m`"),
+    (190, "started", "let m = xs.len();", "let m = xs.len() / 2;", "no type in the text decides the numbers in `m`"),
+    (190, "started", "let m = xs.len();", "let m = xs.first();", "no type in the text decides the numbers in `m`"),
+    (190, "started", "highest(xs: &[f64], lo: f64)", "highest(xs: &Few, lo: f64)", "no type in the text decides the numbers in `m`"),
+    (190, "started", "let m = xs.len();", "let xs = made(xs); let m = xs.len();", "no type in the text decides the numbers in `m`"),
+    (190, "started", "let m = xs.len();", "let mut m = xs.len();", "not the name of one `let` before it"),
+    (190, "started", "let k = climb(0,", "let m = 1; let k = climb(0,", "not the name of one `let` before it"),
+    (190, "started", "|mut k: usize, key", "|k: usize, key", "the type of `k`"),
+    (190, "started", "|mut k: usize, key", "|mut k: u32, key", "the type of `k`"),
+    (190, "started", "for _ in 0..m {\n            if key(k + 1)", "for _ in 1..m {\n            if key(k + 1)", "climb (started): the bodies"),
+    (190, "lib", "climb(m, 0,", "climb(m, 1,", "highest (started): the bodies"),
+    (190, "lib", "climb(m, 0,", "climb(3, 0,", "highest (started): the bodies"),
+    (190, "lib", "fn climb(m: usize, mut k: usize", "fn climb(mut m: usize, mut k: usize", "climb (started)"),
     (191, "*", "let mut inner = [None; 4];", "let mut inner = [None; 3];", "the bodies"),
     (191, "*", "sign: 0 }; 4];", "sign: 0 }; 5];", "the bodies"),
     (191, "*", "let spots = &*spots;", "let spots = longer(spots);", "the bodies"),
