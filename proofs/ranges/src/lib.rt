@@ -800,19 +800,23 @@ impl Extent1d {
             };
         }
 
+        let turn = period.abs();
+        let period = self.turning(period);
         let (lo, hi) = ordered(self.min, self.min + period);
         let mut map = v;
         if !(v >= lo - zero && v <= hi + zero) {
-            map = wrap(lo, hi, period.abs(), v);
+            map = wrap(lo, hi, turn, v);
         }
 
+        // Within some roundings of a limit, or of the start's limits one period up, the rounded
+        // place does not tell: the exact distances of `v`'s copies do.
         let sizes = self.min.abs() + self.max.abs() + period.abs() + zero;
         let near = FOUR * EFF_ZERO + SIXTEEN * EPSILON * sizes;
         let limits = [self.min - zero, self.max + zero, hi - zero, hi + zero];
         let close = limits.iter().any(|limit| (map - limit).abs() <= near);
         let mut kept_down = false;
         if close {
-            if let Some(copy) = self.copy_held(v, period.abs(), map, zero) {
+            if let Some(copy) = self.copy_held(v, turn, map, zero) {
                 contained = true;
                 kept_down = copy != map;
                 map = copy;
@@ -879,35 +883,33 @@ impl Extent1d {
     fn copy_held(&self, v: Real, turn: Real, map: Real, tol: Real) -> Option<Real>
         ensures { result ≡ specs.copy_held self.now v turn map tol }
     {
-        let count = ((map - v) / turn).round();
-        let (low, high) = (self.min - tol, self.max + tol);
-        // not `clamp`: that panics for ends out of order
-        let copy = |count: Real| -> Real
-            ensures { result ≡ specs.limited low.now high.now (specs.mul_add count turn.now v.now) }
-        {
-            fma(count, turn, v).max(low).min(high)
+        let (off, lost) = two_sum(v % turn, -(self.min % turn));
+        let (length, short) = two_sum(self.max, -self.min);
+        // how far the copy `k` lies past the start
+        let past = |k: f64| {
+            let (whole, rest) = two_prod(k, turn);
+            let (at, more) = two_sum(off, whole);
+            (at, more + (lost + rest))
         };
-        let held = |count: Real| -> bool
-            ensures { result ≡ specs.held self.now v.now turn.now tol.now count }
-        {
-            let (whole, rest) = two_prod(count, turn);
-            let (at, lost) = two_sum(v, whole);
-            let past = |end: Real| -> Real
-                ensures { result ≡ specs.past_end at.now lost.now rest.now end }
-            {
-                (at - end) + (lost + rest)
-            };
-            past(self.min) >= -tol && past(self.max) <= tol
+        let held = |k: f64| {
+            let (at, rest) = past(k);
+            // no copy is past a length that overflows
+            at + rest >= -tol && (length.is_infinite() || (at - length) + (rest - short) <= tol)
         };
-        if held(count) {
-            // `wrap` can leave its place a little past the limit it was told by
-            let inside = map >= low && map <= high;
-            return Some(if inside { map } else { copy(count) });
-        }
-        [count - ONE, count + ONE]
+        let own = ((map - self.min - off) / turn).round();
+        let first = (-off / turn).ceil();
+        let k = [own, own - ONE, own + ONE, first, first - ONE, first + ONE]
             .into_iter()
-            .find(|&k| held(k))
-            .map(copy)
+            .find(|&k| held(k))?;
+        let (low, high) = (self.min - tol, self.max + tol);
+        // `wrap` can leave its place a little past the limit it was told by
+        if k == own && map >= low && map <= high {
+            return Some(map);
+        }
+        let (at, rest) = past(k);
+        let (place, more) = two_sum(self.min, at);
+        // not `clamp`: that panics for ends out of order
+        Some((place + (more + rest)).max(low).min(high))
     }
 
     #[total]
