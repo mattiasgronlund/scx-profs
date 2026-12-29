@@ -1,0 +1,320 @@
+-- Where the samples of a step are.
+--
+-- A step goes from x to `end`. Each of its places is between these two, and it is as near to x + q (end - x), for the exact
+-- part q of the table, as four times what the rounding of one place can miss.
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.fmath_shared.specs.Steps use ◌≤±◌
+from Rattle.ode.specs.Contracts use node, ratio, zero, ◌⊕◌, ◌⊗◌
+from Rattle.ode.specs.Lemmas.Arrives use own_size
+from Rattle.ode.specs.Lemmas.Constant use slip
+from Rattle.ode.specs.Lemmas.Order use le_of, le_of_lt, made_above, made_below, made_le, made_nought, not_both, nought, nought_from, nought_to, order
+from Rattle.ode.specs.Lemmas.Parts use size_of_product, 𝔲
+from Rattle.ode.specs.Lemmas.Results use add_rounds, mul_rounds
+from RattleFloats.Ieee use Float, binary64, fin, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.Bounds use NotNan, finite_between, val_mono, ◌≤ᶠ◌
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use add_made, mul_made
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use total, ≤_antisymm, ≤_dec, ≤_trans, ℚ_algebra
+from reals.Solver.Order use abs_nonneg
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+never : {A : Type 0} → false ≡ true → A
+never h = absurd (false≢true h)
+
+-- ---- The larger and the smaller of two numbers
+
+abbrev Is : Float → ℚ → Type 0
+Is r v = IsFinite r × (val r ≡ v)
+
+number : (x : Float) → IsFinite x → NotNan x
+number (fin _ _ _) _ = refl
+number (inf _) h = absurd h
+number (nan _ _ _) h = absurd h
+
+greatest_is : (a b : Float) → NotNan a → NotNan b → ((greatest a b ≡ a) × (b ≤ᶠ a)) ⊎ ((greatest a b ≡ b) × (a ≤ᶠ b))
+greatest_is a b a_is b_is = elim (order b a b_is a_is) [
+  | inl more ↦ inl (ap (λ t. cond (t || is_nan b) a b) more, le_of_lt b a more)
+  | inr less ↦ inr (by_test (lt b a) refl less, less)
+]
+  where
+    by_test : (t : Bool) → lt b a ≡ t → a ≤ᶠ b → greatest a b ≡ b
+    by_test true it less = absurd (not_both b a it less)
+    by_test false it _ = ap (λ t. cond (t || is_nan b) a b) it ∙ ap (λ t. cond t a b) b_is
+
+least_is : (a b : Float) → NotNan a → NotNan b → ((least a b ≡ a) × (a ≤ᶠ b)) ⊎ ((least a b ≡ b) × (b ≤ᶠ a))
+least_is a b a_is b_is = elim (order a b a_is b_is) [
+  | inl more ↦ inl (ap (λ t. cond (t || is_nan b) a b) more, le_of_lt a b more)
+  | inr less ↦ inr (by_test (lt a b) refl less, less)
+]
+  where
+    by_test : (t : Bool) → lt a b ≡ t → b ≤ᶠ a → least a b ≡ b
+    by_test true it less = absurd (not_both a b it less)
+    by_test false it _ = ap (λ t. cond (t || is_nan b) a b) it ∙ ap (λ t. cond t a b) b_is
+
+-- The value v is the clamped one: that of r inside, and that of the nearer end outside.
+raised : (a b : Float) (v : ℚ) → NotNan a → IsFinite b → (b ≤ᶠ a → Is a v) → (a ≤ᶠ b → val b ≡ v) → Is (greatest a b) v
+raised a b v a_is b_is first second = elim (greatest_is a b a_is (number b b_is)) [
+  | inl (is, h) ↦ subst (λ z. Is z v) (sym is) (first h)
+  | inr (is, h) ↦ subst (λ z. Is z v) (sym is) (b_is, second h)
+]
+
+lowered : (a b : Float) (v : ℚ) → NotNan a → IsFinite b → (a ≤ᶠ b → Is a v) → (b ≤ᶠ a → val b ≡ v) → Is (least a b) v
+lowered a b v a_is b_is first second = elim (least_is a b a_is (number b b_is)) [
+  | inl (is, h) ↦ subst (λ z. Is z v) (sym is) (first h)
+  | inr (is, h) ↦ subst (λ z. Is z v) (sym is) (b_is, second h)
+]
+
+number_low : (a b : Float) → a ≤ᶠ b → NotNan a
+number_low (nan _ _ _) b h = never h
+number_low (inf _) b h = refl
+number_low (fin _ _ _) b h = refl
+number_high : (a b : Float) → a ≤ᶠ b → NotNan b
+number_high a (inf _) h = refl
+number_high a (fin _ _ _) h = refl
+number_high (nan _ _ _) (nan _ _ _) h = never h
+number_high (inf _) (nan _ _ _) h = never h
+number_high (fin _ _ _) (nan _ _ _) h = never h
+
+same_value : (a b : Float) → IsFinite a → IsFinite b → a ≤ᶠ b → b ≤ᶠ a → val a ≡ val b
+same_value a b p q h k = ≤_antisymm _ _ (val_mono a b p q h) (val_mono b a q p k)
+
+mod _ (r x e : Float) (x_is : IsFinite x) (e_is : IsFinite e) where
+  up_low : x ≤ᶠ e → r ≤ᶠ x → Is (least (greatest r x) e) (val x)
+  up_low way h =
+      let g = raised r x (val x) (number_low r x h) x_is
+        (λ k. let r_is = finite_between x x r x_is x_is k h in (r_is, same_value r x r_is x_is h k)) (λ _. refl) in
+      lowered (greatest r x) e (val x) (number _ g.0) e_is (λ _. g)
+        (λ k. ≤_antisymm _ _ (subst (λ z. val e ≤ z) g.1 (val_mono e _ e_is g.0 k)) (val_mono x e x_is e_is way))
+
+  up_high : x ≤ᶠ e → e ≤ᶠ r → Is (least (greatest r x) e) (val e)
+  up_high way h = elim (greatest_is r x (number_high e r h) (number x x_is)) [
+    | inl (is, _) ↦ subst (λ g. Is (least g e) (val e)) (sym is)
+        (lowered r e (val e) (number_high e r h) e_is (λ k. let r_is = finite_between e e r e_is e_is h k in (r_is, same_value r e r_is e_is k h)) (λ _. refl))
+    | inr (is, less) ↦ subst (λ g. Is (least g e) (val e)) (sym is)
+        (lowered x e (val e) (number x x_is) e_is
+          (λ _.
+            let r_is = finite_between e x r e_is x_is h less in
+            (x_is, ≤_antisymm _ _ (val_mono x e x_is e_is way) (≤_trans _ _ _ (val_mono e r e_is r_is h) (val_mono r x r_is x_is less)))) (λ _. refl))
+  ]
+
+  up_mid : x ≤ᶠ r → r ≤ᶠ e → IsFinite r × Is (least (greatest r x) e) (val r)
+  up_mid h k =
+      let r_is = finite_between x e r x_is e_is h k in
+      let g = raised r x (val r) (number r r_is) x_is (λ _. (r_is, refl)) (λ l. same_value x r x_is r_is h l) in
+      (r_is, lowered (greatest r x) e (val r) (number _ g.0) e_is (λ _. g)
+        (λ l. ≤_antisymm _ _ (subst (λ z. val e ≤ z) g.1 (val_mono e _ e_is g.0 l)) (val_mono r e r_is e_is k)))
+
+  down_low : e ≤ᶠ x → r ≤ᶠ e → Is (greatest (least r x) e) (val e)
+  down_low way h = elim (least_is r x (number_low r e h) (number x x_is)) [
+    | inl (is, _) ↦ subst (λ g. Is (greatest g e) (val e)) (sym is)
+        (raised r e (val e) (number_low r e h) e_is (λ k. let r_is = finite_between e e r e_is e_is k h in (r_is, same_value r e r_is e_is h k)) (λ _. refl))
+    | inr (is, less) ↦ subst (λ g. Is (greatest g e) (val e)) (sym is)
+        (raised x e (val e) (number x x_is) e_is
+          (λ _.
+            let r_is = finite_between x e r x_is e_is less h in
+            (x_is, ≤_antisymm _ _ (≤_trans _ _ _ (val_mono x r x_is r_is less) (val_mono r e r_is e_is h)) (val_mono e x e_is x_is way))) (λ _. refl))
+  ]
+
+  down_high : e ≤ᶠ x → x ≤ᶠ r → Is (greatest (least r x) e) (val x)
+  down_high way h =
+      let g = lowered r x (val x) (number_high x r h) x_is
+        (λ k. let r_is = finite_between x x r x_is x_is h k in (r_is, same_value r x r_is x_is k h)) (λ _. refl) in
+      raised (least r x) e (val x) (number _ g.0) e_is (λ _. g)
+        (λ k. ≤_antisymm _ _ (val_mono e x e_is x_is way) (subst (λ z. z ≤ val e) g.1 (val_mono _ e g.0 e_is k)))
+
+  down_mid : e ≤ᶠ r → r ≤ᶠ x → IsFinite r × Is (greatest (least r x) e) (val r)
+  down_mid h k =
+      let r_is = finite_between e x r e_is x_is h k in
+      let g = lowered r x (val r) (number r r_is) x_is (λ _. (r_is, refl)) (λ l. same_value x r x_is r_is l k) in
+      (r_is, raised (least r x) e (val r) (number _ g.0) e_is (λ _. g)
+        (λ l. ≤_antisymm _ _ (val_mono e r e_is r_is h) (subst (λ z. z ≤ val e) g.1 (val_mono _ e g.0 e_is l))))
+
+-- ---- One place
+
+-- t is between u and v, in either direction.
+abbrev pub Between : (u v t : ℚ) → Type 0
+Between u v t = ((u ≤ t) × (t ≤ v)) ⊎ ((v ≤ t) × (t ≤ u))
+
+-- c is the part q of a step, rounded.
+abbrev pub PartOf : Float → ℚ → Type 0
+PartOf c q = IsFinite c × (𝟘 ≤ val c) × (val c ≤ 𝟙) × (𝟘 ≤ q) × (q ≤ 𝟙) × (val c - q ≤± 𝔲 * q)
+
+-- The place t of the part q of a step from x to `end`, with the length h
+abbrev pub PlacedAt : (x h end t : Float) → ℚ → Type 0
+PlacedAt x h end t q = IsFinite t × Between (val x) (val end) (val t)
+    × (val t - (val x + q * (val end - val x)) ≤± 4 // 1 * slip x end h)
+
+mod _ (x h end c : Float) (q : ℚ) (x_good : Good x) (h_good : Good h) (end_good : Good end) (part_is : PartOf c q)
+    (moved : val end - val x - val h ≤± slip x end h) where
+  aimed : IsFinite (c ⊗ h) → (val x + val (c ⊗ h)) - (val x + q * (val end - val x)) ≤± 3 // 1 * slip x end h
+  aimed is =
+      let (_, c₀, c₁, q₀, q₁, near) = part_is in
+      let (h₀, h₁) = own_size (val h) in
+      let H₀ = abs_nonneg ℚ_algebra (val h) in
+      let X₀ = abs_nonneg ℚ_algebra (val x) in
+      let E₀ = abs_nonneg ℚ_algebra (val end) in
+      let (m₀, m₁) = (mul_rounds c h is).0 (Q.abs (val h))
+        ( lin (c₀ ✕ h₀ & c₁ ✕ H₀ & H₀) (reify atom) unfold follows in tt
+        , lin (c₀ ✕ h₁ & c₁ ✕ H₀ & H₀) (reify atom) unfold follows in tt ) in
+      let (n₀, n₁) = size_of_product (val c - q) (val h) _ _ near (own_size (val h)) in
+      let (w₀, w₁) = moved in
+      ( lin (m₀ & n₀ & q₀ ✕ w₁ & q₁ ✕ w₀ & q₁ ✕ w₁ & q₁ ✕ H₀ & H₀ & X₀ & E₀) (reify atom) unfold follows in tt
+      , lin (m₁ & n₁ & q₀ ✕ w₀ & q₁ ✕ w₀ & q₁ ✕ w₁ & q₁ ✕ H₀ & H₀ & X₀ & E₀) (reify atom) unfold follows in tt )
+
+  -- A sum that is between the ends is rounded by less than one slip.
+  settled : IsFinite (x ⊕ c ⊗ h) → Between (val x) (val end) (val x + val (c ⊗ h))
+      → val (x ⊕ c ⊗ h) - (val x + val (c ⊗ h)) ≤± slip x end h
+  settled is between =
+      let (x₀, x₁) = own_size (val x) in
+      let (e₀, e₁) = own_size (val end) in
+      let X₀ = abs_nonneg ℚ_algebra (val x) in
+      let E₀ = abs_nonneg ℚ_algebra (val end) in
+      let H₀ = abs_nonneg ℚ_algebra (val h) in
+      let (l, u) = (add_rounds x (c ⊗ h) is).0 (Q.abs (val x) + Q.abs (val end)) (elim between [
+        | inl (low, high) ↦
+            ( lin (low & x₀ & E₀) (reify atom) unfold follows in tt, lin (high & e₁ & X₀) (reify atom) unfold follows in tt )
+        | inr (low, high) ↦
+            ( lin (low & e₀ & X₀) (reify atom) unfold follows in tt, lin (high & x₁ & E₀) (reify atom) unfold follows in tt )
+      ]) in
+      (lin (l & H₀) (reify atom) unfold follows in tt, lin (u & H₀) (reify atom) unfold follows in tt)
+
+  -- The part of a step is not longer than the step, so it is a finite number.
+  part_up : nought ≤ᶠ h → IsFinite (c ⊗ h)
+  part_up up =
+      let (c_is, c₀, c₁, _, _, _) = part_is in
+      let H₀ : 𝟘 ≤ val h = ≤_trans _ _ _ nought_from (val_mono nought h tt h_good.0 up) in
+      let made = mul_made binary64 c h c_is h_good.0 in
+      finite_between nought h (c ⊗ h) tt h_good.0
+        (made_le nought (c ⊗ h) 𝟘 (val c * val h) made_nought made (lin (c₀ ✕ H₀) (reify atom) unfold follows in tt))
+        (made_below (c ⊗ h) h (val c * val h) made h_good (lin (c₁ ✕ H₀) (reify atom) unfold follows in tt))
+
+  part_down : h ≤ᶠ nought → IsFinite (c ⊗ h)
+  part_down down =
+      let (c_is, c₀, c₁, _, _, _) = part_is in
+      let H₀ : val h ≤ 𝟘 = ≤_trans _ _ _ (val_mono h nought h_good.0 tt down) nought_to in
+      let made = mul_made binary64 c h c_is h_good.0 in
+      finite_between h nought (c ⊗ h) h_good.0 tt
+        (made_above (c ⊗ h) h (val c * val h) made h_good (lin (c₁ ✕ H₀) (reify atom) unfold follows in tt))
+        (made_le (c ⊗ h) nought (val c * val h) 𝟘 made made_nought (lin (c₀ ✕ H₀) (reify atom) unfold follows in tt))
+
+  slip_positive : 𝟘 ≤ slip x end h
+  slip_positive =
+      lin (abs_nonneg ℚ_algebra (val x) & abs_nonneg ℚ_algebra (val end) & abs_nonneg ℚ_algebra (val h)) (reify atom) unfold follows in tt
+
+  x_is : IsFinite x
+  x_is = x_good.0
+  e_is : IsFinite end
+  e_is = end_good.0
+
+  place_up : le zero h ≡ true → val x ≤ val end → PlacedAt x h end (least (greatest (x ⊕ c ⊗ h) x) end) q
+  place_up up way =
+      let (_, _, _, q₀, q₁, _) = part_is in
+      let m_is = part_up up in
+      let (a₀, a₁) = aimed m_is in
+      let S₀ = slip_positive in
+      let made = add_made binary64 x (c ⊗ h) x_is m_is in
+      let p = val x + val (c ⊗ h) in
+      let r = x ⊕ c ⊗ h in
+      let t = least (greatest r x) end in
+      let way_ = le_of x end x_is e_is way in
+      elim (≤_dec p (val x)) [
+        | inl low ↦
+            let (t_is, t_at) = up_low r x end x_is e_is way_ (made_below r x p made x_good low) in
+            ( t_is, inl (lin (t_at) (reify atom) unfold follows in tt, lin (t_at & way) (reify atom) unfold follows in tt)
+            , ( lin (t_at & a₀ & low & S₀) (reify atom) unfold follows in tt
+              , lin (t_at & q₀ ✕ way & S₀) (reify atom) unfold follows in tt ) )
+        | inr above ↦
+            let from = total _ _ above in
+            elim (≤_dec (val end) p) [
+              | inl high ↦
+                  let (t_is, t_at) = up_high r x end x_is e_is way_ (made_above r end p made end_good high) in
+                  ( t_is, inl (lin (t_at & way) (reify atom) unfold follows in tt, lin (t_at) (reify atom) unfold follows in tt)
+                  , ( lin (t_at & q₁ ✕ way & S₀) (reify atom) unfold follows in tt
+                    , lin (t_at & a₁ & high & S₀) (reify atom) unfold follows in tt ) )
+              | inr below ↦
+                  let to = total _ _ below in
+                  let lo = made_above r x p made x_good from in
+                  let hi = made_below r end p made end_good to in
+                  let (r_is, (t_is, t_at)) = up_mid r x end x_is e_is lo hi in
+                  let (l, u) = settled r_is (inl (from, to)) in
+                  let r₀ = val_mono x r x_is r_is lo in
+                  let r₁ = val_mono r end r_is e_is hi in
+                  ( t_is, inl (lin (t_at & r₀) (reify atom) unfold follows in tt, lin (t_at & r₁) (reify atom) unfold follows in tt)
+                  , ( lin (t_at & l & a₀) (reify atom) unfold follows in tt
+                    , lin (t_at & u & a₁) (reify atom) unfold follows in tt ) )
+            ]
+      ]
+
+  place_down : h ≤ᶠ nought → val end ≤ val x → PlacedAt x h end (greatest (least (x ⊕ c ⊗ h) x) end) q
+  place_down down way =
+      let (_, _, _, q₀, q₁, _) = part_is in
+      let m_is = part_down down in
+      let (a₀, a₁) = aimed m_is in
+      let S₀ = slip_positive in
+      let made = add_made binary64 x (c ⊗ h) x_is m_is in
+      let p = val x + val (c ⊗ h) in
+      let r = x ⊕ c ⊗ h in
+      let way_ = le_of end x e_is x_is way in
+      elim (≤_dec p (val end)) [
+        | inl low ↦
+            let (t_is, t_at) = down_low r x end x_is e_is way_ (made_below r end p made end_good low) in
+            ( t_is, inr (lin (t_at) (reify atom) unfold follows in tt, lin (t_at & way) (reify atom) unfold follows in tt)
+            , ( lin (t_at & a₀ & low & S₀) (reify atom) unfold follows in tt
+              , lin (t_at & q₁ ✕ way & S₀) (reify atom) unfold follows in tt ) )
+        | inr above ↦
+            let from = total _ _ above in
+            elim (≤_dec (val x) p) [
+              | inl high ↦
+                  let (t_is, t_at) = down_high r x end x_is e_is way_ (made_above r x p made x_good high) in
+                  ( t_is, inr (lin (t_at & way) (reify atom) unfold follows in tt, lin (t_at) (reify atom) unfold follows in tt)
+                  , ( lin (t_at & q₀ ✕ way & S₀) (reify atom) unfold follows in tt
+                    , lin (t_at & a₁ & high & S₀) (reify atom) unfold follows in tt ) )
+              | inr below ↦
+                  let to = total _ _ below in
+                  let lo = made_above r end p made end_good from in
+                  let hi = made_below r x p made x_good to in
+                  let (r_is, (t_is, t_at)) = down_mid r x end x_is e_is lo hi in
+                  let (l, u) = settled r_is (inr (from, to)) in
+                  let r₀ = val_mono end r e_is r_is lo in
+                  let r₁ = val_mono r x r_is x_is hi in
+                  ( t_is, inr (lin (t_at & r₀) (reify atom) unfold follows in tt, lin (t_at & r₁) (reify atom) unfold follows in tt)
+                  , ( lin (t_at & l & a₀) (reify atom) unfold follows in tt
+                    , lin (t_at & u & a₁) (reify atom) unfold follows in tt ) )
+            ]
+      ]
+
+  -- The place of the text, for a step whose end is on the side that the sign of h says
+  pub placed_at : (le zero h ≡ true → val x ≤ val end) → (h ≤ᶠ nought → val end ≤ val x) → PlacedAt x h end (node x h end c) q
+  placed_at ups downs = by_sign (le zero h) refl
+    where
+      by_sign : (b : Bool) → le zero h ≡ b
+          → PlacedAt x h end (cond b (least (greatest (x ⊕ c ⊗ h) x) end) (greatest (least (x ⊕ c ⊗ h) x) end)) q
+      by_sign true up = place_up up (ups up)
+      by_sign false side =
+          let down : h ≤ᶠ nought = elim (order h nought (number h h_good.0) refl) [
+            | inl less ↦ le_of_lt h nought less
+            | inr more ↦ never (sym side ∙ more)
+          ] in
+          place_down down (downs down)
+
+-- ---- The parts of the table
+
+pub part_2 : PartOf (ratio 1 5) (1 // 5)
+unfolding tests val
+part_2 = (tt, tt, tt, tt, tt, (tt, tt))
+pub part_3 : PartOf (ratio 3 10) (3 // 10)
+unfolding tests val
+part_3 = (tt, tt, tt, tt, tt, (tt, tt))
+pub part_4 : PartOf (ratio 3 5) (3 // 5)
+unfolding tests val
+part_4 = (tt, tt, tt, tt, tt, (tt, tt))
+pub part_6 : PartOf (ratio 7 8) (7 // 8)
+unfolding tests val
+part_6 = (tt, tt, tt, tt, tt, (tt, tt))

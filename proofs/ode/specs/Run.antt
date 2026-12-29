@@ -1,18 +1,21 @@
 -- What the main loop of `integrate` promises: a chain of accepted steps.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.core.specs.Numbers.F64 use abs, forget_nan_bits
 from Rattle.errors.specs use called
 from Rattle.ode.specs.Names use bad_budget, bad_control, bad_rounding, bad_scale, many_components, operation, unachievable
 from Rattle.ode.specs.Contracts use
-    Accepts, all_of, and_then, any_of, are_same, checked, good_bound, if_true, int, integrand_failed, invalid, scale_is_good, step_control_failed, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
+    Accepts, all_of, and_then, any_of, are_same, checked, eff_zero, good_bound, if_true, int, integrand_failed, invalid, scale_is_good, step_control_failed, ◌⊕◌, ◌⊖◌, ◌⊗◌, ◌⊘◌
 from Rattle.ode.types use Accepted, OdeIntegrator, OdeSolution, Quadrature-Type, StepControl, StepEstimate
 from Rattle.errors.types use solve-SolveError, solve-SolveFailure, solve-StepControlFailure
 from RattleFloats.Ieee use Float, binary64, eq, finite, is_nan, le, lt, neg, of_bits
+from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use Err, Ok, Result
 from RattleOwnership.References use RefValue
 from native.Bool use leb
 from native.List use get_elem?, replicate
 from Rattle.core.specs.Numbers.F64.Plain use greatest
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, 𝟙, ◌//◌
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
@@ -112,14 +115,27 @@ affordable self x1 x2 i _ _ = true
 
 -- ---- The errors of `integrate`
 
--- The checks before the range is read: the step budget and `tiny`, then the number of components.
-abbrev pub budget_inputs : {E : Type 0} → OdeIntegrator → (size : ℕ) → Result (Unit {0}) (solve-SolveError E)
-budget_inputs self size =
-    and_then (checked (leb self.max_steps 1000000 && finite self.tiny) (invalid bad_budget)) (checked (leb size 4096) (invalid many_components))
+-- The checks before the length of the range is read, in their order: the step budget and `tiny`, then the number of
+-- components, then the two ends, which are finite numbers.
+abbrev pub budget_inputs : {E : Type 0} → OdeIntegrator → (size : ℕ) → (x1 x2 : Float) → Result (Unit {0}) (solve-SolveError E)
+budget_inputs self size x1 x2 =
+    and_then (checked (leb self.max_steps 1000000 && finite self.tiny) (invalid bad_budget))
+      (and_then (checked (leb size 4096) (invalid many_components)) (checked (finite x1 && finite x2) (invalid bad_control)))
 
--- A range or a first step without a length: the result is zero.
+-- A range without a length, or a finite first step without a length: the result is zero. `are_same` alone is true for an
+-- infinite first step, because its tolerance is then infinite. `Short` gives the exact numbers.
 abbrev pub no_range : OdeIntegrator → (x1 x2 : Float) → Bool
-no_range self x1 x2 = are_same x1 x2 || are_same self.initial_step (of_bits binary64 4427486594234968593)
+no_range self x1 x2 = are_same x1 x2 || (finite self.initial_step && are_same self.initial_step (of_bits binary64 4427486594234968593))
+
+-- Two numbers are at most 1e-12 (1 + M) apart, for each bound M of their sizes. What the rounding of the test can add is
+-- less than one part in 2^51.
+abbrev pub Same : (a b : ℚ) → Type 0
+Same a b = (M : ℚ) → Q.abs a Q.≤ M → Q.abs b Q.≤ M → Q.abs (a Q.- b) Q.≤ val eff_zero Q.* (𝟙 Q.+ M) Q.* (𝟙 Q.+ 1 // (2 ^ 51))
+
+-- What a zero result with no step says of the exact numbers: the range is short, or the first step is finite and is as near
+-- to 1e-12.
+abbrev pub Short : OdeIntegrator → (x1 x2 : Float) → Type 0
+Short self x1 x2 = Same (val x1) (val x2) ⊎ (IsFinite self.initial_step × Same (val self.initial_step) (val eff_zero))
 
 abbrev pub good_rate : Option Float → Bool
 good_rate none = true
@@ -134,9 +150,9 @@ rounding_check none = Ok tt
 rounding_check (some rounding) = checked (all_of good_bound rounding) (invalid bad_rounding)
 
 -- The checks of the controls, in their order: finite numbers and a rate that is not negative, then the scale, then the bounds.
-abbrev pub control_inputs : {E : Type 0} → OdeIntegrator → (x1 x2 : Float) → Result (Unit {0}) (solve-SolveError E)
-control_inputs self x1 x2 =
-    and_then (checked (all_of finite (x1 ∷ x2 ∷ self.initial_step ∷ self.minimum_step ∷ []) && not (is_nan self.accuracy) && good_rate self.rate) (invalid bad_control))
+abbrev pub control_inputs : {E : Type 0} → OdeIntegrator → Result (Unit {0}) (solve-SolveError E)
+control_inputs self =
+    and_then (checked (all_of finite (self.initial_step ∷ self.minimum_step ∷ []) && not (is_nan self.accuracy) && good_rate self.rate) (invalid bad_control))
       (and_then (scale_check self.scale) (rounding_check self.rounding))
 
 abbrev pub control_of : OdeIntegrator → StepControl
@@ -177,23 +193,25 @@ Ends {E} {F} post passes self x1 x2 x plan y f debt e =
           ⊎ ((le (int 0) ((x' ⊖ x2) ⊗ (x2 ⊖ x1)) ≡ false) × (le (abs plan') self.minimum_step ≡ true)
               × (e ≡ step_control_failed solve-StepControlFailure.BelowMinimumStep))))
 
--- A result is the zeros for a range or a first step without a length, or the end of `n` accepted steps. Then `x` is not
--- before `x2`, and `n` is from 1 to `max_steps`. `good` counts the steps with the length that they tried first, and
--- `reduced` counts the others. `x` is `x2`, or it is so near to `x2` that the product with the length of the range rounds
--- to 0. The range has a length, and the checks of the controls passed. An error is that of the checks, or `max_steps` turns do not reach `x2`,
--- or a turn after fewer ends the run.
+-- Each result has two finite ends. It is the zeros for a range or a first step without a length, or the end of `n`
+-- accepted steps. `Short` says on exact numbers what has no length. After `n` steps, `x` is not before `x2`, and `n` is
+-- from 1 to `max_steps`. `good` counts the steps with the length that they tried first, and `reduced` counts the others.
+-- `x` is `x2`, or it is so near to `x2` that the product with the length of the range rounds to 0. The range has a length,
+-- and the checks of the controls passed. An error is that of the checks, or `max_steps` turns do not reach `x2`, or a turn
+-- after fewer ends the run.
 abbrev pub Integrated {ℓ} : {E F : Type 0} (post : F → Float × RefValue (List Float) → Result (List Float) E → F → Type ℓ) (passes : E → Bool)
     → (self : OdeIntegrator) (size : ℕ) (x1 x2 : Float) (start : F) → Result OdeSolution (solve-SolveError E) → Type ℓ
 Integrated {E} {F} post passes self size x1 x2 start (Err e) =
-    Lift {0, ℓ} ((budget_inputs {E = E} self size ≡ Err e)
-      ⊎ ((budget_inputs {E = E} self size ≡ Ok tt) × (no_range self x1 x2 ≡ false) × (control_inputs {E = E} self x1 x2 ≡ Err e)))
+    Lift {0, ℓ} ((budget_inputs {E = E} self size x1 x2 ≡ Err e)
+      ⊎ ((budget_inputs {E = E} self size x1 x2 ≡ Ok tt) × (no_range self x1 x2 ≡ false) × (control_inputs {E = E} self ≡ Err e)))
     ⊎ ((n : ℕ) × (x : Float) × (plan : Float) × (y : List Float) × (debt : List Float) × (f : F)
-      × (budget_inputs {E = E} self size ≡ Ok tt) × (no_range self x1 x2 ≡ false) × (control_inputs {E = E} self x1 x2 ≡ Ok tt)
+      × (budget_inputs {E = E} self size x1 x2 ≡ Ok tt) × (no_range self x1 x2 ≡ false) × (control_inputs {E = E} self ≡ Ok tt)
       × Turns post self size x1 x2 start n x plan y debt f × Continues self x1 x2 n x plan
       × ( Lift {0, ℓ} ((n ≡ self.max_steps) × (e ≡ step_control_failed solve-StepControlFailure.StepsExhausted))
         ⊎ ((n < self.max_steps) × Ends post passes self x1 x2 x plan y f debt e)))
 Integrated {E} {F} post passes self size x1 x2 start (Ok solution) =
-    ((no_range self x1 x2 ≡ true)
+    (budget_inputs {E = E} self size x1 x2 ≡ Ok tt)
+    × (((no_range self x1 x2 ≡ true) × Short self x1 x2
       × (solution.values ≡ replicate size (int 0)) × (solution.counts.good + solution.counts.reduced ≡ 0))
     ⊎ ((n : ℕ) × (x : Float) × (plan : Float) × (debt : List Float) × (last : F)
       × (all : Turns post self size x1 x2 start n x plan solution.values debt last) × (affordable self x1 x2 0 debt solution.values ≡ true)
@@ -201,8 +219,8 @@ Integrated {E} {F} post passes self size x1 x2 start (Ok solution) =
       × (solution.counts.good + solution.counts.reduced ≡ n) × (1 ≤ n) × (n ≤ self.max_steps) × (self.max_steps ≤ 1000000)
       × (solution.counts.good ≡ full_steps post self size x1 x2 start n x plan solution.values debt last all)
       × (solution.counts.reduced ≡ reduced_steps post self size x1 x2 start n x plan solution.values debt last all)
-      × (eq ((x ⊖ x2) ⊗ (x2 ⊖ x1)) (int 0) ≡ true) × (control_inputs {E = E} self x1 x2 ≡ Ok tt)
-      × (no_range self x1 x2 ≡ false))
+      × (eq ((x ⊖ x2) ⊗ (x2 ⊖ x1)) (int 0) ≡ true) × (control_inputs {E = E} self ≡ Ok tt)
+      × (no_range self x1 x2 ≡ false)))
 
 -- The callback of a quadrature as a system of one component: it reads the place alone.
 abbrev pub Integrand {ℓ} : {E F : Type 0} (post : F → Float → Result Float E → F → Type ℓ)
