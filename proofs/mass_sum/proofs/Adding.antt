@@ -1,0 +1,185 @@
+-- One step of `summed`: a rest that is finite is exact, for all sizes of the two numbers.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.fmath_dd.specs.Model use two_sum
+from Rattle.interval.specs.Bits use SumBits, SumNan, direct_widening, grown_down, grown_up, size_of
+from Rattle.interval.specs.Ends use WholeEnds
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ, HoldsQ
+from Rattle.interval.specs.Laws use AddsQ
+from Rattle.interval.types use Ivl
+from Rattle.mass_sum.crate.proofs.Base use above_low, add_gives, below_high, high_below, low_above, sum_parts
+from Rattle.mass_sum.specs.Sums use AllFinite, SumsAll, highs, lows
+from RattleFloats.Ieee use Float, add, binary64, fin, fits, inf, is_nan, nan, neg, sub
+from RattleFloats.Proofs.ErrorFree use Good, Held-val
+from RattleFloats.Proofs.ExactSteps use exact_sum
+from RattleFloats.Proofs.FloatOps use Gives, round_gives, sub_made
+from RattleFloats.Proofs.Held use Held
+from RattleSep.Proofs.Ieee.Fits use add-fits
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from reals.Rational.Rat use ℚ, 𝟘, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+neg_part : (b : Float) → IsFinite (neg b) → IsFinite b
+neg_part (fin _ _ _) _ = tt
+neg_part (inf _) never = absurd never
+neg_part (nan _ _ _) never = absurd never
+
+-- A finite difference has finite terms.
+gap_parts : (a b : Float) → IsFinite (sub binary64 a b) → IsFinite a × IsFinite b
+gap_parts a b h = let (A, B) = sum_parts a (neg b) h in (A, neg_part b B)
+
+-- A finite result is the rounded number, also near the largest float.
+plus_is : (a b : Float) → IsFinite (add binary64 a b) → val (add binary64 a b) ≡ fl binary64 (val a + val b)
+plus_is a b h = let (A, B) = sum_parts a b h in (add_gives a b A B (inr h)).1
+
+less_is : (a b : Float) → IsFinite (sub binary64 a b) → val (sub binary64 a b) ≡ fl binary64 (val a - val b)
+less_is a b h =
+    let (A, B) = gap_parts a b h in
+    let (s, n, c, positive, result, value) = sub_made binary64 a b A B in
+    (subst₂ (Gives binary64) (sym result) (sym value) (round_gives binary64 s n c positive) (inr h)).1
+
+pub record Exact (a b : Float) : Type 0 where
+  pub parts : IsFinite a × IsFinite b × IsFinite (two_sum a b).0
+  pub is : val (two_sum a b).0 + val (two_sum a b).1 ≡ val a + val b
+
+-- The contract of `two_sum` has a limit of 2 ^ 1014 for the terms. Here a finite rest is the only condition: each step before it is
+-- finite then, so none overflowed.
+pub two_exact : (a b : Float) → T (fits binary64 a) → T (fits binary64 b) → IsFinite (two_sum a b).1 → Exact a b
+two_exact a b fa fb E =
+    let s = add binary64 a b in
+    let f = sub binary64 s a in
+    let g = sub binary64 s f in
+    let c = sub binary64 a g in
+    let d = sub binary64 b f in
+    let (C, D) = sum_parts c d E in
+    let (A, G) = gap_parts a g C in
+    let (S, F) = gap_parts s f G in
+    let (B, _) = gap_parts b f D in
+    let hv = plus_is a b S in
+    let x = exact_sum binary64 _ _ (Held-val a (A, fa)) (Held-val b (B, fb)) in
+    let f_is : fl binary64 (fl binary64 (val a + val b) - val a) ≡ val f = sym (less_is s a F ∙ ap (λ z. fl binary64 (z - val a)) hv) in
+    let g_is : val g ≡ val s - val f = less_is s f G ∙ subst₂ (λ y z. Held binary64 (y - z)) (sym hv) f_is x.back in
+    let c_is : val c ≡ val a - (val s - val f) =
+      less_is a g C ∙ ap (λ z. fl binary64 (val a - z)) g_is ∙ subst₂ (λ y z. Held binary64 (val a - (y - z))) (sym hv) f_is x.first in
+    let d_is : val d ≡ val b - val f = less_is b f D ∙ subst (λ z. Held binary64 (val b - z)) f_is x.second in
+    let e_is : val (add binary64 c d) ≡ val a + val b - val s =
+      plus_is c d E ∙ ap (fl binary64) (lin (c_is & d_is) (reify atom) unfold follows in tt)
+        ∙ subst (λ z. Held binary64 (val a + val b - z)) (sym hv) x.error in
+    record { parts = (A, B, S); is = lin e_is (reify atom) unfold follows in tt; }
+
+-- ---- A sum of intervals with finite ends has terms with finite ends
+
+look : {A : Type 0} (b : Bool) → (T b → A) → ((T b → ⊥) → A) → A
+look true f _ = f tt
+look false _ g = g λ never. never
+
+not_whole : (r : Ivl) {A : Type 0} → IsFinite r.lo → WholeEnds r → A
+not_whole r finite (low, _) = absurd (subst IsFinite low finite)
+
+pub terms_finite : (a b r : Ivl) → AddsQ a b r → IsFinite r.lo → IsFinite r.hi
+    → (IsFinite a.lo × IsFinite b.lo) × (IsFinite a.hi × IsFinite b.hi)
+unfolding SumBits SumNan
+terms_finite a b r (_, _, _, bits, nans) L H =
+    look (is_nan (add binary64 a.lo b.lo)) (λ h. not_whole r L (nans.0 h)) λ low.
+      look (is_nan (add binary64 a.hi b.hi)) (λ h. not_whole r L (nans.1 h)) λ high.
+        let (l, h) = bits low high in
+        ( sum_parts a.lo b.lo (gap_parts _ _ (subst IsFinite l L)).0
+        , sum_parts a.hi b.hi (sum_parts _ _ (subst IsFinite h H)).0 )
+
+-- ---- The invariant of the first loop, for one end of the values
+
+abbrev pub FiniteBy : (end : Ivl → Float) → List Ivl → Type 0
+FiniteBy end [] = Unit {0}
+FiniteBy end (v ∷ vs) = IsFinite (end v) × FiniteBy end vs
+
+abbrev pub sum_by : (end : Ivl → Float) → List Ivl → ℚ
+sum_by end [] = 𝟘
+sum_by end (v ∷ vs) = val (end v) + sum_by end vs
+
+-- `left` is the part of `list` that is not yet added. A sum or a rest that is not finite says nothing, and stays so.
+pub record Kept (end : Ivl → Float) (start : Float) (list left : List Ivl) (s : Float) (rest : Ivl) : Type 0 where
+  pub good : T (fits binary64 s)
+  pub so : IsFinite s → IsFinite rest.lo → IsFinite rest.hi
+      → IsFinite start × (FiniteBy end left → FiniteBy end list)
+        × HoldsQ rest (val start + (sum_by end list - sum_by end left) - val s)
+
+pub kept_begins : (end : Ivl → Float) (start : Float) (list : List Ivl) (zero : Ivl) → T (fits binary64 start) → HoldsQ zero 𝟘
+    → Kept end start list list start zero
+kept_begins end start list zero good none = record {
+  good = good;
+  so = λ S _ _. (S, (λ all. all), subst (HoldsQ zero) (lin tt (reify atom) unfold follows in tt) none);
+}
+
+-- The turn for one end: `m` is the pair of the sum and the rest, before and after.
+pub record Adds (old : Float × Ivl) (x : Float) (new : Float × Ivl) : Type 0 where
+  pub point : Ivl
+  pub low : point.lo ≡ (two_sum old.0 x).1
+  pub high : point.hi ≡ (two_sum old.0 x).1
+  pub sum : new.0 ≡ (two_sum old.0 x).0
+  pub rest : AddsQ old.1 point new.1
+
+pub kept_next : (end : Ivl → Float) (start : Float) (list : List Ivl) (v : Ivl) (later : List Ivl) (old new : Float × Ivl)
+    → T (fits binary64 (end v)) → Kept end start list (v ∷ later) old.0 old.1 → Adds old (end v) new → Kept end start list later new.0 new.1
+kept_next end start list v later old new fv kept adds = record {
+  good = subst (λ z. T (fits binary64 z)) (sym adds.sum) (add-fits binary64 old.0 (end v));
+  so = λ S L H.
+      let ((RL, PL), (RH, _)) = terms_finite old.1 adds.point new.1 adds.rest L H in
+      let e = (two_sum old.0 (end v)).1 in
+      let E : IsFinite e = subst IsFinite adds.low PL in
+      let x = two_exact old.0 (end v) kept.good fv E in
+      let (A, all, held) = kept.so x.parts.0 RL RH in
+      let point : HoldsQ adds.point (val e) =
+        ( subst (λ f. AtLeastQ f (val e)) (sym adds.low) (low_above e _ E (≤_refl ℚ_algebra _))
+        , subst (λ f. AtMostQ f (val e)) (sym adds.high) (high_below e _ E (≤_refl ℚ_algebra _)) ) in
+      let s_is = ap val adds.sum in
+      ( A
+      , (λ rest. all (x.parts.1, rest))
+      , subst (HoldsQ new.1) (lin (x.is & s_is) (reify atom) unfold follows in tt) (adds.rest.0 _ _ held point) );
+}
+
+-- After the last value: the point of the sum, plus the rest, holds the exact sum of the ends.
+pub kept_ends : (end : Ivl → Float) (start : Float) (list : List Ivl) (s : Float) (rest point r : Ivl)
+    → Kept end start list [] s rest → point.lo ≡ s → point.hi ≡ s → AddsQ point rest r → IsFinite r.lo → IsFinite r.hi
+    → IsFinite start × FiniteBy end list × (val r.lo ≤ val start + sum_by end list) × (val start + sum_by end list ≤ val r.hi)
+kept_ends end start list s rest point r kept low high added L H =
+    let ((PL, RL), (_, RH)) = terms_finite point rest r added L H in
+    let S : IsFinite s = subst IsFinite low PL in
+    let (A, all, held) = kept.so S RL RH in
+    let here : HoldsQ point (val s) =
+      ( subst (λ f. AtLeastQ f (val s)) (sym low) (low_above s _ S (≤_refl ℚ_algebra _))
+      , subst (λ f. AtMostQ f (val s)) (sym high) (high_below s _ S (≤_refl ℚ_algebra _)) ) in
+    let (l, h) = added.0 _ _ here held in
+    let under = above_low r.lo _ L l in
+    let over = below_high r.hi _ H h in
+    (A, all tt, lin under (reify atom) unfold follows in tt, lin over (reify atom) unfold follows in tt)
+
+both_finite : (list : List Ivl) → FiniteBy (λ v. v.lo) list → FiniteBy (λ v. v.hi) list → AllFinite list
+both_finite [] _ _ = tt
+both_finite (v ∷ vs) (l, ls) (h, hs) = ((l, h), both_finite vs ls hs)
+
+lows_are : (list : List Ivl) → sum_by (λ v. v.lo) list ≡ lows list
+lows_are [] = refl
+lows_are (v ∷ vs) = ap (λ z. val v.lo + z) (lows_are vs)
+
+highs_are : (list : List Ivl) → sum_by (λ v. v.hi) list ≡ highs list
+highs_are [] = refl
+highs_are (v ∷ vs) = ap (λ z. val v.hi + z) (highs_are vs)
+
+pub once : (start : Ivl) (list : List Ivl) (low high r : Ivl)
+    → r.lo ≡ low.lo → r.hi ≡ high.hi → IsFinite low.lo → IsFinite high.hi
+    → IsFinite start.lo × FiniteBy (λ v. v.lo) list × (val low.lo ≤ val start.lo + sum_by (λ v. v.lo) list)
+    → IsFinite start.hi × FiniteBy (λ v. v.hi) list × (val start.hi + sum_by (λ v. v.hi) list ≤ val high.hi)
+    → SumsAll start list r
+once start list low high r l h L H (SL, FL, under) (SH, FH, over) = inl (record {
+  start_finite = (SL, SH);
+  all_finite = both_finite list FL FH;
+  finite = (subst IsFinite (sym l) L, subst IsFinite (sym h) H);
+  low = lin (under & ap val l & lows_are list) (reify atom) unfold follows in tt;
+  high = lin (over & ap val h & highs_are list) (reify atom) unfold follows in tt;
+})
