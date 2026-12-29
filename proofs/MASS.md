@@ -7,13 +7,20 @@ the parts below, and each crate builds with no open goal.
 `mass_sum`, `mass_series` and `mass_closed` have the text of SCX `main` at `9a0694406f`. The repair SCX #962 of `closed.rs` is on `main`, with a change by the
 maintainers (`f97ba8891c`), and `mass_closed` is about that commit.
 
-The other crates are about repairs in pull requests that are open: `mass_slivers` about SCX #1020, `mass_joins` about SCX #1020 and #1029, and `mass_strip` and
-`mass_patch` about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of its net. `mass_cuts`,
-`mass_slit` and `mass_slit_whole` are about SCX commit `2572d42bf5`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a closed net, that of a slit
-in a face, and that of a span that has no float on a moved copy of its net. `curve_eval` is about SCX #1080. The file `pairs.py` of a crate has the commit.
+`mass_slivers` and `curve_eval` have the text of SCX `main` at `cabbc1efc0`, with the repairs SCX #1020 and #1080.
 
-The text of `breaks.rs`, `enclose.rs` and `patch.rs` on `main` differs from that of these crates by the open pull requests and by one more change: SCX #927
-put the method `Surface::net` in the place of the function `net_of`. The two have the same result.
+**The other crates are about our versions of repairs that are on SCX `main` now with changes by the maintainers. They are not about the text of `main`.** `mass_joins` is
+about SCX #1020 and #1029, and `mass_strip` and `mass_patch` about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of
+its net. `mass_cuts`, `mass_slit` and `mass_slit_whole` are about SCX commit `2572d42bf5`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a
+closed net (#1068), that of a slit in a face (#1365), and that of a span that has no float on a moved copy of its net (#2150). The file `pairs.py` of a crate has the commit.
+
+At `cabbc1efc0`, these results do not apply to the text of `main`:
+
+- `mass_links` proves that no hidden corner is inside a cell that `rim` reads. On `main`, `rim` also reads a cell with a corner inside. `mass_rim` is about the older rule of `rim`, and
+  its premise that the trim has a derivative over the cell (`Runs`) is not true for such a cell.
+- On `main`, the list of `net_lines` can stop after a given number of lines. No theorem is about a list that stops.
+- On `main`, a face of 64 periods or more whose net has a short span has no bound. The theorems on the lost spans of such a face are about a way that the code does not take now.
+- On `main`, a face can go past an open end of its net, and the gap of a cut grows there (`NurbsSurface::cut_gap_over`). The premises of `mass_slit` on the end rows do not have this.
 
 A separate review looked for contracts that say less than their text. Three clauses were repaired. "Proved" here never
 means that a range is narrow: the whole line is always a correct answer.
@@ -25,14 +32,14 @@ means that a range is narrow: the whole line is always a correct answer.
 | `enclose.rs`: one cell | `mass_cell` | the value of a cell with finite ends holds the double integral of a smooth function over the cell, with the Taylor form about any finite centre. The code takes `middle`: for two finite ends in order, it is at the low end or above it, and below the high end (`smooth_run` in `specs/Enclosure.antt`) | yes, `pairs.py` |
 | `closed.rs` | `mass_closed` | the closed form for spheres, cylinders, cones and tori holds the double integral of the flux over a rectangle of angles (or heights), for any three stored axes. Not proved: that this is the integral over the rational parameters of `rect` and `rect_angles` | yes, `pairs.py` |
 | `patch.rs` | `mass_patch` | the series of a NURBS patch hold the exact surface. The premises about `KnotVector` and `NurbsSurface` are from a review of their constructors | yes, `pairs.py` |
-| `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `speeds` and `cap_area`. The area times the reach that `seams` returns holds the flux through all slits and corner holes that one face reaches. Not proved: that the faces, the strips, the slits, the holes and the caps close together. The Rust text is SCX commit `c4a1b1b5b6`, which is not in SCX `main` yet. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | yes, `pairs.py` |
+| `enclose.rs`: strips beside a line or a cut | `mass_strip` | the value that `strip_value` leaves in a cell holds the weighted flux of the strip from the edge to the true surface, on each way out. The premises are listed at the top of `specs/Premises.antt`, and `specs/Witness.antt` has three examples that meet all of them. Also proved: `overrun`, `slip`, `strays`, `line_hits`, `speeds` and `cap_area`. The area times the reach that `seams` returns holds the flux through all slits and corner holes that one face reaches. Not proved: that the faces, the strips, the slits, the holes and the caps close together. The Rust text is SCX commit `c4a1b1b5b6`, our version of SCX #1030, and not that of SCX `main`. `largest`, `taylor`, `ruled_part`, `patches` and `crosses` are premises, not proved code | yes, `pairs.py` |
 | `enclose.rs`: the strips of a face with a slit (`Slits`, `Passed`, `overrun`, `strip_value`) | `mass_slit` | the sum of the cells of a path holds the flux of the full strip, with the triangles at the common ends of the cells. This has open premises (see below) | yes, `pairs.py` |
 | `enclose.rs`: the sum over the faces (`prepare`, `caps_bound`, `total`, and the caps in `walk` and `walk_loop`) | `mass_slit_whole` | the range of the volume holds the flux through all caps, slits and holes of all faces, the values of the faces taken whole, and one number for each cell. It also has one theorem each for a cell, a strip and the slits of a face, with the premises that no proof gives (see below) | yes, `pairs.py` |
 | `enclose.rs`: a span cell whose box passes a line | `mass_rim` | the value of `span` holds the weighted integral of the cell also where `rim` reads it by the formula of one patch. The premises are in one record at the top of `specs/Witness.antt`, with two examples that meet all of them. Also proved: to make the running sums new changes no cell | yes, `pairs.py` |
 | `breaks.rs`: `told` and `net_lines`; `enclose.rs`: `rough`, `long`, `crosses` and `patches` | `mass_cuts` | the parts of a box are the box cut at the lines, and no line of any copy of the net is inside a part (see below). For a surface that is not a net, nothing is said about its lines | yes, `pairs.py` |
 | `breaks.rs` and `enclose.rs`: the joins and the runs | `mass_joins` | no corner of a trim or of an edge is inside a run, or the run is read with a bound that permits a corner (see below) | yes, `pairs.py` |
 | `enclose.rs`: `slivers`, `net_range`, `spans_over` and `span_range` | `mass_slivers` | the range of a sliver holds its part of the cell, also with a corner of the trim inside (see below) | yes, `pairs.py` |
-| `patch.rs`: `coeffs2` and `centred_in`, with what they call in `scx-curve` (`hull.rs`, `curve.rs`) and `scx-nurbs` (`eval_over.rs`) | `curve_eval` | the ranges of a trim over a range in its domain hold the point and each derivative, from both sides of each knot, for a trim without weights. `boxes_over` with `hodograph_boxes`: the same for the derivatives of a trim with weights (see below) | yes, `pairs.py`, but for four parts (see below) |
+| `patch.rs`: `coeffs2` and `centred_in`, with what they call in `scx-curve` (`hull.rs`, `curve.rs`) and `scx-nurbs` (`eval_over.rs`) | `curve_eval` | the ranges of a trim over a range in its domain hold the point and each derivative, from both sides of each knot, for a trim without weights. `boxes_over` with `hodograph_boxes`: the same for the derivatives of a trim with weights (see below) | yes, `pairs.py`, but for three parts (see below) |
 | `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | yes, `pairs.py` |
 
 `DIR` is an SCX checkout that has the commits. Two programs compare the Rust text with the proved text, token by token:
@@ -167,7 +174,7 @@ The assembly found two premises of `mass_slit` that no input meets, and they are
   `specs/ExampleFar.antt` names the flux of one far copy, not of all.
 - That the faces, the strips, the slits, the holes and the caps close together is not proved. So no theorem names the volume of a body.
 
-`mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `2734e06d2c`:
+`mass_slivers` has the text of `spans_over`, `net_range`, `span_range` and `slivers` from SCX commit `cabbc1efc0`:
 
 - `specs/Total.antt`: the range of `slivers` holds the flux of the parts that it takes off, with any number of corners of the trim inside.
 - `specs/Covered.antt`: with a range of the rest, it holds the flux of the full cell.
@@ -179,7 +186,7 @@ for a trim without weights, with the repair of `hodograph_boxes`. It stays open 
 the two crates: the contract of `coeffs2` in `curve_eval` and the premise in `mass_slivers` are two texts. Two premises stay: the range of `span_g` over one
 knot span of the surface, and a sum in `span_range` that does not overflow.
 
-`curve_eval` has the text of SCX commit `887b3d89c9`: `main` with the repair of `hodograph_boxes`, SCX #1080, which is not in SCX `main` yet. The theorems:
+`curve_eval` has the text of SCX commit `cabbc1efc0`: `main` with the repair of `hodograph_boxes`, SCX #1080. The theorems:
 
 - `boxes_law` in `specs/Hodograph.antt`: each box of `hodograph_boxes` holds the derivative of its order on each span that the range overlaps. There is no
   condition on the length of a span or on the ends of a box, and the number of coordinates is free. `lost_refused` in `specs/Witness.antt` proves that the
@@ -194,10 +201,9 @@ knot span of the surface, and a sum in `span_range` that does not overflow.
 
 The premises: the numbers of the curve are as `NurbsCurve::new` and `KnotVector::new` test them (`CurveWell`, `RationalWell`, `FewEqual`). This is from a review.
 
-**Open in `curve_eval`:** weights in `centred_in`, `jet_span`, `piece` and `hull_with`; `Curve2::OnChart`; the result of `boxes_over` for a range past the domain. Four parts of
+**Open in `curve_eval`:** weights in `centred_in`, `jet_span`, `piece` and `hull_with`; `Curve2::OnChart`; the result of `boxes_over` for a range past the domain. Three parts of
 the Rust text have only a review:
 
-- `centred_in` takes the place in the middle by `short_of`, the text of SCX #1029. Without it, the place can be the high end of the range, and then the span can be the wrong one;
 - `spans` asks a cache of the curve (`RunTree`) first, and the proof does not have it;
 - `pieces` collects the whole spans in runs. For more than one derivative, a run then reads each span by itself;
 - `point_span` and `integer` of `eval_over.rs` have other functions in their place.
@@ -229,9 +235,9 @@ without such a knot inside.
 programs that show them. The crates `mass_closed`, `mass_joins`, `mass_strip`, `mass_rim`, `mass_cuts` and `mass_links` are the
 first parts of the proofs for the repairs.
 
-**A face that goes round a closed net 64 times or more:** `crosses` can say that no line is inside, and then one patch is read for the full box. On SCX `main`,
-the range for a screw strip of 66.4 turns with the volume 796.8 was 133 too high (asked width 1). The repair is SCX #1068, which is not in SCX `main` yet.
-`mass_cuts` proves the functions of the repair. `mass_strip` is about the text before the repair, and its premise on the patches is not true for such a box.
+**A face that goes round a closed net 64 times or more:** `crosses` can say that no line is inside, and then one patch is read for the full box. On SCX `main` before the repair,
+the range for a screw strip of 66.4 turns with the volume 796.8 was 133 too high (asked width 1). The repair is SCX #1068, and SCX `main` has it now with
+another text. `mass_cuts` proves the functions of our version. `mass_strip` is about the text before the repair, and its premise on the patches is not true for such a box.
 
 ## Not covered
 
