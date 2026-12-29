@@ -4,10 +4,8 @@ The subject is the certified volume of SCX: `enclose_volume` and `volume_sign` i
 must be in it. These proofs are work in progress. **There is no proof yet that a complete range holds the volume of a body.** The proofs cover
 the parts below, and each crate builds with no open goal.
 
-`mass_sum`, `mass_series` and `mass_closed` have the text of SCX `main` at `9a0694406f`. The repair SCX #962 of `closed.rs` is on `main`, with a change by the
-maintainers (`f97ba8891c`), and `mass_closed` is about that commit.
-
-`mass_slivers` and `curve_eval` have the text of SCX `main` at `cabbc1efc0`, with the repairs SCX #1020 and #1080.
+Five crates have the text of SCX `main` at `9628029190`: `mass_sum`, `mass_series`, `mass_closed`, `mass_slivers` and `curve_eval`. The repairs SCX #962, #1020
+and #1080 are in it. `mass_sum` has the new sum of the cells, with an exact remainder and one rounding at the end (`summed`).
 
 **The other crates are about our versions of repairs that are on SCX `main` now with changes by the maintainers. They are not about the text of `main`.** `mass_joins` is
 about SCX #1020 and #1029, and `mass_strip` and `mass_patch` about SCX #1030. `mass_cell`, `mass_rim` and `mass_links` are about SCX #1040, the cells of a face along a line of
@@ -27,7 +25,7 @@ means that a range is narrow: the whole line is always a correct answer.
 
 | Part of `crates/scx-mass/src` | Crate | What is proved | Text comparison |
 |---|---|---|---|
-| `enclose.rs`: the signs, the bounds and the sum | `mass_sum` | the sum of the cells holds the sum of the exact values, and a sign is given only when the range decides it | yes, `unit.py` |
+| `enclose.rs`: the signs, the bounds and the sum | `mass_sum` | the sum of the cells holds the sum of the exact values, and a sign is given only when the range decides it. This is for any number of cells, and also after an overflow or a NaN | yes, `unit.py` and `pairs.py` |
 | `tseries.rs` | `mass_series` | each operation on two-variable series holds the exact operation, also for division. A coefficient that is exactly 0 has one correct result, and `specs/Refused.antt` has examples of a result that the promise refuses | yes, `unit.py` |
 | `enclose.rs`: one cell | `mass_cell` | the value of a cell with finite ends holds the double integral of a smooth function over the cell, with the Taylor form about any finite centre. The code takes `middle`: for two finite ends in order, it is at the low end or above it, and below the high end (`smooth_run` in `specs/Enclosure.antt`) | yes, `pairs.py` |
 | `closed.rs` | `mass_closed` | the closed form for spheres, cylinders, cones and tori holds the double integral of the flux over a rectangle of angles (or heights), for any three stored axes. Not proved: that this is the integral over the rational parameters of `rect` and `rect_angles` | yes, `pairs.py` |
