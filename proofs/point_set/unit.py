@@ -76,8 +76,6 @@ UNIT = Unit(
     },
     complete=("point_set",),
     not_proved=(
-        "that each point is in the polygon of `convex_hull`, and that the exact turn at the first and at the last point of the order is to"
-        " the left. For finite points the vertices are exactly those that the two passes with the exact turn leave",
         "the order of the passes of `convex_hull` if a coordinate is a NaN: the bits of a NaN are open, and thus its place in `total_cmp`."
         " No public function gives it such a point: `tighten` takes only the points with two finite coordinates",
         "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",
