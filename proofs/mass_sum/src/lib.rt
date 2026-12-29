@@ -1,13 +1,17 @@
 //! The signs, the small bounds and the outward sum of `crates/scx-mass/src/enclose.rs`.
 //!
 //! The functions follow the Rust file line by line. `Real` is an `f64` whose operations need no
-//! proof that they give no NaN. `Engine`, `Set` and `Cell` have only the fields that the sum reads.
+//! proof that they give no NaN. `Engine`, `Set` and `Cell` have only the fields that the sum reads, and
+//! `MassError` has only the error that a walk over the cells can give.
 
 #![targets("x86_64-linux")]
 
+use core::marker::PhantomData;
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 
+use budget::Stop;
+use fmath_dd::two_sum;
 use interval::{Ivl, round_down, round_up};
 
 ghost { from Rattle.interval.types use Ivl };
@@ -19,10 +23,12 @@ const ZERO: Real = 0.0;
 const HALF: Real = 0.5;
 const ONE: Real = 1.0;
 const TWO: Real = 2.0;
-const EIGHT: Real = 8.0;
 const MINUS_ONE: Real = -1.0;
 const EPSILON: Real = MaybeNan::new(f64::EPSILON);
 const INFINITY: Real = MaybeNan::new(f64::INFINITY);
+
+/// The cells gone over between two calls of a walk's `poll`.
+const POLL: usize = 1 << 12;
 
 /// `is_finite` of `f64`, which `MaybeNan<f64>` does not have.
 trait FloatTests: Copy {
@@ -169,23 +175,6 @@ fn mag(x: Ivl) -> Ivl
     Ivl::from(x.mag())
 }
 
-/// `x` less its rounding at each end (a few units in the last place of its larger end). A range no
-/// wider than twice that is its middle.
-#[total]
-fn unrounded(x: Ivl) -> Ivl
-    ensures { specs.Shrinks x result }
-{
-    if !x.is_finite() {
-        return x;
-    }
-    let e = EIGHT * EPSILON * x.lo.abs().max(x.hi.abs()).max(ONE);
-    if x.hi - x.lo > TWO * e {
-        Ivl::new(x.lo + e, x.hi - e)
-    } else {
-        Ivl::from(x.mid())
-    }
-}
-
 /// An upper bound of `|x|` as an interval.
 #[total]
 fn norm(x: [Ivl; 3]) -> Ivl
@@ -248,21 +237,38 @@ struct Cell {
     value: Ivl,
 }
 
-/// The parts of a set that do not come from cells.
+/// The parts of a set that do not come from cells. `faces` has only the lifetime of the faces.
 #[derive(Clone, Copy)]
 #[total]
-struct Set {
+struct Set<'a> {
+    faces: PhantomData<&'a ()>,
     /// The caps' bound, and the weighted values of the faces taken whole.
     caps: Ivl,
     /// The weighted values of the faces taken whole alone.
     whole: Ivl,
 }
 
+/// The one error of the walks over the cells.
+#[derive(Clone, Copy)]
+#[total]
+pub enum MassError {
+    /// The stop flag was set.
+    Cancelled,
+}
+
+/// The stop flag of a measurement: the one field of `Meter` that `poll` reads.
+#[derive(Clone, Copy)]
+#[total]
+struct Meter<'a> {
+    stop: &'a Stop,
+}
+
 /// The fields of `Engine` that the sum reads and writes.
 #[derive(Drop)]
 #[total]
-struct Engine {
-    set: Set,
+struct Engine<'a, 'm> {
+    set: Set<'a>,
+    meter: Meter<'m>,
     cells: Vec<Cell>,
     lo: Real,
     hi: Real,
@@ -272,7 +278,7 @@ struct Engine {
     drift: Real,
 }
 
-impl Engine {
+impl<'a> Engine<'a, '_> {
     /// Adds a cell's enclosure to the running sums (`add`), or takes it out.
     #[total]
     fn tally(&mut self, v: Ivl, add: bool)
@@ -297,39 +303,131 @@ impl Engine {
         }
     }
 
+    /// Looks at the stop flag, charging nothing.
+    #[total]
+    fn poll(&self) -> Result<(), MassError>
+        ensures { (e : _) → result ≡ Err e → self.now.meter.stop.now.asked ≡ true }
+    {
+        self.meter.stop.check().map_err(|_| MassError::Cancelled)
+    }
+
     /// `lo` and `hi` summed afresh from the cells.
     #[total]
-    fn resum(&mut self)
+    fn resum(&mut self) -> Result<(), MassError>
         ensures { (self.new.set ≡ self.old.set) × (self.new.cells ≡ self.old.cells) × (self.new.open ≡ self.old.open) }
-        ensures fresh { self.new.drift ≡ specs.nought }
+        ensures fresh { result ≡ Ok tt → self.new.drift ≡ specs.nought }
+        ensures ends {
+            result ≡ Ok tt
+            → specs.Resums (λ v. v.lo) self.old.cells self.new.lo × specs.Resums (λ v. v.hi) self.old.cells self.new.hi
+        }
+        ensures stopped { (e : _) → result ≡ Err e → (self.new ≡ self.old) × (self.old.meter.stop.now.asked ≡ true) }
     {
         let (mut lo, mut hi) = (ZERO, ZERO);
-        for c in &self.cells {
-            if c.value.is_finite() {
-                lo += c.value.lo;
-                hi += c.value.hi;
+        for block in self.cells.chunks(POLL) {
+            self.poll()?;
+            for c in block {
+                if c.value.is_finite() {
+                    lo += c.value.lo;
+                    hi += c.value.hi;
+                }
             }
         }
         (self.lo, self.hi, self.drift) = (lo, hi, ZERO);
+        Ok(())
+    }
+
+    /// `from` and every cell, rounded outward once ([`summed`]).
+    #[total]
+    fn sum(&self, from: Ivl) -> Result<Ivl, MassError>
+        ensures { (r : Ivl) → result ≡ Ok r → specs.HoldsSum from (specs.values self.now.cells) r }
+        ensures made { (r : Ivl) → result ≡ Ok r → specs.SumsAll from (specs.values self.now.cells) r }
+        ensures stopped { (e : _) → result ≡ Err e → self.now.meter.stop.now.asked ≡ true }
+    {
+        summed(from, self.cells.iter().map(|c| c.value), || self.poll())
     }
 
     /// The rigorous sum: every cell and the caps, rounded outward.
     #[total]
-    fn total(&self) -> Ivl
-        ensures { specs.HoldsSum self.now.set.caps self.now.cells result }
-        ensures made { specs.Summed self.now.set.caps self.now.cells result }
+    fn total(&self) -> Result<Ivl, MassError>
+        ensures { (r : Ivl) → result ≡ Ok r → specs.HoldsSum self.now.set.caps (specs.values self.now.cells) r }
+        ensures made { (r : Ivl) → result ≡ Ok r → specs.SumsAll self.now.set.caps (specs.values self.now.cells) r }
+        ensures stopped { (e : _) → result ≡ Err e → self.now.meter.stop.now.asked ≡ true }
     {
-        self.cells.iter().fold(self.set.caps, |a, c| a + c.value)
+        self.sum(self.set.caps)
     }
 
     /// The rigorous sum without the caps' bound: what refining narrows.
     #[total]
-    fn inner(&self) -> Ivl
-        ensures { specs.HoldsSum self.now.set.whole self.now.cells result }
-        ensures made { specs.Summed self.now.set.whole self.now.cells result }
+    fn inner(&self) -> Result<Ivl, MassError>
+        ensures { (r : Ivl) → result ≡ Ok r → specs.HoldsSum self.now.set.whole (specs.values self.now.cells) r }
+        ensures made { (r : Ivl) → result ≡ Ok r → specs.SumsAll self.now.set.whole (specs.values self.now.cells) r }
+        ensures stopped { (e : _) → result ≡ Err e → self.now.meter.stop.now.asked ≡ true }
     {
-        self.cells.iter().fold(self.set.whole, |a, c| a + c.value)
+        self.sum(self.set.whole)
     }
+}
+
+/// `from` and all of `values`, their roundings added up on their own and only the total rounded outward. `poll` is
+/// asked before each [`POLL`] of them, and its error ends the walk.
+///
+/// The premise of the two promises: `values` and each clone of it give the items of one list. There is no premise about the
+/// number of items, their ends or their order.
+#[partial]
+#[never_panics]
+fn summed<E: Drop>(
+    from: Ivl,
+    values: impl Iterator<Item = Ivl> + Clone + Drop,
+    mut poll: impl FnMut() -> Result<(), E> + Drop + Unconditional,
+) -> Result<Ivl, E>
+    ensures {
+        (list : List Ivl) (r : Ivl)
+        → specs.GivesAlways impl-Iterator-Iterator.next_gives impl-Iterator-Clone.is_clone list values
+        → result ≡ Ok r
+        → specs.HoldsSum from list r
+    }
+    ensures made {
+        (list : List Ivl) (r : Ivl)
+        → specs.GivesAlways impl-Iterator-Iterator.next_gives impl-Iterator-Clone.is_clone list values
+        → result ≡ Ok r
+        → specs.SumsAll from list r
+    }
+    // Only `poll` gives an error, and the first one ends the walk.
+    ensures stopped { (e : E) → result ≡ Err e → specs.Stops impl-FnMut-FnMut.post poll e }
+    total_if {
+        specs.RunsOut impl-Iterator-Iterator.remaining (impl-Iterator-Iterator.next-total_if this-call) values
+        × ((copy : _) → impl-Iterator-Clone.is_clone values copy
+            → specs.RunsOut impl-Iterator-Iterator.remaining (impl-Iterator-Iterator.next-total_if this-call) copy)
+        × ((x : _) → impl-Iterator-Clone.clone-total_if this-call x)
+        × ((x : _) → impl-Iterator-Drop.drop-total_if this-call x)
+        × ((f : _) (x : _) → impl-FnMut-FnMut.call_mut-total_if this-call f x)
+        × ((x : _) → impl-FnMut-Drop.drop-total_if this-call x)
+        × ((x : _) → E-Drop.drop-total_if this-call x)
+    }
+{
+    let zero = Ivl::from(ZERO);
+    let (mut lo, mut hi) = ((from.lo, zero), (from.hi, zero));
+    for (i, v) in values.clone().enumerate() {
+        if i.is_multiple_of(POLL) {
+            poll()?;
+        }
+        for (sum, x) in [(&mut lo, v.lo), (&mut hi, v.hi)] {
+            let (s, rest) = two_sum(sum.0, x);
+            *sum = (s, sum.1 + Ivl::from(rest));
+        }
+    }
+    let (lo, hi) = (Ivl::from(lo.0) + lo.1, Ivl::from(hi.0) + hi.1);
+    if lo.is_finite() && hi.is_finite() {
+        return Ok(Ivl::new(lo.lo, hi.hi));
+    }
+    // An unbounded value, or a sum that overflows, has no exact rest.
+    let mut sum = from;
+    for (i, v) in values.enumerate() {
+        if i.is_multiple_of(POLL) {
+            poll()?;
+        }
+        sum = sum + v;
+    }
+    Ok(sum)
 }
 
 /// The intersection of two enclosures of the same value (the second when they miss).

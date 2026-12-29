@@ -532,6 +532,7 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 235. `static N: T = E;` of a Rust file is `const N: T = E;`. It has no `mut`, no `pub` and no attribute, and `T` has only arrays, `f64` and integer types. So no code can change it, and it has no destructor: each read of `N`
     gives the value of `E`, as for the constant. The two are different only in their address: a `static` has one, and a constant can have more. So the rule refuses a Rust file that has `ptr`, `addr_of`, `as_ptr`, a raw pointer or another
     name of `STATIC_PLACES`, or `&N` alone. `&N[..]`, `N.get(i)` and a row that they give, also as a `&'static [f64]`, are permitted: the two texts then give a slice with the same values. This says nothing about its address. `consts` names each `static` of the file.
+236. A name of capital letters and digits, such as `D1`, is not a constant where the file has a `struct` with this name and no constant with it. It stays a name, so the two texts must have the same one.
 
 Some rules have more forms. Rule 1: `x / Real::new(j as f64)` is `x / (j as f64)`, where `j` can also be an integer literal or an integer constant, and the argument `f64::from_bits((-v).to_bits())` is `-v`. Rule 2:
 `f64::EPSILON` is a value. Rule 169: the value can also be in a constant `N: Self = Self(..)`, if it is an `f64`. Rule 25: `l` can also be the name of a value in the body. Rule 29: `rattle_only` can name a `struct`. Rule 30:
@@ -1634,6 +1635,12 @@ def one_letter(unit, file, name):
     return any((x.kind, x.name) == ("const", name) for x in items(unit.text[file], file in unit.rattle, unit.generic))
 
 
+def only_a_struct(unit, file, name):  # rule 236
+    """Whether the file has a `struct` with the name `name`, and no constant with it."""
+    kinds = {x.kind for x in items(unit.text[file], file in unit.rattle, unit.generic) if x.name == name}
+    return "struct" in kinds and "const" not in kinds
+
+
 def number(unit, file, name):
     """Whether the constant `name` is one number: then its value is compared, and not its name."""
     try:
@@ -1648,7 +1655,7 @@ def values(unit, file, ts, used):
     value = GenericValue if unit.generic else Value
     for i, t in enumerate(ts):
         path = P["::"] in (ts[i - 1] if i else None, ts[i + 1] if i + 1 < len(ts) else None)
-        named = t[0] == "id" and (re.fullmatch(r"[A-Z][A-Z0-9_]+", t[1]) or one_letter(unit, file, t[1]))
+        named = t[0] == "id" and (re.fullmatch(r"[A-Z][A-Z0-9_]+", t[1]) and not only_a_struct(unit, file, t[1]) or one_letter(unit, file, t[1]))
         if named and unit.generic and found_in(unit, file).get(t[1]) in CONSTS and not number(unit, file, t[1]):  # rule 49
             named = False
         if named and not path and of_consts(unit, file, t[1]):
@@ -15374,6 +15381,44 @@ STANDING_WRONG = (
 )
 
 
+CAPITAL_RUST = """
+const K2: f64 = 2.0;
+pub struct D1<T> { pub v: T, pub d: T }
+pub fn twice(a: D1<f64>) -> D1<f64> { D1 { v: a.v * K2, d: a.d * K2 } }
+"""
+CAPITAL_RATTLE = """
+const K2: Real = 2.0;
+pub struct D1<T> { pub v: T, pub d: T }
+#[total]
+pub fn twice(a: D1<Real>) -> D1<Real> { D1 { v: a.v * K2, d: a.d * K2 } }
+"""
+CAPITAL = Unit(
+    name="capital",
+    generic=True,
+    rust={"dual": "crates/scx-num/src/dual.rs"},
+    rattle={"lib": "proofs/capital/src/lib.rt"},
+    functions={("lib", "twice"): "dual"},
+    consts={("lib", "K2"): "dual"},
+    structs={("lib", "D1"): "dual"},
+    imports={"dual": {}},
+    fixed={},
+    heads={"lib": "use core::num::MaybeNan; type Real = MaybeNan<f64>;"},
+    complete=("dual",),
+    text={"dual": CAPITAL_RUST, "lib": "use core::num::MaybeNan;\ntype Real = MaybeNan<f64>;\n" + CAPITAL_RATTLE},
+)
+CAPITAL_FINE = (
+    (236, "dual", ("a.v * K2", "a.v * 2.0")),  # `K2` is a constant, and its value is compared.
+    (236, "*", ("{ D1 { v: a.v * K2, d: a.d * K2 } }", "{ let b = D1 { v: a.v, d: a.d }; D1 { v: b.v * K2, d: b.d * K2 } }")),
+)
+CAPITAL_WRONG = (
+    (236, "dual", "a.v * K2", "a.v * 3.0", "twice (dual): the bodies"),
+    (236, "lib", "const K2: Real = 2.0", "const K2: Real = 3.0", "K2"),
+    (236, "dual", "{ D1 { v", "{ D2 { v", "D2"),  # No `struct` and no constant has this name.
+    (236, "dual", "pub struct D1", "pub struct D2<T> { pub v: T, pub d: T } pub struct D1", "struct D2"),
+    (236, "dual", "{ D1 { v: a.v * K2, d: a.d * K2 } }", "{ D1 { v: a.v * K2, d: a.d * D1 } }", "twice (dual): the bodies"),
+    (236, "dual", "const K2", "const D1: f64 = 1.0; const K2", "D1"),  # The name can be the constant or the `struct`.
+    (236, "lib", "const K2", "const D1: Real = 1.0; const K2", "D1"),
+)
 SQUARED_RUST = """
 use scx_num::binomial::binomials;
 pub struct Grid { n: usize, c: Vec<f64> }
@@ -15470,6 +15515,7 @@ def examples():
         ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
         ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
         ("235", STANDING, STANDING_FINE, STANDING_WRONG),
+        ("236", CAPITAL, CAPITAL_FINE, CAPITAL_WRONG),
         ("144, with a function of `ONLY_ITS_NUMBER`", SQUARED, SQUARED_FINE, SQUARED_WRONG),
     )
     methods_ = [no_method(PATHS, "Out", "all"), not no_method(PATHS, "Out", "clone"), not no_method(PATHS, "Two", "all")]

@@ -1,0 +1,487 @@
+-- The goals of the joins of the accumulator.
+from RattleGenerated.Prelude use None, Ok, Option, Some, ThisTarget, inl, inr, ◌⊎◌
+mod Joining ⦃this_target : ThisTarget⦄ where
+
+from Rattle.global_solve.crate.needs use
+    impl-Accumulator-O-join_first-loop-i-preserved-goal, impl-Accumulator-O-join_first-loop-j-init-goal, impl-Accumulator-O-join_first-loop-j-preserved-goal,
+    impl-Accumulator-O-join_first-loop-k-preserved-goal, impl-Accumulator-O-join_first-returns-clause-unnamed-4-goal,
+    impl-Accumulator-O-join_first-returns-in-Some-clause-in_order-goal, impl-Accumulator-O-join_first-returns-in-Some-clause-unnamed-4-goal,
+    impl-Accumulator-O-join_ranges-returns-clause-unnamed-3-goal
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Sequences.Search use IsPartitioned, SplitsAt
+from Rattle.core.specs.Traits.Calls use Reaches
+from Rattle.global_solve.crate.proofs.Ascending use ascends, found, has_marked, rises_lowered, rises_marked
+from Rattle.global_solve.crate.proofs.Loose use
+    fresh, get_less, get_some, next_step, passed_all, passed_before, passed_cut, passed_one, passed_row, removed, row_done, row_end, row_joined, row_over, row_step, set_self,
+    settled_walk, uncut, unsplit, walked, written
+from Rattle.global_solve.crate.proofs.Marks use steady
+from Rattle.global_solve.specs.Formulas use combined, is_intersect, try_row, try_rows, walks, without
+from Rattle.global_solve.specs.Joins use CutAfter, NextLoose, Passed, Settled, all_marked, has, lowered, marked, rising
+from Rattle.global_solve.types use Join, Operation
+from Rattle.solution.types use Solution
+from RattleLanguage.Target use address_space
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, set, take
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The two solutions of a pair
+
+mod _ {A : Type 0} where
+  take_at : (l : List A) (j k : ℕ) (x : A) → get_elem? (take j l) k ≡ Some x → get_elem? l k ≡ Some x
+  take_at _ zero _ x at = absurd grind
+  take_at [] (suc _) _ x at = absurd grind
+  take_at (_ ∷ _) (suc _) zero x at = at
+  take_at (_ ∷ l) (suc j) (suc k) x at = take_at l j k x at
+
+  drop_at : (l : List A) (j : ℕ) → get_elem? (drop j l) 0 ≡ get_elem? l j
+  drop_at _ zero = refl
+  drop_at [] (suc _) = refl
+  drop_at (_ ∷ l) (suc j) = drop_at l j
+
+  -- A write to the rest is a write to the whole
+  set_rest : (l : List A) (j : ℕ) (b : A) → j < length l → take j l ++ set (drop j l) 0 b ≡ set l j b
+  set_rest [] j b less = absurd (omega only less)
+  set_rest (_ ∷ _) zero b _ = refl
+  set_rest (x ∷ l) (suc j) b less = ap (λ r. x ∷ r) (set_rest l j b (omega only less))
+
+  -- The writes to the two parts are two writes to the whole
+  set_parts : (l : List A) (j k : ℕ) (a b : A) → k < j → j < length l
+      → set (take j l) k a ++ set (drop j l) 0 b ≡ set (set l j b) k a
+  set_parts [] j k a b _ less = absurd (omega only less)
+  set_parts (_ ∷ _) zero k a b below _ = absurd (omega only below)
+  set_parts (_ ∷ l) (suc j) zero a b _ less = ap (λ r. a ∷ r) (set_rest l j b (omega only less))
+  set_parts (x ∷ l) (suc j) (suc k) a b below less = ap (λ r. x ∷ r) (set_parts l j k a b (omega only below) (omega only less))
+
+  pub length_set : (l : List A) (j : ℕ) (b : A) → length (set l j b) ≡ length l
+  length_set [] _ _ = refl
+  length_set (_ ∷ _) zero _ = refl
+  length_set (_ ∷ l) (suc j) b = ap suc (length_set l j b)
+
+  length_without : (l : List A) (j : ℕ) → j < length l → suc (length (take j l ++ drop (suc j) l)) ≡ length l
+  length_without [] j less = absurd (omega only less)
+  length_without (_ ∷ _) zero _ = refl
+  length_without (_ ∷ l) (suc j) less = ap suc (length_without l j (omega only less))
+
+
+-- ---- One walk
+
+after_next : (m : List ℕ) (all : Bool) (first n k j : ℕ) → k < first → k < n → NextLoose m all first n j → k < j
+after_next m true first n k j low _ (same, _) = grind only (same refl, low)
+after_next m false first n k j low less (_, rest) = elim (rest refl).0 [ | inl on ↦ omega only (low, on) | inr is ↦ omega only (less, is) ]
+
+
+-- ---- The next loose index
+
+upto : (end k : ℕ) (l : List ℕ) → rising 0 end l ≡ true → IsPartitioned (λ i. leb i k) l
+upto end k l up a b i j less at_a at_b under = let more = ascends 0 end l a b i j up less at_a at_b in grind only (more, under)
+
+-- A list has no gap
+no_gap : (l : List ℕ) (a b x : ℕ) → a ≤ b → get_elem? l a ≡ None → get_elem? l b ≡ Some x → (y : ℕ) → y < y
+no_gap [] _ _ _ _ _ here _ = absurd grind
+no_gap (_ ∷ _) zero _ _ _ gone _ _ = absurd grind
+no_gap (_ ∷ _) (suc _) zero _ less _ _ _ = absurd (omega only less)
+no_gap (_ ∷ l) (suc a) (suc b) x less gone here y = no_gap l a b x (omega only less) gone here y
+
+-- The code goes to the next place of the list. There it finds the next loose index.
+next_one : (m : List ℕ) (next j n j' : ℕ) → rising 0 n m ≡ true → CutAfter m next j → j < n → j' ≡ elim (get_elem? m next) [ Some x ↦ x | None ↦ n ]
+    → NextLoose m false (suc j) n j' × (j' < n → (suc next ≤ length m) × CutAfter m (suc next) j')
+next_one m next j n j' up cut less is = go (get_elem? m next) refl
+  where
+    go : (o : Option ℕ) → get_elem? m next ≡ o → NextLoose m false (suc j) n j' × (j' < n → (suc next ≤ length m) × CutAfter m (suc next) j')
+    go None none =
+        let end_is : j' ≡ n = is ∙ ap (λ o. elim o [ Some x ↦ x | None ↦ n ]) none in
+        ( ( λ never. absurd grind
+          , λ _. (inr end_is, λ i from to. free i from (has m i) refl))
+        , λ low. absurd (omega only (low, end_is)))
+      where
+        free : (i : ℕ) → suc j ≤ i → (s : Bool) → has m i ≡ s → has m i ≡ false
+        free i from false not = not
+        free i from true held =
+            let (at, here) = found m i held in
+            placed at here (ltb at next) refl
+          where
+            placed : (at : ℕ) → get_elem? m at ≡ Some i → (s : Bool) → ltb at next ≡ s → has m i ≡ false
+            placed at here true low = let small = (cut at i here).0 (grind only low) in absurd (omega only (small, from))
+            placed at here false high = absurd (let never = no_gap m next at i (grind only high) none here 0 in omega only never)
+    go (Some x) here =
+        let x_is : j' ≡ x = is ∙ ap (λ o. elim o [ Some x ↦ x | None ↦ n ]) here in
+        let more : j < x = (cut next x here).1 (omega only) in
+        ( ( λ never. absurd grind
+          , λ _. (inl (omega only (x_is, more)), λ i from to. free i from (omega only (to, x_is)) (has m i) refl))
+        , λ _. (get_less m next x here, λ a y at_a. (λ low. below a y at_a low (ltb a next) refl x_is more, λ high. let above = ascends 0 n m next a x y up (omega only high) here at_a in omega only (above, x_is))))
+      where
+        below : (a y : ℕ) → get_elem? m a ≡ Some y → a < suc next → (s : Bool) → ltb a next ≡ s → j' ≡ x → j < x → y ≤ j'
+        below a y at_a low true before x_is more = let small = (cut a y at_a).0 (grind only before) in omega only (small, x_is, more)
+        below a y at_a low false after x_is _ =
+            let last : a ≡ next = grind only (after, low) in
+            let same : x ≡ y = grind only (here, at_a, last) in
+            omega only (same, x_is)
+        free : (i : ℕ) → suc j ≤ i → i < x → (s : Bool) → has m i ≡ s → has m i ≡ false
+        free i from to false not = not
+        free i from to true held =
+            let (at, there) = found m i held in
+            placed at there (ltb at next) refl (ltb next at) refl
+          where
+            placed : (at : ℕ) → get_elem? m at ≡ Some i → (s : Bool) → ltb at next ≡ s → (t : Bool) → ltb next at ≡ t → has m i ≡ false
+            placed at there true low _ _ = let small = (cut at i there).0 (grind only low) in absurd (omega only (small, from))
+            placed at there false _ true high = let large = ascends 0 n m next at x i up (grind only high) here there in absurd (omega only (large, to))
+            placed at there false low false high =
+                let last : at ≡ next = grind only (low, high) in
+                absurd (let same : x ≡ i = grind only (here, there, last) in omega only (same, to))
+
+-- One step of the code to the next index of the row
+stepped : (m : List ℕ) (all : Bool) (next0 next j0 n j : ℕ) → rising 0 n m ≡ true → (all ≡ false → CutAfter m next0 j0) → j0 < n
+    → (((all ≡ true) × (j ≡ suc j0)) ⊎ ((all ≡ false) × (next ≡ suc next0) × (j ≡ elim (get_elem? m next0) [ Some x ↦ x | None ↦ n ])))
+    → NextLoose m all (suc j0) n j × (all ≡ false → j < n → (next ≤ length m) × CutAfter m next j)
+stepped m all next0 next j0 n j up cut less (inl (is, next_is)) =
+    ((λ _. next_is, λ none. absurd (grind only (is, none))), λ none. absurd (grind only (is, none)))
+stepped m all next0 next j0 n j up cut less (inr (is, next_is, j_is)) =
+    let (step, more) = next_one m next0 j0 n j up (cut is) less j_is in
+    ( subst (λ s. NextLoose m s (suc j0) n j) (sym is) step
+    , λ _ low. subst (λ s. (s ≤ length m) × CutAfter m s j) (sym next_is) (more low))
+
+-- The place that the code finds is after all indices up to `k`. The index `k` is the last one before it, if the list has it.
+start_cut : (m : List ℕ) (k p : ℕ) → SplitsAt (λ i. leb i k) m p → CutAfter m p k
+start_cut m k p (below, above) a x here = (λ low. grind only (below a x low here), λ high. grind only (above a x high here))
+
+not_held : (m : List ℕ) (n k p : ℕ) → rising 0 n m ≡ true → CutAfter m p k → p ≤ length m → (0 < p → get_elem? m (p - 1) ≡ Some k → k < k) → has m k ≡ false
+not_held m n k p up cut fits not = go (has m k) refl
+  where
+    go : (s : Bool) → has m k ≡ s → has m k ≡ false
+    go false free = free
+    go true held =
+        let (at, here) = found m k held in
+        last at here (ltb at p) refl (ltb (suc at) p) refl
+      where
+        last : (at : ℕ) → get_elem? m at ≡ Some k → (s : Bool) → ltb at p ≡ s → (t : Bool) → ltb (suc at) p ≡ t → has m k ≡ false
+        last at here false high _ _ = let more = (cut at k here).1 (grind only high) in absurd (omega only more)
+        last at here true low false high =
+            let is : at ≡ p - 1 = grind only (low, high) in
+            absurd (let never = not (grind only low) (ap (get_elem? m) (sym is) ∙ here) in omega only never)
+        last at here true low true early =
+            let (z, there) = get_some m (suc at) (grind only (early, fits)) in
+            let small = (cut (suc at) z there).0 (grind only early) in
+            let large = ascends 0 n m at (suc at) k z up (omega only) here there in
+            absurd (omega only (small, large))
+
+-- ---- The walk over the pairs
+
+pub impl-Accumulator-O-join_first-loop-i-preserved {𝓁} : impl-Accumulator-O-join_first-loop-i-preserved-goal {𝓁}
+impl-Accumulator-O-join_first-loop-i-preserved g it =
+    let n = length it.args.self.old.solutions in
+    let i = it.in-Some-next.field-0 in
+    let rest = it.borrow-next.new in
+    let (up, up_split, small, loose_is, split_is) = it.loop-i.invariant in
+    let list : it.loop-i.i-iterator ≡ i ∷ rest = grind (it.next.ensures.value, it.in-Some-next.is) in
+    let less : i < n = small i (ap (λ l. has l i) list ∙ grind) in
+    let first : it.borrow-mark-then-not-eq.new ≡ marked i it.loop-i.self-loose = it.mark-then-not-eq.ensures.value it.in_ok-mark-2.is n up in
+    let second : it.borrow-mark-then-not-eq-3.new ≡ marked i it.loop-i.split = it.mark-then-not-eq-2.ensures.value it.in_ok-mark-3.is n up_split in
+    ( ap (rising 0 n) first ∙ rises_marked 0 n i it.loop-i.self-loose (omega only) less up
+    , ap (rising 0 n) second ∙ rises_marked 0 n i it.loop-i.split (omega only) less up_split
+    , λ a here. small a (ap (λ l. has l a) list ∙ grind only here)
+    , ap (all_marked rest) first ∙ sym (ap (λ l. all_marked l it.loop-i.self-loose) list) ∙ loose_is
+    , ap (all_marked rest) second ∙ sym (ap (λ l. all_marked l it.loop-i.split) list) ∙ split_is)
+
+pub impl-Accumulator-O-join_first-loop-j-init {𝓁} : impl-Accumulator-O-join_first-loop-j-init-goal {𝓁}
+impl-Accumulator-O-join_first-loop-j-init g it =
+    let eq = g.O-PartialEq.eq in
+    let op = it.args.self.old.options.operation in
+    let join = it.args.join in
+    let l = it.loop-k.self-solutions in
+    let n = length it.args.self.old.solutions in
+    let k = it.loop-k.k in
+    let m = it.loop-k.self-loose in
+    let p = it.partition_point-next.result in
+    let all = it.after-if-compared-k.all in
+    let (options_is, best_is, settled_is, same, up, up_split, whole, walk) = it.loop-k.invariant in
+    let end_is : it.len-n.result ≡ n = grind only (it.len-n.ensures.value) in
+    let less : k < n = omega only (it.loop-k-test.is, end_is) in
+    let slice : it.deref.result.now ≡ m = grind only (it.deref.ensures.value) in
+    let fits : p ≤ length m = subst (λ l. p ≤ length l) slice it.partition_point-next.ensures.in_bounds in
+    let cut : CutAfter m p k = start_cut m k p
+          (subst (λ l. SplitsAt (λ i. leb i k) l p) slice
+            (it.partition_point-next.ensures.splits (λ i. leb i k)
+              (λ f x r after path gives. gives.lower.self-returns ∙ ap (λ f. leb x.now f.k.now) (steady _ _ (λ _ _ _ _ made. made.lower.end-value) f path))
+              (subst (IsPartitioned (λ i. leb i k)) (sym slice) (upto n k m up)))) in
+    let not : it.after-if-next-gt0.is_loose ≡ false → 0 < p → get_elem? m (p - 1) ≡ Some k → k < k = λ free.
+        elim it.after-if-next-gt0.branch [
+          | inl way ↦ absurd (grind only (way.is_loose-is, free))
+          | inr way ↦ elim way.not-then-next-gt0.branch [
+              | inl none ↦ λ some. absurd (omega only (some, none.if-next-gt0.is))
+              | inr other ↦ λ some there. absurd (grind (other.eq.ensures.value, other.if-eq.is, other.get.ensures.value, other.deref-then-next-gt0.ensures.value, there, get_less m (p - 1) k there)) ] ] in
+    ( options_is, best_is, settled_is, same, up, up_split, whole
+    , λ none.
+        elim it.after-if-compared-k.branch [
+          | inl way ↦ absurd (grind only (way.all-is, none))
+          | inr way ↦ (not_held m n k p up cut fits (not way.if-is_loose.is), way.if-compared-k.is, fits, cut)
+        ]
+    , omega only, less
+    , λ known.
+        let (settled, passed, _) = walk known in
+        (settled, λ a b x y low before. first_pair passed a b x y low before, refl))
+  where
+    first_pair : {A : Type 0} {k : ℕ} {P : (a b : ℕ) → A → A → Type 0} → ((a b : ℕ) (x y : A) → a < b → (a < k ⊎ ((a ≡ k) × (b < 0))) → P a b x y)
+        → (a b : ℕ) (x y : A) → a < b → (a < k ⊎ ((a ≡ k) × (b < suc k))) → P a b x y
+    first_pair passed a b x y low (inl before) = passed a b x y low (inl before)
+    first_pair passed a b x y low (inr (is, late)) = absurd (omega only (low, is, late))
+
+pub impl-Accumulator-O-join_first-loop-j-preserved {𝓁} : impl-Accumulator-O-join_first-loop-j-preserved-goal {𝓁}
+impl-Accumulator-O-join_first-loop-j-preserved g it =
+    let eq = g.O-PartialEq.eq in
+    let op = it.args.self.old.options.operation in
+    let join = it.args.join in
+    let l = it.loop-j.self-solutions in
+    let n = length it.args.self.old.solutions in
+    let k = it.loop-k.k in
+    let j0 = it.loop-j.j in
+    let j = it.if-all.j in
+    let next = it.if-all.next in
+    let all = it.loop-j.all in
+    let m = it.loop-j.self-loose in
+    let split = it.loop-j.split in
+    let c = it.args.self.old.compared in
+    let a = it.in-Some-2.field-0.old in
+    let b = it.in-Some-3.field-0.old in
+    let a' = it.borrow-combine-2.new in
+    let b' = it.borrow-combine.new in
+    let (options_is, best_is, settled_is, same, up, up_split, whole, all_was, from, early, walk) = it.loop-j.invariant in
+    let end_is : it.len-n.result ≡ n = grind only (it.len-n.ensures.value) in
+    let less : j < n = omega only (it.if-j-n.is, end_is) in
+    let step : NextLoose m all (suc j0) n j × (all ≡ false → j < n → (next ≤ length m) × CutAfter m next j) =
+        stepped m all it.loop-j.next next j0 n j up (λ none. (all_was none).3) early
+          (elim it.if-all.branch [
+            | inl way ↦ inl (way.if-all.is, way.j-is ∙ way.j.is ∙ omega)
+            | inr way ↦ inr (way.if-all.is, way.next-is ∙ way.next.is ∙ omega
+                , grind (way.j-is, way.unwrap_or-j.ensures.chooses, way.copied.ensures.value, way.get-else-all.ensures.value, way.deref-else-all.ensures.value, get_less m it.loop-j.next, end_is)) ]) in
+    let below : k < j = after_next m all (suc j0) n k j (omega only from) (omega only (from, early)) step.0 in
+    let at_k : get_elem? l k ≡ Some a = take_at l j k _ (grind (auto)) in
+    let at_j : get_elem? l j ≡ Some b = sym (drop_at l j) ∙ grind (auto) in
+    let parts : it.borrow-deref_mut.new ≡ set (take j l) k a' ++ set (drop j l) 0 b' = grind (auto) in
+    let changed : it.borrow-deref_mut.new ≡ set (set l j b') k a' = parts ∙ set_parts l j k a' b' below (omega only (less, same)) in
+    let made : combined eq op join a b ≡ (a', b', None) = grind (auto) in
+    let tested = row_step eq op join l n k j a b a' b' less at_k at_j (sym made) in
+    let size : length it.borrow-deref_mut.new ≡ n = ap length changed ∙ length_set _ _ _ ∙ length_set _ _ _ ∙ same in
+    let m' = it.if-not-eq.self-loose in
+    let split' = it.if-not-eq.split in
+    let all' = it.if-not-eq.all in
+    let l' = set (set l j b') k a' in
+    let Before = Settled eq op join it.args.self.old.compared it.args.self.old.loose it.args.self.old.solutions in
+    let there : k < n = omega only (below, less) in
+    let row : Before → (try_row eq op join (n - suc j0) k (suc j0) l ≡ try_row eq op join (n - j) k j l) × Passed eq op join split l k j = λ known.
+        let (settled, passed, _) = walk known in
+        next_step eq op join c m split l all n k (suc j0) j step.0 (λ none. let (free, low, _, _) = all_was none in (free, low)) same there (omega only from) settled passed in
+    let turn : (rising 0 n m' ≡ true) × (rising 0 n split' ≡ true) × (is_intersect op ≡ false → split' ≡ [])
+          × (all' ≡ false → (has m' k ≡ false) × (k < c) × (next ≤ length m') × CutAfter m' next j)
+          × (Before → Settled eq op join c m' l' × Passed eq op join split' l' k (suc j)) =
+      elim it.if-not-eq.branch [
+        | inl way ↦
+            let cut : (b'.kind ≡ b.kind) → 0 < 0 = λ is. absurd (grind (it.eq-2.ensures.value, way.if-not-eq.is, it.kind.ensures.value, it.kind-kind.ensures.value, is)) in
+            let (up', up_split', _, marks, split_marks) = way.loop-i.invariant in
+            let none : way.loop-i.i-iterator ≡ [] = grind (way.next.ensures.value, way.in-None-next.is) in
+            let loose_is : m' ≡ marked j (marked k m) = way.self-loose-is ∙ sym (ap (λ l. all_marked l way.loop-i.self-loose) none) ∙ marks in
+            let split_is : split' ≡ marked j (marked k split) = way.split-is ∙ sym (ap (λ l. all_marked l way.loop-i.split) none) ∙ split_marks in
+            ( ap (rising 0 n) way.self-loose-is ∙ up', ap (rising 0 n) way.split-is ∙ up_split'
+            , λ other. absurd (let never = cut (uncut eq op join a b a' b' other made) in omega only never)
+            , λ none. absurd (grind only (way.all-is, none))
+            , λ known.
+                let (settled, _, _) = walk known in
+                let (_, passed) = row known in
+                ( subst (λ s. Settled eq op join c s l') (sym loose_is) (written eq op join c m (marked j (marked k m)) l k j a' b' (fresh m k j) settled)
+                , subst (λ s. Passed eq op join s l' k (suc j)) (sym split_is) (passed_cut eq op join split l k j a' b' passed)))
+        | inr way ↦
+            let kept : b'.kind ≡ b.kind = grind (it.eq-2.ensures.value, way.if-not-eq.is, it.kind.ensures.value, it.kind-kind.ensures.value) in
+            let (a_is, b_is) = unsplit eq op join a b a' b' made kept in
+            let one : set l j b' ≡ l = set_self l j b' (at_j ∙ ap Some (sym b_is)) in
+            let whole_is : l' ≡ l = ap (λ r. set r k a') one ∙ set_self l k a' (at_k ∙ ap Some (sym a_is)) in
+            let quiet : combined eq op join a b ≡ (a, b, None) = made ∙ grind only (a_is, b_is) in
+            ( ap (rising 0 n) way.self-loose-is ∙ up, ap (rising 0 n) way.split-is ∙ up_split
+            , λ other. way.split-is ∙ whole other
+            , λ none.
+                let was : all ≡ false = sym way.all-is ∙ none in
+                let (free, low, _, _) = all_was was in
+                let (fits, cut) = step.1 was less in
+                (ap (λ s. has s k) way.self-loose-is ∙ free, low, subst (λ s. next ≤ length s) (sym way.self-loose-is) fits, subst (λ s. CutAfter s next j) (sym way.self-loose-is) cut)
+            , λ known.
+                let (settled, _, _) = walk known in
+                let (_, passed) = row known in
+                ( subst (λ s. Settled eq op join c s l') (sym way.self-loose-is) (subst (λ s. Settled eq op join c m s) (sym whole_is) settled)
+                , subst (λ s. Passed eq op join s l' k (suc j)) (sym way.split-is)
+                    (subst (λ s. Passed eq op join split s k (suc j)) (sym whole_is) (passed_one eq op join split l k j a b at_k at_j quiet passed))))
+      ] in
+    let (up', up_split', whole', all_is', last) = turn in
+    ( options_is, best_is, settled_is, size, up', up_split', whole', all_is', omega only below, less
+    , λ known.
+        ( subst (λ s. Settled eq op join c m' s) (sym changed) (last known).0
+        , subst (λ s. Passed eq op join split' s k (suc j)) (sym changed) (last known).1
+        , ap (try_row eq op join (n - suc j) k (suc j)) changed ∙ sym tested ∙ sym (row known).0 ∙ (walk known).2))
+
+pub impl-Accumulator-O-join_first-loop-k-preserved {𝓁} : impl-Accumulator-O-join_first-loop-k-preserved-goal {𝓁}
+impl-Accumulator-O-join_first-loop-k-preserved g it =
+    let eq = g.O-PartialEq.eq in
+    let op = it.args.self.old.options.operation in
+    let join = it.args.join in
+    let l = it.loop-j.self-solutions in
+    let l1 = it.loop-k.self-solutions in
+    let l0 = it.args.self.old.solutions in
+    let n = length l0 in
+    let k = it.loop-k.k in
+    let j0 = it.loop-j.j in
+    let j = it.if-all.j in
+    let next = it.if-all.next in
+    let all = it.loop-j.all in
+    let m = it.loop-j.self-loose in
+    let split = it.loop-j.split in
+    let c = it.args.self.old.compared in
+    let (options_is, best_is, settled_is, same, up, up_split, whole, all_was, from, early, walk) = it.loop-j.invariant in
+    let (_, _, _, same_1, _, _, _, rows) = it.loop-k.invariant in
+    let end_is : it.len-n.result ≡ n = grind only (it.len-n.ensures.value) in
+    let step : NextLoose m all (suc j0) n j × (all ≡ false → j < n → (next ≤ length m) × CutAfter m next j) =
+        stepped m all it.loop-j.next next j0 n j up (λ none. (all_was none).3) early
+          (elim it.if-all.branch [
+            | inl way ↦ inl (way.if-all.is, way.j-is ∙ way.j.is ∙ omega)
+            | inr way ↦ inr (way.if-all.is, way.next-is ∙ way.next.is ∙ omega
+                , grind (way.j-is, way.unwrap_or-j.ensures.chooses, way.copied.ensures.value, way.get-else-all.ensures.value, way.deref-else-all.ensures.value, get_less m it.loop-j.next, end_is)) ]) in
+    let past : (n ≤ j) × (it.after-loop-j.self-solutions ≡ l) = grind (auto) in
+    let less : k < n = omega only (from, early) in
+    let count : (k + 1) % address_space it.target ≡ suc k = mod-eq_of_lt (omega only (it.loop-k-test.is, it.len-n.range)) ∙ omega in
+    let result : Settled eq op join c it.args.self.old.loose l0
+          → Settled eq op join c m l × Passed eq op join split l (suc k) 0 × (try_rows eq op join (n - suc k) (suc k) l ≡ try_rows eq op join n 0 l0) = λ known.
+        let (settled, passed, row) = walk known in
+        let (_, _, outer) = rows known in
+        let (over, all_passed) = next_step eq op join c m split l all n k (suc j0) j step.0 (λ none. let (free, low, _, _) = all_was none in (free, low)) same less (omega only from) settled passed in
+        ( settled
+        , passed_row eq op join split l k j (omega only (same, past.0)) all_passed
+        , sym (row_over eq op join n k l1 l less same_1 (sym row ∙ over ∙ row_done eq op join l n k j past.0)) ∙ outer) in
+    ( options_is, best_is, settled_is, ap length past.1 ∙ same, up, up_split, whole
+    , λ known. subst (λ s. Settled eq op join c m s × Passed eq op join split s ((k + 1) % address_space it.target) 0
+          × (try_rows eq op join (n - ((k + 1) % address_space it.target)) ((k + 1) % address_space it.target) s ≡ try_rows eq op join n 0 l0)) (sym past.1)
+        (subst (λ s. Settled eq op join c m l × Passed eq op join split l s 0 × (try_rows eq op join (n - s) s l ≡ try_rows eq op join n 0 l0)) (sym count) (result known)))
+
+pub impl-Accumulator-O-join_first-returns-clause-unnamed-4 {𝓁} : impl-Accumulator-O-join_first-returns-clause-unnamed-4-goal {𝓁}
+impl-Accumulator-O-join_first-returns-clause-unnamed-4 g it = λ joined is known.
+    let eq = g.O-PartialEq.eq in
+    let op = it.args.self.old.options.operation in
+    let join = it.args.join in
+    let l = it.loop-k.self-solutions in
+    let l0 = it.args.self.old.solutions in
+    let n = length l0 in
+    let k = it.loop-k.k in
+    let end_is : it.len-n.result ≡ n = grind only (it.len-n.ensures.value) in
+    let past : n ≤ k = omega only (it.loop-k-test.is, end_is) in
+    let (_, _, _, same, _, _, _, rows) = it.loop-k.invariant in
+    let (_, passed, walk) = rows known in
+    let none : n - k ≡ 0 = omega only past in
+    let over : (false, l) ≡ try_rows eq op join n 0 l0 = sym (ap (λ m. try_rows eq op join m k l) none) ∙ walk in
+    let settled : Settled eq op join (length l) it.loop-k.split l = passed_all eq op join it.loop-k.split l k 0 (omega only (same, past)) passed in
+    let answer : joined ≡ false = grind only is in
+    subst (λ s. ((joined, s.solutions) ≡ try_rows eq op join n 0 l0) × Settled eq op join s.compared s.loose s.solutions) (sym it.end-self)
+      (ap (λ s. (s, l)) answer ∙ over, subst (λ m. Settled eq op join m it.loop-k.split l) (same ∙ sym end_is) settled)
+
+-- The loose indices of a list after a join of the solution at `j` into the one at `k`
+pub impl-Accumulator-O-join_first-returns-in-Some-clause-in_order {𝓁} : impl-Accumulator-O-join_first-returns-in-Some-clause-in_order-goal {𝓁}
+impl-Accumulator-O-join_first-returns-in-Some-clause-in_order g it = λ joined is.
+    let n = length it.args.self.old.solutions in
+    let k = it.loop-k.k in
+    let j0 = it.loop-j.j in
+    let j = it.if-all.j in
+    let m = it.loop-j.self-loose in
+    let m1 = it.if-compared-k-in-Some.self-loose in
+    let (_, _, _, same, up, up_split, _, all_was, from, early, _) = it.loop-j.invariant in
+    let end_is : it.len-n.result ≡ n = grind only (it.len-n.ensures.value) in
+    let less : j < n = omega only (it.if-j-n.is, end_is) in
+    let step : NextLoose m it.loop-j.all (suc j0) n j × (it.loop-j.all ≡ false → j < n → (it.if-all.next ≤ length m) × CutAfter m it.if-all.next j) =
+        stepped m it.loop-j.all it.loop-j.next it.if-all.next j0 n j up (λ none. (all_was none).3) early
+          (elim it.if-all.branch [
+            | inl way ↦ inl (way.if-all.is, way.j-is ∙ way.j.is ∙ omega)
+            | inr way ↦ inr (way.if-all.is, way.next-is ∙ way.next.is ∙ omega
+                , grind (way.j-is, way.unwrap_or-j.ensures.chooses, way.copied.ensures.value, way.get-else-all.ensures.value, way.deref-else-all.ensures.value, get_less m it.loop-j.next, end_is)) ]) in
+    let below : k < j = after_next m it.loop-j.all (suc j0) n k j (omega only from) (omega only (from, early)) step.0 in
+    let up_1 : rising 0 n m1 ≡ true = elim it.if-compared-k-in-Some.branch [
+          | inl way ↦ ap (rising 0 n) way.self-loose-is ∙ up_split
+          | inr way ↦ ap (rising 0 n) way.self-loose-is ∙ up ] in
+    let lower_is : it.borrow-lower.new ≡ lowered j m1 = it.lower.ensures.value it.in_ok-lower.is in
+    let up_2 : rising 0 (n - 1) it.borrow-lower.new ≡ true = ap (rising 0 (n - 1)) lower_is ∙ rises_lowered 0 n j m1 less (omega only) up_1 in
+    let mark_is : it.borrow-mark.new ≡ marked k it.borrow-lower.new = it.mark.ensures.value it.in_ok-mark.is (n - 1) up_2 in
+    let up_3 : rising 0 (n - 1) it.borrow-mark.new ≡ true = ap (rising 0 (n - 1)) mark_is ∙ rises_marked 0 (n - 1) k it.borrow-lower.new (omega only) (omega only (below, less)) up_2 in
+    let size : length it.borrow-remove.new ≡ n - 1 = let one : n ≡ 1 + length it.borrow-remove.new = grind (auto) in omega only one in
+    subst (λ s. rising 0 (length s.solutions) s.loose ≡ true) (sym it.end-self) (subst (λ e. rising 0 e it.borrow-mark.new ≡ true) (sym size) up_3)
+
+pub impl-Accumulator-O-join_first-returns-in-Some-clause-unnamed-4 {𝓁} : impl-Accumulator-O-join_first-returns-in-Some-clause-unnamed-4-goal {𝓁}
+impl-Accumulator-O-join_first-returns-in-Some-clause-unnamed-4 g it = λ joined is known.
+    let eq = g.O-PartialEq.eq in
+    let op = it.args.self.old.options.operation in
+    let join = it.args.join in
+    let l = it.loop-j.self-solutions in
+    let l1 = it.loop-k.self-solutions in
+    let l0 = it.args.self.old.solutions in
+    let n = length l0 in
+    let k = it.loop-k.k in
+    let j0 = it.loop-j.j in
+    let j = it.if-all.j in
+    let m = it.loop-j.self-loose in
+    let a = it.in-Some-2.field-0.old in
+    let b = it.in-Some-3.field-0.old in
+    let one = it.in-Some-combine.field-0 in
+    let b' = it.borrow-combine.new in
+    let c = it.args.self.old.compared in
+    let split = it.loop-j.split in
+    let c1 = it.if-compared-k-in-Some.self-compared in
+    let m1 = it.if-compared-k-in-Some.self-loose in
+    let m' = it.borrow-mark.new in
+    let (_, _, _, same, up, up_split, _, all_was, from, early, walk) = it.loop-j.invariant in
+    let (_, _, _, same_1, _, _, _, rows) = it.loop-k.invariant in
+    let end_is : it.len-n.result ≡ n = grind only (it.len-n.ensures.value) in
+    let less : j < n = omega only (it.if-j-n.is, end_is) in
+    let step : NextLoose m it.loop-j.all (suc j0) n j × (it.loop-j.all ≡ false → j < n → (it.if-all.next ≤ length m) × CutAfter m it.if-all.next j) =
+        stepped m it.loop-j.all it.loop-j.next it.if-all.next j0 n j up (λ none. (all_was none).3) early
+          (elim it.if-all.branch [
+            | inl way ↦ inl (way.if-all.is, way.j-is ∙ way.j.is ∙ omega)
+            | inr way ↦ inr (way.if-all.is, way.next-is ∙ way.next.is ∙ omega
+                , grind (way.j-is, way.unwrap_or-j.ensures.chooses, way.copied.ensures.value, way.get-else-all.ensures.value, way.deref-else-all.ensures.value, get_less m it.loop-j.next, end_is)) ]) in
+    let there : k < n = omega only (from, early) in
+    let below : k < j = after_next m it.loop-j.all (suc j0) n k j (omega only from) there step.0 in
+    let (settled, passed_0, row) = walk known in
+    let (over, passed) = next_step eq op join c m split l it.loop-j.all n k (suc j0) j step.0 (λ none. let (free, low, _, _) = all_was none in (free, low)) same there (omega only from) settled passed_0 in
+    let at_k : get_elem? l k ≡ Some a = take_at l j k _ (grind (auto)) in
+    let at_j : get_elem? l j ≡ Some b = sym (drop_at l j) ∙ grind (auto) in
+    let parts : it.borrow-deref_mut.new ≡ set (take j l) k one ++ set (drop j l) 0 b' = grind (auto) in
+    let changed : it.borrow-deref_mut.new ≡ set (set l j b') k one = parts ∙ set_parts l j k one b' below (omega only (less, same)) in
+    let gone : it.borrow-remove.new ≡ without j (set (set l j b') k one) =
+        it.remove.ensures.rest ∙ ap (λ m. take j it.borrow-deref_mut.new ++ drop m it.borrow-deref_mut.new) {x = j + 1} {y = suc j} (omega only) ∙ ap (without j) changed in
+    let made : (it.borrow-combine-2.new, b', Some one) ≡ combined eq op join a b = grind (auto) in
+    let last = row_end eq op join l n k j a b it.borrow-combine-2.new b' one less at_k at_j made in
+    let outer : try_rows eq op join (n - k) k l1 ≡ try_rows eq op join n 0 l0 = (rows known).2 in
+    let joined_is : (true, it.borrow-remove.new) ≡ try_rows eq op join n 0 l0 =
+        ap (λ r. (true, r)) gone ∙ sym (row_joined eq op join n k l1 _ there same_1 (sym row ∙ over ∙ last)) ∙ outer in
+    let up_1 : rising 0 n m1 ≡ true = elim it.if-compared-k-in-Some.branch [
+          | inl way ↦ ap (rising 0 n) way.self-loose-is ∙ up_split
+          | inr way ↦ ap (rising 0 n) way.self-loose-is ∙ up ] in
+    let lower_is : it.borrow-lower.new ≡ lowered j m1 = it.lower.ensures.value it.in_ok-lower.is in
+    let up_2 : rising 0 (n - 1) it.borrow-lower.new ≡ true = ap (rising 0 (n - 1)) lower_is ∙ rises_lowered 0 n j m1 less (omega only) up_1 in
+    let mark_is : m' ≡ marked k (lowered j m1) = it.mark.ensures.value it.in_ok-mark.is (n - 1) up_2 ∙ ap (marked k) lower_is in
+    let fewer : (i : ℕ) → has m' i ≡ false → (has (lowered j m1) i ≡ false) × (eqb k i ≡ false) = λ i not.
+        let there = ap (λ s. has s i) mark_is ∙ has_marked k (lowered j m1) i in
+        (grind only (not, there), grind only (not, there)) in
+    let settled' : Settled eq op join c1 m' it.borrow-remove.new =
+        subst (Settled eq op join c1 m') (sym gone)
+          (elim it.if-compared-k-in-Some.branch [
+            | inl way ↦
+                let row_is : c1 ≡ k = way.self-compared-is in
+                removed eq op join c1 c1 m1 m' l k j one b' below (λ i low. grind only (low, below, row_is)) fewer
+                  (subst (λ s. Settled eq op join c1 s l) (sym way.self-loose-is)
+                    (subst (λ n. Settled eq op join n split l) (sym row_is) (passed_before eq op join split l k j passed)))
+            | inr way ↦
+                let low_row : (i : ℕ) → i < c1 → cond (ltb i j) i (suc i) < c =
+                    elim way.if-j-compared.branch [
+                      | inl low ↦ λ i less. let is : c1 ≡ c - 1 = way.self-compared-is ∙ low.self-compared-is in grind only (less, is, low.if-j-compared.is)
+                      | inr high ↦ λ i less. let is : c1 ≡ c = way.self-compared-is ∙ high.self-compared-is in grind only (less, is, high.if-j-compared.is)
+                    ] in
+                removed eq op join c c1 m1 m' l k j one b' below low_row fewer (subst (λ s. Settled eq op join c s l) (sym way.self-loose-is) settled)
+          ]) in
+    let answer : joined ≡ true = grind only is in
+    subst (λ s. ((joined, s.solutions) ≡ try_rows eq op join n 0 l0) × Settled eq op join s.compared s.loose s.solutions) (sym it.end-self)
+      (ap (λ s. (s, it.borrow-remove.new)) answer ∙ joined_is, settled')
