@@ -23,7 +23,7 @@ UNIT = Unit(
         **{("lib", f"PointLoop::{n}"): "point_set" for n in LOOP},
     }
     | {("lib", n): "point_set" for n in ("PointSet::new",)}
-    | {("lib", n): "point_set" for n in ("least_area_direction", "rectangle_area", "PointSet::tighten", "PointSet::tight_pbox", "PointSet::tight_pbox_about",)},
+    | {("lib", n): "point_set" for n in ("climb", "least_area_direction", "rectangle_area", "PointSet::tighten", "PointSet::tight_pbox", "PointSet::tight_pbox_about",)},
     closures={
         ("lib", "least_area_direction"): ("at = |i: usize| -> [Real; 2]", "dot = |a: [Real; 2], d: [Real; 2]| -> Real", "edge = |i: usize| -> [Real; 2]"),
         ("lib", "rectangle_area"): ("dot = |a: [Real; 2], d: [Real; 2]| -> Real",),
@@ -32,8 +32,11 @@ UNIT = Unit(
     },
     imports={
         "point_set": {
+            "Ordering": "core::cmp",
             "Result": "scx_num::error",
             "Extent3d": "scx_num::extent3d",
+            "orient2d": "scx_num::predicates",
+            "Point2": "scx_num::vector2d",
             "Point3": VECTOR3,
             "UnitVec3": VECTOR3,
             "Vec3": VECTOR3,
@@ -43,6 +46,7 @@ UNIT = Unit(
             **{n: BOX for n in ("BoxBasis", "PseudoBox")},
         },
     },
+    lifted={("point_set", "least_area_direction", "climb"): "fn climb(m: usize, mut k: usize, key: impl Fn(usize) -> f64) -> usize"},
     # Rule 231: it is `xs.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])))`.
     fixed={
         ("lib", "sort_pairs"): "fn sort_pairs(xs: &mut [[Real; 2]]) { if xs.iter().any(|p| { p[0].is_nan() || p[1].is_nan() })"
@@ -51,9 +55,9 @@ UNIT = Unit(
     },
     heads={
         "lib": '#![targets("x86_64-linux")] #![total] use core::cmp::Ordering; use core::num::MaybeNan;'
-        " use errors::Result; use extents::Extent3d; use fit::{PointSetType, best_fit_plane, best_fit_point};"
+        " use arcs2d::units::unit_2d; use errors::Result; use exact_signs::orient2d; use extents::Extent3d; use fit::{PointSetType, best_fit_plane, best_fit_point};"
         " use geom::num_line::segment_point_distance; use geom::polygon::polygon_area; use pseudo_box::{BoxBasis, PseudoBox};"
-        " use vectors::{FloatTests, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl PointSet {} impl PointLoop {}",
+        " use vectors::{FloatTests, Point2, Point3, UnitVec3, Vec3}; type Real = MaybeNan<f64>; impl PointSet {} impl PointLoop {}",
     },
     structs={("lib", n): "point_set" for n in ("Deviations", "PointSet", "PointLoop")},
     enums={("lib", "PointContainment"): "point_set"},
@@ -72,8 +76,8 @@ UNIT = Unit(
     },
     complete=("point_set",),
     not_proved=(
-        "that the vertices of `convex_hull` are the exact convex hull, or are not more than the points: the two are false for"
-        " the rounded turn test",
+        "that each point is in the polygon of `convex_hull`, and that the exact turn at the first and at the last point of the order is to"
+        " the left. For finite points the vertices are exactly those that the two passes with the exact turn leave",
         "the order of the passes of `convex_hull` if a coordinate is a NaN: the bits of a NaN are open, and thus its place in `total_cmp`."
         " No public function gives it such a point: `tighten` takes only the points with two finite coordinates",
         "that `least_area_direction` gives the least rectangle of all directions, or of the exact areas",

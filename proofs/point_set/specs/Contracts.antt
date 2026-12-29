@@ -1,6 +1,7 @@
 -- What the functions promise that is not only a formula.
 from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 
+from Rattle.arcs2d.specs use IsUnit
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌-◌, ◌/◌
 from Rattle.core.specs.Traits.Cmp use IsSorted
 from Rattle.errors.types use NumError
@@ -8,8 +9,8 @@ from Rattle.extents.specs use Valid3, contains3, hull3
 from Rattle.extents.types use Extent3d
 from Rattle.fit.specs use BestPlane, fit_of
 from Rattle.fit.types use PlaneFit, PointSetType
-from Rattle.geom.specs use IsNumber, last_point, segment_distance
-from Rattle.point_set.specs.Formulas use along, area_between, at, before, box_over, distinct, first, flattened, hull_of, inward, origin, past, second, tightened, turn
+from Rattle.geom.specs use IsNumber, last_point, not_a_number, segment_distance
+from Rattle.point_set.specs.Formulas use along, area_between, at, before, box_over, distinct, first, flattened, hull_of, inward, turns_left, least_normal, origin, past, plain, second, tightened
 from Rattle.point_set.types use Deviations, PointContainment, PointSet
 from Rattle.pseudo_box.specs use HoldsAll, ValidBox, bounding, xy_area
 from Rattle.pseudo_box.types use BoxBasis, PseudoBox
@@ -23,8 +24,8 @@ from RattleIntegers.Integer use ℤ, negsuc, pos
 from RattleOwnership.References use MutValue
 from native.List use get_elem?, length
 from reals.Rational.Rat use abs, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
-from std.Bool use cond, false, true
-from std.List use List, Mem, Perm, [], ◌++◌, ◌∷◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, Mem, Perm, [], map, ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ◌≡◌
 use Rattle.vectors.specs as vector
@@ -123,12 +124,23 @@ IsQuadrant (negsuc _) = ⊥
 
 -- ---- The hull
 
--- Each three consecutive points of the list pass the float test of a left turn.
+-- The two numbers of the point are finite.
+abbrev pub IsPlace : List Float → Type 0
+IsPlace p = IsFinite (first p) × IsFinite (second p)
+
+abbrev pub AllPlaces : List (List Float) → Type 0
+AllPlaces = Every IsPlace
+
+-- `r` tells whether the exact turn from `o` over `a` to `b` is to the left. For a point that is not finite, `orient2d` promises nothing.
+abbrev pub Decides : (o a b : List Float) → Bool → Type 0
+Decides o a b r = IsPlace o → IsPlace a → IsPlace b → r ≡ turns_left o a b
+
+-- Each three consecutive points of the list make an exact turn to the left.
 abbrev pub Chain : List (List Float) → Type 0
-Chain (o ∷ a ∷ b ∷ rest) = (lt origin (turn o a b) ≡ true) × Chain (a ∷ b ∷ rest)
+Chain (o ∷ a ∷ b ∷ rest) = Decides o a b true × Chain (a ∷ b ∷ rest)
 Chain _ = Unit {0}
 
--- The hull goes from `a` to `z` and back to `a`. The float test holds at each vertex but `a` and `z`.
+-- The hull goes from `a` to `z` and back to `a`. The exact turn is to the left at each vertex but `a` and `z`.
 abbrev pub Round : List (List Float) → Type 0
 Round r =
     (a : List Float) × (z : List Float) × (middle : List (List Float)) × (upper : List (List Float))
@@ -149,23 +161,43 @@ InOrder = IsSorted before
 abbrev pub HasSamePairs : MutValue (List (List Float)) → Type 0
 HasSamePairs xs = Perm xs.old xs.new
 
--- The vertices are exactly those that the two passes leave of the points in the order of `before`, without equal neighbours. If a
--- number is a NaN, the order is open. Each vertex is one of the points. A point can be a vertex two times, but the hull has less
--- than twice as many vertices as points.
+-- `ordered` has the points in the order of `before`, with `-0.0` made `0.0`; if a number is a NaN, the order is open. The hull of
+-- less than three different points is these points. For more points it goes round. If all points are finite, the vertices are exactly
+-- those that the two passes leave. Each vertex is one of the points. A point can be a vertex two times, but the hull has less than
+-- twice as many vertices as points.
 abbrev pub HullOf : List (List Float) → List (List Float) → Type 0
 HullOf points r =
-    Every (λ v. Mem v points) r × ((length r ≤ length points) ⊎ (length r + 2 ≤ 2 * length points))
-    × ((length r < 3) ⊎ Round r)
-    × (ordered : List (List Float)) × Perm points ordered × (AllNumbers points → InOrder ordered) × (r ≡ hull_of (distinct ordered))
+    Every (λ v. Mem v (map plain points)) r × ((length r ≤ length points) ⊎ (length r + 2 ≤ 2 * length points))
+    × (ordered : List (List Float)) × Perm (map plain points) ordered × (AllNumbers points → InOrder ordered)
+    × (((length (distinct ordered) < 3) × (r ≡ distinct ordered)) ⊎ ((3 ≤ length (distinct ordered)) × Round r))
+    × (AllPlaces points → r ≡ hull_of (distinct ordered))
 
 -- ---- The least rectangle
 
--- `e` is the edge from the vertex `i` to the next one, divided by a `hypot` of it.
+-- The direction, or two NaN if there is none.
+abbrev pub or_nans : Option (List Float) → List Float
+or_nans (Some d) = d
+or_nans None = not_a_number ∷ not_a_number ∷ []
+
+-- `e` is the direction of the vector `dx`, `dy`. `size` is a `hypot` of it. A `size` below the least normal number has few digits,
+-- so `unit_2d` gives the direction of such a vector.
+abbrev pub IsHeading : (dx dy size : Float) → List Float → Type 0
+IsHeading dx dy size e =
+    cond (lt size least_normal) ((d : Option (List Float)) × IsUnit (dx ∷ dy ∷ []) d × (e ≡ or_nans d)) (e ≡ (dx / size) ∷ (dy / size) ∷ [])
+
+-- `e` is the direction of the edge from the vertex `i` to the next one.
 abbrev pub IsEdge : (hull : List (List Float)) (m i : ℕ) → List Float → Type 0
 IsEdge hull m i e =
     let dx = first (at hull m (suc i)) - first (at hull m i) in
     let dy = second (at hull m (suc i)) - second (at hull m i) in
-    (size : Float) × vector.IsHypot (record { x = dx; y = dy }) size × (e ≡ (dx / size) ∷ (dy / size) ∷ [])
+    (size : Float) × vector.IsHypot (record { x = dx; y = dy }) size × IsHeading dx dy size e
+
+-- A walk from `start` over the vertices with the keys `f` ends at `r`. No key from `start` to `r` is larger than the one at `r`. For
+-- `m` vertices counted round, the walk makes less than one round, and neither of the next two keys is larger.
+abbrev pub Climbs : (f : ℕ → Float) (m start r : ℕ) → Type 0
+Climbs f m start r =
+    (start ≤ r) × ((i : ℕ) → start ≤ i → i ≤ r → lt (f r) (f i) ≡ false)
+    × (2 ≤ m → ((i : ℕ) → f (i + m) ≡ f i) → (r < start + m) × (lt (f r) (f (r + 1)) ≡ false) × (lt (f r) (f (r + 2)) ≡ false))
 
 -- `x` is the place of a vertex along `d`, and no vertex of the hull goes farther.
 abbrev pub IsFarthest : (hull : List (List Float)) → List Float → Float → Type 0
