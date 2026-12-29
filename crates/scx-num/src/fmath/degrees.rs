@@ -1,7 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! `sind`, `cosd` and `sincosd`: sine and cosine of an angle in degrees. The fast paths are in
-//! `wave`. This is the rest: each argument above `2^17`, tiny results, and the arguments whose
-//! rounding test fails there. It takes every argument.
+//! `sind`, `cosd` and `sincosd`: sine and cosine of an angle in degrees. Their fast paths are in
+//! `wave`. `sind_rare`, `cosd_rare` and `sincosd_rare` here take the arguments that the fast paths
+//! leave: each argument above `2^17` in size, tiny results, and the arguments whose rounding test
+//! fails there. They take every argument.
+//!
+//! They follow a version with a proof (research note 70, section 4.3, says where it is), so the
+//! names, the expressions and the order of the operations stay as they are.
 //!
 //! The value is `sin(pi x / 180)` for the exact double `x`, correctly rounded (round to
 //! nearest, ties to even), so a DXF `ARC 0..90` ends exactly on its neighbour:
@@ -30,10 +34,10 @@
 //! one exact `two_prod`, and `r C_lo` and the sum add one rounding each, so `y` is within
 //! `2^-103 |y|` of the true `r pi/180` (relative only: no absolute term, so no loss for tiny
 //! `y`). `|y| <= 0.7854`, in the range of [`super::trig`]'s kernels, whose bounds (stated
-//! there for a reduced argument with `2^-104 |y|` plus an absolute `2^-127.3`) hold with
-//! room: its fast kernel (error `2^-62`) and its double-double kernel (`2^-82.6`) are used
+//! there for a reduced argument with `2^-102 |y|` plus an absolute `2^-127`) hold with
+//! room: its fast kernel (error `2^-61.3`) and its double-double kernel (`2^-82.4`) are used
 //! unchanged, with their rounding tests; the test's margin was computed for a reduction
-//! error of `2^-66.4 |y|`, here `2^-103`. When the double-double test fails, the accurate
+//! error of `2^-63.9 |y|`, here `2^-103`. When the double-double test fails, the accurate
 //! phase recomputes in multi-precision: `y` from `pi/2` over 90 times `r` (the constant to
 //! 640 bits), then the series ([`sin_quadrant_deg`]).
 //!
@@ -192,7 +196,8 @@ fn tiny_sin(q: u32, r: f64) -> f64 {
     }
 }
 
-/// `sin(x pi/180)`, for the arguments that `wave::fast_sind` leaves.
+/// `sin(x pi/180)`, where the rounding test of `wave::sind` fails, and for the arguments that it
+/// does not take.
 #[cold]
 #[inline(never)]
 pub(super) fn sind_rare(x: f64) -> f64 {
@@ -207,7 +212,7 @@ pub(super) fn sind_rare(x: f64) -> f64 {
     if x < 0.0 { -v } else { v }
 }
 
-/// `cos(x pi/180)`, for the arguments that `wave::fast_cosd` leaves.
+/// `cos(x pi/180)`, like [`sind_rare`].
 #[cold]
 #[inline(never)]
 pub(super) fn cosd_rare(x: f64) -> f64 {
@@ -218,7 +223,7 @@ pub(super) fn cosd_rare(x: f64) -> f64 {
     quadrant((n + 1) & 3, r)
 }
 
-/// `(sin(x pi/180), cos(x pi/180))` over one reduction, as [`sind_rare`].
+/// `(sin(x pi/180), cos(x pi/180))` over one reduction, like [`sind_rare`].
 #[cold]
 #[inline(never)]
 pub(super) fn sincosd_rare(x: f64) -> (f64, f64) {
@@ -238,7 +243,7 @@ mod tests {
     use super::super::fast_check::{count, log_uniform, uniform};
     use super::super::wave::{cosd, sincosd, sind};
     use super::*;
-    use crate::hash::Rng;
+    use scx_base::hash::Rng;
 
     /// `(x, sind x, cosd x)` as the bits `docs/research/79-data/degrees_reference.py`
     /// writes: values from rational reduction and 200-digit series, not from this crate.
@@ -260,8 +265,11 @@ mod tests {
             );
             assert_eq!(sind(x).to_bits(), s, "sind({x:e})");
             assert_eq!(cosd(x).to_bits(), c, "cosd({x:e})");
-            let (a, b) = sincosd(x);
-            assert_eq!((a.to_bits(), b.to_bits()), (s, c), "sincosd({x:e})");
+            assert_eq!(sind_rare(x).to_bits(), s, "sind_rare({x:e})");
+            assert_eq!(cosd_rare(x).to_bits(), c, "cosd_rare({x:e})");
+            for (a, b) in [sincosd(x), sincosd_rare(x)] {
+                assert_eq!((a.to_bits(), b.to_bits()), (s, c), "sincosd({x:e})");
+            }
             n += 1;
         }
         assert!(n > 2000, "{n}");
@@ -375,7 +383,8 @@ mod tests {
     }
 
     /// The fast kernel, the double-double kernel and the multi-precision phase give the same
-    /// bits, on every kind of argument; the accurate phase alone against the dispatcher.
+    /// bits, on every kind of argument; the accurate phase alone against the dispatcher, and
+    /// against the functions with their fast paths.
     #[test]
     fn the_three_phases_agree() {
         let mut rng = Rng::new(0xDE63_EE50);
@@ -410,6 +419,16 @@ mod tests {
                     got.to_bits(),
                     want.to_bits(),
                     "x = {x:e}, quarters {quarters}"
+                );
+                let whole = if quarters == 0 {
+                    sind(x.abs())
+                } else {
+                    cosd(x)
+                };
+                assert_eq!(
+                    whole.to_bits(),
+                    want.to_bits(),
+                    "whole, x = {x:e}, quarters {quarters}"
                 );
                 let least = if q & 1 == 0 { TINY } else { COS_ONE };
                 if r.abs() >= least {
