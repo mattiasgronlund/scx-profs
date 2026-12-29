@@ -1,17 +1,19 @@
 -- The float operations of the functions of `extent1d.rs` that know a period, in the order of the code.
-from RattleFloats.Ieee use Float, eq, finite, le, lt, ties_away
+from RattleFloats.Ieee use Float, binary64, eq, finite, le, lt, rem, ties_away, toward_positive
 from Rattle.core.specs.Numbers.Elementary.Models.Ops use ◌*◌, ◌+◌, ◌-◌, ◌/◌, abs, lit, mul_add, neg, to_whole
 from Rattle.fmath_dd.specs.Model use two_sum
 from Rattle.fmath_split.specs.Model use two_prod_fma
-from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Numbers.F64.Plain use greatest, is_infinite, least
 from Rattle.errors.specs use Name
 from Rattle.errors.types use Invalid, NumError, NumFailure
 from Rattle.ranges.specs.Formulas use
     common, contains, eff_zero, eff_zero_deg, eff_zero_sqrt, half, is_some, same, one, same_to_tol, spanned, two, wrapped_by, zero
 from Rattle.ranges.types use AtSeam, Extent1d, PeriodicContainment
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some
+from RattleLanguage.Options use find
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use map as option_map
 from std.Path use ◌≡◌
 
 abbrev pub four : Float
@@ -59,41 +61,62 @@ mapped e m p v =
 
 -- ---- `copy_held`
 
--- How far the sum of the four numbers is past the end: `at` and `lost` are a sum, `rest` is the error of a product.
-abbrev pub past_end : (at lost rest end : Float) → Float
-past_end at lost rest end = (at - end) + (lost + rest)
+-- How far the remainder of `v` is past the remainder of the start, and what the difference lost.
+abbrev pub offset : Extent1d → (v t : Float) → Float × Float
+offset e v t = two_sum (rem binary64 v t) (neg (rem binary64 e.min t))
 
-abbrev pub product : (count t : Float) → Float × Float
-product count t = two_prod_fma count t
+-- The length of the interval, and what the difference lost.
+abbrev pub reach_past : Extent1d → Float × Float
+reach_past e = two_sum e.max (neg e.min)
 
-abbrev pub copy_sum : (v t count : Float) → Float × Float
-copy_sum v t count = two_sum v (product count t).0
+-- How far the copy `k` is past the start, in two numbers, for the offset `o`.
+abbrev pub past_start : (o : Float × Float) → (t k : Float) → Float × Float
+past_start o t k =
+    let w = two_prod_fma k t in
+    let s = two_sum o.0 w.0 in
+    (s.0, s.1 + (o.1 + w.1))
 
-abbrev pub past_copy : (v t count end : Float) → Float
-past_copy v t count end = past_end (copy_sum v t count).0 (copy_sum v t count).1 (product count t).1 end
+-- The distance `d` from the start is in the interval of the length `l`, up to the tolerance. A length that overflows has no end.
+abbrev pub in_reach : (l d : Float × Float) → (tol : Float) → Bool
+in_reach l d tol = le (neg tol) (d.0 + d.1) && (is_infinite l.0 || le ((d.0 - l.0) + (d.1 - l.1)) tol)
 
--- The copy of `v` that is `count` periods away is in the interval, up to the tolerance.
-abbrev pub held : Extent1d → (v t tol count : Float) → Bool
-held e v t tol count = le (neg tol) (past_copy v t count e.min) && le (past_copy v t count e.max) tol
+-- The copy `k` of `v` is in the interval, up to the tolerance.
+abbrev pub held : Extent1d → (v t tol k : Float) → Bool
+held e v t tol k = in_reach (reach_past e) (past_start (offset e v t) t k) tol
 
-abbrev pub first_count : (v t x : Float) → Float
-first_count v t x = to_whole ties_away ((x - v) / t)
+-- The count of the place `x`.
+abbrev pub own_count : Extent1d → (v t x : Float) → Float
+own_count e v t x = to_whole ties_away (((x - e.min) - (offset e v t).0) / t)
+
+-- The count of the first copy that is not below the start.
+abbrev pub first_count : Extent1d → (v t : Float) → Float
+first_count e v t = to_whole toward_positive (neg (offset e v t).0 / t)
 
 -- The nearest number of the two limits, by the operations of the code
 abbrev pub limited : (low high x : Float) → Float
 limited low high x = least (greatest x low) high
 
--- The copy that is `k` periods away, with one rounding, and not outside the limits
+-- The copy `k`, rounded, and not outside the limits
 abbrev pub copy_at : Extent1d → (v t tol k : Float) → Float
-copy_at e v t tol k = limited (e.min - tol) (e.max + tol) (mul_add k t v)
+copy_at e v t tol k =
+    let d = past_start (offset e v t) t k in
+    let s = two_sum e.min d.0 in
+    limited (e.min - tol) (e.max + tol) (s.0 + (s.1 + d.1))
 
--- `x`, or the copy with one rounding if `x` is a little outside; or the copy one period down from it, or the copy one period up.
+-- The place for the count `k`: `x` for its own count if `x` is not outside the limits, else the copy.
+abbrev pub copy_place : Extent1d → (v t x tol k : Float) → Float
+copy_place e v t x tol k = cond (eq k (own_count e v t x) && contains e x tol) x (copy_at e v t tol k)
+
+-- The counts in the order of the search: the count of the place, that of the first copy, and the two beside each.
+abbrev pub tried : Extent1d → (v t x : Float) → List Float
+tried e v t x =
+    let o = own_count e v t x in
+    let f = first_count e v t in
+    o ∷ (o - one) ∷ (o + one) ∷ f ∷ (f - one) ∷ (f + one) ∷ []
+
+-- The place of the first count that is in the interval.
 abbrev pub copy_held : Extent1d → (v t x tol : Float) → Option Float
-copy_held e v t x tol =
-    let k = first_count v t x in
-    cond (held e v t tol k) (Some (cond (contains e x tol) x (copy_at e v t tol k)))
-        (cond (held e v t tol (k - one)) (Some (copy_at e v t tol (k - one)))
-            (cond (held e v t tol (k + one)) (Some (copy_at e v t tol (k + one))) None))
+copy_held e v t x tol = option_map (copy_place e v t x tol) (find (held e v t tol) (tried e v t x))
 
 -- ---- The answer
 
@@ -152,10 +175,18 @@ by_copy e m p v x None = answer e m p v false false x
 abbrev pub searched : Extent1d → (m p v x : Float) → PeriodicContainment
 searched e m p v x = cond (close e m p x) (by_copy e m p v x (copy_held e v (abs p) x m)) (turned_in e m p v x)
 
+-- The answer for a period that `turning` gives.
+abbrev pub contained_by : Extent1d → (v p tol : Float) → PeriodicContainment
+contained_by e v p tol =
+    let m = margin tol in
+    cond (contains e v m || eq p zero) (direct e m v) (searched e m p v (mapped e m p v))
+
+-- The period turns by its size. Only the test for a period of zero is before that.
 abbrev pub contained_periodic : Extent1d → (v p tol : Float) → PeriodicContainment
 contained_periodic e v p tol =
     let m = margin tol in
-    cond (contains e v m || eq p zero) (direct e m v) (searched e m p v (mapped e m p v))
+    let t = turning e p in
+    cond (contains e v m || eq p zero) (direct e m v) (searched e m t v (mapped e m t v))
 
 abbrev pub clamped_periodic : Extent1d → (v p tol : Float) → Float
 clamped_periodic e v p tol =
