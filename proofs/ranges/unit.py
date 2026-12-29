@@ -7,7 +7,7 @@ EXTENT = (
     " evaluate union moved_out expanded shrunk scaled are_disjoint contains_value classify_point periodic_wrap"
     " hull t_left_eval snap_value distance_from intersect expanded_relative inversion are_equal are_equal_bounds"
     " is_contained_by is_value_on_boundary is_degenerate are_same are_disjoint_periodic intersect_periodic"
-    " clamp_periodic_value contains_periodic_value is_closed is_value_on_periodic_boundary"
+    " clamp_periodic_value contains_periodic_value copy_held is_closed is_value_on_periodic_boundary"
 ).split()
 
 UNIT = Unit(
@@ -19,6 +19,7 @@ UNIT = Unit(
         "tol": "crates/scx-num/src/tol.rs",
         "math": "crates/scx-num/src/math.rs",
         "consts": "crates/scx-num/src/consts.rs",
+        "eft": "crates/scx-num/src/eft.rs",
     },
     rattle={"lib": "proofs/ranges/src/lib.rt"},
     functions={
@@ -28,6 +29,7 @@ UNIT = Unit(
         ("lib", "<Hull1d as Default>::default"): "extent1d",
         ("lib", "Inversion::is_success"): "extent1d",
         ("lib", "wrap"): "extent1d",
+        ("lib", "fma"): "eft",
         ("lib", "turned_in"): "extent1d",
         ("lib", "residue"): "extent1d",
         **{("lib", f"ExtentNd::{n}"): "extent1d" for n in ("new", "dimension", "get", "get_mut", "clamp_vector")},
@@ -51,6 +53,8 @@ UNIT = Unit(
             **{n: "crate::math" for n in ("EFF_ZERO", "EFF_ZERO_DEG")},
             **{n: "crate::error" for n in ("Invalid", "NumError", "Result")},
             **{n: "crate::tol" for n in ("are_same", "are_same_to_tol")},
+            "fma": "crate::eft",
+            "two_prod": "crate::eft",
             "two_sum": "crate::eft",
         },
         "domain": {"Extent1d": "crate::extent1d", "Ivl": "crate::interval", "Point2": "crate::vector2d", "EPS_REL": "crate::consts"},
@@ -111,16 +115,18 @@ UNIT = Unit(
     },
     partial=(("lib", "<Hull1d as FromIterator<f64>>::from_iter"), ("lib", "shift"), ("lib", "ParamDomain::wrapped"), ("lib", "UvDomain::held"), ("lib", "scaled_zero"), ("lib", "Extent1d::hull")),
     closures={("lib", "ParamDomain::working"): ("sat = |x: Real| -> Real",), ("lib", "ParamDomain::turned_to"): ("shift(|x: Real| -> Real",), ("lib", "ParamDomain::up_to_cut"): ("at = |cut: Real, past: Real, x: Real| -> Real",),
-        ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",)},
+        ("lib", "UvDomain::held"): ("hold = |d: &ParamDomain, x: Real| -> Real",), ("lib", "Extent1d::intersect_periodic"): ("piece = |a: Real, b: Real| -> Result<Self>",),
+        ("lib", "Extent1d::copy_held"): ("copy = |count: Real| -> Real", "held = |count: Real| -> bool", "past = |end: Real| -> Real")},
     not_proved=(
         "`ParamDomain::turned_back`: that each end is exact where the difference is a double is false: `moved_example` in `specs/Carried.antt`. `turned_back_holds` proves that the result holds each value moved by whole periods, on exact numbers",
-        "`ParamDomain::wrapped`: `wrapped_holds` in `specs/Wraps.antt` proves that the parts are finite, are in the period and hold each parameter, for all finite `lo` and `hi` with `lo <= hi`, with an explicit margin at the high end. Its conditions are on the period only: a base of at most 2^996 and a period of at most 2^946 in size. For a larger base or period, the contract gives the parts that the method finds, and that a part is in the period if its ends are numbers",
+        "`ParamDomain::wrapped`: `wrapped_holds` in `specs/Wraps.antt` proves that the parts are finite, are in the period and hold each parameter, for all finite `lo` and `hi` with `lo <= hi`, with an explicit margin at the high end. Its conditions are on the period only: a base of at most 2^996 and a period of at most 2^946 in size. `wrapped_top` in `specs/HugeWraps.antt` proves the same for a base, a period and ends of the range of at most 2^1022 in size. `wrapped_known` has no limit for the ends of the range, nor for a base and a period whose sum is a finite double, but its premise is that no end of a part is a NaN: near the largest double the method can give parts with a NaN (`law_is_false` in `specs/HugeExamples.antt`). For parts with a NaN, the contract gives the parts that the method finds, and that a part is in the period if its ends are numbers",
         "`ParamDomain::turns`: that the value comes to the period is false for a large value: `turns_far` in `specs/Wraps.antt` has 13 periods. `turns_found` in `specs/Counts.antt` proves it for at most 2^51 periods, up to the rounding of the end. Nothing is proved between",
         "`ParamDomain::negated`: that the end of the new period is finite is false for the lowest double as base: `negated_counterexample` in `specs/Turnings.antt`, which also has the exact condition. That the negation is exact is false: the end of the old period is a rounded sum",
         "`Extent1d::intersect_periodic`: that the parts are all of the common values is false, also for small numbers. The contract gives the parts that the method finds",
-        "`Extent1d::periodic_wrap`, `wrap`: `wrapped_everywhere` in `specs/Everywhere.antt` gives the four answers for each finite value, with no limit on a size: the value for an interval of at most 1e-12, the value (or the end nearer than 1e-12) that one length does not change, an infinity or a NaN of the first pass, and else a value in the interval up to 1e-12. `wrapped_anywhere` in `specs/Distant.antt` proves that the third answer does not occur for a period above 1e-12 and ends of at most 2^50 periods and 2^940",
-        "`Extent1d::periodic_wrap`, `wrap`: that the result is the value plus or minus whole periods is proved in two parts. `outside_placed` in `specs/Places.antt` proves it for a value that the first pass leaves outside, for each number of periods. `wrapped_lands` in `specs/Turns.antt` proves it for sizes of at most 2^50 periods, with an error that grows with the size, and only if the period is the length of the interval. It is false for a larger value that the first pass brings into the interval: `near_place_lost` in `specs/Places.antt`",
-        "`Extent1d::contains_periodic_value`, `Extent1d::intersect_periodic`: that the place is whole periods from the value is false where `min + period` is rounded. The first pass counts the length of the rounded interval: `period_not_length` in `specs/Places.antt` has a value that is outside and gets the answer that it is contained",
+        "`Extent1d::periodic_wrap`, `wrap`: `wrapped_everywhere` in `specs/Everywhere.antt` gives the five answers for each finite value and each finite period above 0, with no limit on a size or on the number of periods: the value for an interval of at most 1e-12, the value (or the end nearer than 1e-12) that is in the interval, the same for a value that one length does not change, an infinity or a NaN after the check of the place, and else a value in the interval up to 1e-12 that is `v` plus or minus whole periods, up to 3e-12 and roundings at the size of the answer, of the lower end and of the period. For a value that `residue` places, the error also has the difference between the length and the period, and the period and the lower end are at most 2^1000. `wrapped_anywhere` in `specs/Landings.antt` proves that the infinity and the NaN do not occur for a period that is the length, above 1e-12, and ends of at most 2^50 periods and 2^940. Without a limit they do: `far_periods_example` and `overflow_example` in `specs/Extremes.antt`. The skipped step changes no result if `turn` is the length: `wrapped_all` in `specs/Skipped.antt`, for all inputs. For another `turn`, `wrapped_same` proves it with the limits `Limits`",
+        "`Extent1d::contains_periodic_value`: `contained_place` and `contained_comes` in `specs/Contained.antt` prove that a value that is contained is `v` plus or minus whole periods, and in the interval up to the tolerance, with an error of 4e-12 and roundings at the size of the call, for ends, a period and a tolerance of at most 2^990 in sum, and with no limit on the number of periods. Only for a place beside a limit, the value must be at most 2^998. The contract has the clause without an error: the reported value is between the rounded `min - tol` and `max + tol`. `answer_true` and `answer_false` in `specs/Answered.antt` give the two answers on exact numbers, for a period above 0. For `true`, a copy of `v` is at most the tolerance and an error outside the interval. For `false`, no copy is there with the tolerance less that error. The error is 11 units of 2^-53 at the size of the ends and the tolerance. `answer_false` is for a period of at least 1.6e-11 and of at least two times the tolerance, for sizes of at most 2^43 periods, and for a value of at most 2^998. `error_necessary` shows that the laws are false without the error. Without the conditions on the period, on the tolerance and on the number of periods, `answer_false` is false: `missed_examples` has a period below 0, a value that one period does not change, a tolerance above half of the period, and a period below 1e-12. `large_missed` has a period near the largest double, where an operation overflows. For a period from 1e-12 to 1.6e-11 nothing is proved for `false`. For an infinite period, the function tests only the value: `infinite_period`",
+        "`Extent1d::copy_held`: `copy_some` and `copy_none` in `specs/Copies.antt` prove that a copy that the function gives is `v` plus a whole number of periods in the interval up to the tolerance, and that no copy of the three counts is there if it gives none, with an error of 11 units of 2^-53 at the size of the ends and the tolerance. The products must not overflow or underflow: `Counts`",
+        "`Extent1d::intersect_periodic`: the contract gives the parts that the method finds. No law says that they are whole periods from the second interval",
         "`residue`: that whole periods from the upper end give the lower end from below and the upper end from above is false where `min + period` is rounded: `upper_end_examples` in `specs/Places.antt`. `residue_whole_high` proves it for exact ends, and `residue_whole` in `specs/Residues.antt` proves it for the lower end",
         "`Extent1d::evaluate`: nothing for a length that overflows",
     ),

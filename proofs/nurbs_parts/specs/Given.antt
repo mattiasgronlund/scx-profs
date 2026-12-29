@@ -1,0 +1,272 @@
+-- `parts` gives `Some` for a finite range in order, for an interval. Thus an implementation that always gives `None` does not meet
+-- the contract. The conditions for a range that is not read in place: its low end is `Near`, and the sizes are `Wrappable`.
+from Prim.Native.Nat use ℕ, suc, ◌^◌
+from Prim.Native.Nat use zero as none_left
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs as absᶠ, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use AtLeast, AtMost
+from Rattle.interval.specs.Lemmas.WidthBase use by_size, size_by
+from Rattle.interval.types use Ivl
+from Rattle.knots.specs.Floats use trans
+from Rattle.knots.specs.Knots use IsFinite, IsKnots
+from Rattle.knots.types use Approach
+from Rattle.nurbs_parts.specs.HugeRooms use rooms
+from Rattle.nurbs_parts.specs.Nears use few_enough, near_count
+from Rattle.nurbs_parts.specs.Counted use NotLong, next_count
+from Rattle.nurbs_parts.specs.Homes use IsSome, Near, along, furthest_copy, home, home_by, home_with, in_place, period_of
+from Rattle.nurbs_parts.specs.Promise use zero_is
+from Rattle.nurbs_parts.specs.MovedEnds use Room, moved_finite
+from Rattle.nurbs_parts.specs.Parts use Between, IsPeriod, IsPlace, Lost, Meets, Nothing, PartsOf, Taken
+from Rattle.nurbs_parts.specs.Pieces use InOrder, PiecesOf
+from Rattle.nurbs_parts.specs.Placing use Modest, place_of, placeable, spans_of, usual_of
+from Rattle.nurbs_parts.specs.Reaches use IsAt, IvlAt, IvlMoved, between_ends, moved_is
+from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
+from Rattle.ranges.specs.Contracts use Positive
+from Rattle.ranges.specs.Counts use end_is, of_bounded, turns_found
+from Rattle.ranges.specs.Domains use CountsTurns, IsPart
+from Rattle.ranges.specs.Formulas use one, zero
+from Rattle.ranges.specs.Order use finite_number, greatest_finite, le_same
+from Rattle.ranges.specs.Paired use one_count
+from Rattle.ranges.specs.HugeWraps use Sized, SizedTop, wrapped_top
+from Rattle.ranges.specs.Wraps use Every, InWindow, Tops
+from Rattle.trig.specs.Contracts use Clips, HasBoth
+from RattleFloats.Ieee use Float, eq, fin, inf, is_nan, le, lt, nan
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Real use rat_mono, rat_reflects, ≤_refl, ≤_trans
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from RattleGenerated.Prelude use None, Option, Some
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘 as 𝟘ℝ, ◌*◌ as ◌*ℝ◌, ◌-◌ as ◌-ℝ◌
+from reals.Rational.Rat use abs, nat, 𝟘, 𝟙, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift, inl, inr, ◌⊎◌
+from std.Option use none
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌≡◌
+
+-- ---- Ranges with finite ends in order
+
+abbrev pub Fine : Ivl → Type 0
+Fine u = IsFinite u.lo × IsFinite u.hi × (le u.lo u.hi ≡ true)
+
+squeezed : (l x h : Float) → IsFinite l → IsFinite h → le l x ≡ true → le x h ≡ true → IsFinite x
+squeezed l (fin _ _ _) h _ _ _ _ = tt
+squeezed (fin _ _ _) (inf false) (fin _ _ _) _ _ _ up = absurd (grind only up)
+squeezed (fin _ _ _) (inf true) (fin _ _ _) _ _ low _ = absurd (grind only low)
+squeezed (fin _ _ _) (nan _ _ _) (fin _ _ _) _ _ low _ = absurd (grind only low)
+squeezed (inf _) x h never _ _ _ = absurd never
+squeezed (nan _ _ _) x h never _ _ _ = absurd never
+squeezed l x (inf _) _ never _ _ = absurd never
+squeezed l x (nan _ _ _) _ never _ _ = absurd never
+
+same_le : (x : Float) → IsFinite x → le x x ≡ true
+same_le x X = is_true _ (le_same x (finite_number x X))
+
+of_val : (x y : Float) → IsFinite x → IsFinite y → val x ≤ val y → le x y ≡ true
+of_val x y X Y h = is_true _ ((le_iff x y X Y).1 h)
+
+least_finite : (x y : Float) → IsFinite x → IsFinite y → IsFinite (least x y)
+least_finite x y p q = grind_qf only (p, q)
+
+-- A range that is clipped to limits that it meets
+clip_fine : (w u : Ivl) (l h : Float) → Fine w → IsFinite l → IsFinite h → le l h ≡ true → le w.lo h ≡ true → le l w.hi ≡ true → Clips w l h u → Fine u
+clip_fine w u l h (A, B, order) L H inside one two (lo, hi) =
+    ( subst⁻¹ IsFinite lo (greatest_finite w.lo l A L)
+    , subst⁻¹ IsFinite hi (least_finite w.hi h B H)
+    , subst₂ (λ x y. le x y ≡ true) (sym lo) (sym hi) (grind_qf only (order, inside, one, two)) )
+
+-- `pieces` does not give `None` for such a range.
+mod _ (s : NurbsSurface) (axis : ParamAxis) (side : Approach) where
+  abbrev No : Ivl → Type 0
+  No u = PiecesOf HasBoth Clips (along s axis).degree (along s axis).knots (along s axis).domain u side none
+
+  pub fine_some : (u : Ivl) → Fine u → No u → ⊥
+  fine_some u fine (e, ends, never) = never (subst⁻¹ InOrder ends fine)
+
+lt_to_le : (x y : Float) → lt x y ≡ true → le x y ≡ true
+lt_to_le x y h = grind_qf only h
+
+-- A range with its two ends at one double
+pub point : (u : Ivl) (h : Float) → IsFinite h → IsAt h u → Fine u
+point u h H (one, two, three, four) = (squeezed h u.lo h H H two one, squeezed h u.hi h H H four three, trans u.lo h u.hi one four)
+
+-- An interval that holds a number has its ends in order.
+in_order : (a b : Float) (y : ℝ) → IsFinite a → IsFinite b → AtLeast a y → AtMost b y → le a b ≡ true
+unfolding AtLeast AtMost
+in_order (fin s m e) (fin r n d) y _ _ low high = is_true _ ((le_iff (fin s m e) (fin r n d) tt tt).1 (rat_reflects _ _ (≤_trans _ _ _ low high)))
+in_order (inf _) b y never _ _ _ = absurd never
+in_order (nan _ _ _) b y never _ _ _ = absurd never
+in_order a (inf _) y _ never _ _ = absurd never
+in_order a (nan _ _ _) y _ never _ _ = absurd never
+
+self_low : (x : Float) → IsFinite x → AtLeast x (rat (val x))
+unfolding AtLeast
+self_low (fin _ _ _) _ = ≤_refl _
+self_low (inf _) never = absurd never
+self_low (nan _ _ _) never = absurd never
+
+over : (a x : Float) → IsFinite a → IsFinite x → le x a ≡ true → AtMost a (rat (val x))
+unfolding AtMost
+over (fin s m e) (fin r n d) _ _ h = rat_mono _ _ ((le_iff (fin r n d) (fin s m e) tt tt).0 (subst⁻¹ T h tt))
+over (inf _) x never _ _ = absurd never
+over (nan _ _ _) x never _ _ = absurd never
+over (fin _ _ _) (inf _) _ never _ = absurd never
+over (fin _ _ _) (nan _ _ _) _ never _ = absurd never
+
+-- The range moved by `n` periods has finite ends in order.
+moved_fine : (t m : Ivl) (p n : Float) → Fine t → Room t p n → IvlMoved p t n m → Fine m
+moved_fine t m p n (Lo, Hi, order) room (made, law) =
+    let (A, B) = moved_finite t p n m room made in
+    let held = (law 𝟘ℝ (rat (val t.lo)) tt room.count room.period (record {lower = (self_low t.lo Lo, over t.hi t.lo Hi Lo order)})).lower in
+    (A, B, in_order m.lo m.hi _ A B held.0 held.1)
+
+-- ---- The parts of `wrapped`
+
+number_good : (x : Float) → Good x → is_nan x ≡ true → ⊥
+number_good x X is = absurd (grind only (finite_number x X.0, is))
+
+each_known : (p a lo hi : Float) (parts : List (Float × Float)) (i : ℕ) (part : Float × Float) → Every (InWindow a (a +ᶠ p)) parts → HasAt parts i part
+    → Good part.0 × Good part.1
+each_known p a lo hi (x ∷ []) none_left part held has = subst (λ (q : Float × Float). Good q.0 × Good q.1) (grind (has)) (held.0, held.1)
+each_known p a lo hi (x ∷ []) (suc i) part held has = absurd (grind (has))
+each_known p a lo hi (x ∷ y ∷ []) none_left part held has = subst (λ (q : Float × Float). Good q.0 × Good q.1) (grind (has)) (held.0.0, held.0.1)
+each_known p a lo hi (x ∷ y ∷ []) (suc none_left) part held has = subst (λ (q : Float × Float). Good q.0 × Good q.1) (grind (has)) (held.1.0, held.1.1)
+each_known p a lo hi (x ∷ y ∷ []) (suc (suc i)) part held has = absurd (grind (has))
+each_known p a lo hi (x ∷ y ∷ z ∷ rest) i part held has = absurd held
+each_known p a lo hi [] i part held has = absurd held
+
+-- For these sizes the two ends of each part are finite: none is a NaN.
+pub never_lost : (p a lo hi : Float) → Tops p a lo hi → Lost p a lo hi → ⊥
+never_lost p a lo hi z (parts, i, part, made, has, which) =
+    let end = (end_is p a lo (of_bounded p a lo z.from)).0 in
+    let d : SizedTop p a = record {
+          sized = record { base = z.from.base; period = z.from.period; up = z.from.up; end = end };
+          base_size = z.from.base_size; period_size = z.from.period_size } in
+    let taken = wrapped_top p a d lo hi parts z.from.place z.to z.from.start z.to_size z.order made in
+    let (one, two) = each_known p a lo hi parts i part taken.0 has in
+    elim which [
+      | inl is ↦ number_good part.0 one is
+      | inr is ↦ number_good part.1 two is
+    ]
+
+-- ---- The law
+
+mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (fine : Fine t)
+    (sound : IsKnots (along s axis).degree (along s axis).knots (along s axis).domain) where
+  abbrev a : Float
+  a = (along s axis).domain.min
+  abbrev b : Float
+  b = (along s axis).domain.max
+
+  abbrev InDomain : Float → Type 0
+  InDomain x = IsFinite x × (le a x ≡ true) × (le x b ≡ true)
+
+  -- What a range that is not read in place needs: a low end that is not too many periods out, sizes of at most
+  -- 2^1022, and a length of at most 13/8 of 2^1022.
+  -- `is_out` tells that the range is not in the period.
+  abbrev pub Reachable : Type 0
+  Reachable = (p : Float) → period_of s axis ≡ Some p → eq t.lo t.hi ≡ false → in_place s axis t.lo t.hi ≡ false
+      → Near s axis t.lo × Tops p a t.lo t.hi × NotLong t.lo t.hi
+
+  taken_fine : (p : Float) → period_of s axis ≡ Some p → InDomain a → InDomain b → (from to : Float) → InDomain from → InDomain to
+      → Near s axis t.lo → Tops p a t.lo t.hi → NotLong t.lo t.hi → (u : Ivl)
+      → Taken HasBoth Clips Joins (IvlAt t t.lo) (along s axis) side (IvlMoved p t) t p t.lo from to u → Fine u
+  taken_fine p is A B from to From To near z small u = λ taken. elim taken [
+      | inl same ↦ subst⁻¹ Fine same.lower fine
+      | inr (inl meets) ↦
+          let (e, ends, one, two, clipped) = meets.lower in
+          clip_fine t u a b fine A.0 B.0 A.2 (subst (λ (e : Float × Float). le e.0 b ≡ true) ends one) (subst (λ (e : Float × Float). le a e.1 ≡ true) ends two) clipped
+      | inr (inr (inl (k, n, m, part, (_, counted), n_is, moved, is_part, (e, ends, one, two, clipped)))) ↦
+          let one : le m.lo part.1 ≡ true = subst (λ (e : Float × Float). le e.0 part.1 ≡ true) ends one in
+          let two : le part.0 m.hi ≡ true = subst (λ (e : Float × Float). le part.0 e.1 ≡ true) ends two in
+          let (low, inside, high) = is_part (grind (two)) (grind (one)) in
+          let end = (end_is p a t.lo (of_bounded p a t.lo z.from)).0.0 in
+          let L = squeezed a part.0 (a +ᶠ p) A.0 end low (trans part.0 part.1 (a +ᶠ p) inside high) in
+          let H = squeezed a part.1 (a +ᶠ p) A.0 end (trans a part.0 part.1 low inside) high in
+          clip_fine m u part.0 part.1 (moved_fine t m p n fine (room k n counted n_is) moved) L H inside one two clipped
+      | inr (inr (inr (x, y, X, Y, between))) ↦
+          let X = place x X in
+          let Y = place y Y in
+          let (x_low, _, x_high, _, low, high) = between_ends t t.lo (along s axis) side fine.0 (same_le t.lo fine.0, fine.2) x y X.0 Y.0 u between in
+          let low = low a X.1 Y.1 in
+          let high = high b X.2 Y.2 in
+          let order = trans u.lo x u.hi x_low x_high in
+          (squeezed a u.lo b A.0 B.0 low (trans u.lo u.hi b order high), squeezed a u.hi b A.0 B.0 (trans a u.lo u.hi low order) high, order)
+    ]
+    where
+      place : (x : Float) → IsPlace HasBoth Clips Joins (IvlAt t t.lo) (along s axis) side p from to x → InDomain x
+      place x at = elim at [
+          | inl is ↦ subst⁻¹ InDomain is A
+          | inr (inl is) ↦ subst⁻¹ InDomain is B
+          | inr (inr (inl is)) ↦ subst⁻¹ InDomain is From
+          | inr (inr (inr is)) ↦ subst⁻¹ InDomain is To
+        ]
+
+      room : (k n : Float) → CountsTurns p a t.lo k → (n ≡ k) ⊎ (n ≡ k +ᶠ one) → Room t p n
+      room k n counted n_is =
+          let (k', counted', few) = near_count s axis p t.lo is near in
+          let few = subst (λ k. le (absᶠ k) furthest_copy ≡ true) (one_count p a t.lo k' k counted' counted) few in
+          let turned = turns_found p a t.lo (of_bounded p a t.lo z.from) k counted in
+          let few = few_enough k turned.count.0 few in
+          let turns = by_size _ _ few in
+          let (N, next) = next_count k turned.count turned.whole (lin few (reify atom) unfold follows in tt) in
+          let of = rooms p a t z k counted small in
+          elim n_is [
+            | inl same ↦ subst⁻¹ (Room t p) same (of k turned.count.0 (inl refl))
+            | inr same ↦ subst⁻¹ (Room t p) same (of (k +ᶠ one) N (inr next))
+          ]
+
+  mod _ (first : Modest a) (last : Modest b) (is_period : IsPeriod (along s axis) (period_of s axis)) (Lo : Modest t.lo) (Hi : Modest t.hi)
+      (fair : (p : Float) → period_of s axis ≡ Some p → Modest p) (reach : Reachable) where
+    wide : lt a b ≡ true
+    wide = sound.7
+
+    -- The place of a double is in the domain.
+    home_in : (p : Float) → period_of s axis ≡ Some p → (x : Float) → Modest x → InDomain (home s axis x side).0
+    home_in p is x X =
+        let (made, positive) = subst (IsPeriod (along s axis)) is is_period in
+        let up : 𝟘 < val p = subst (λ x. x < val p) zero_is ((lt_iff zero p tt positive.0).0 (subst⁻¹ T positive.1 tt)) in
+        let (H, low, high, _) = place_of a b p (usual_of a first.0) (usual_of b last.0) (spans_of a p first (fair p is)) wide made up x (placeable a x first X) side in
+        subst⁻¹ (λ q. InDomain (home_with q (along s axis) x side).0) is (H, of_val a _ first.0.0 H low, of_val _ b H last.0.0 high)
+
+    abbrev Why : Float → Float × Float → Type 1
+    Why p e =
+        ((eq e.0 e.1 ≡ true) × ((u : Ivl) × IvlAt t e.0 (home s axis e.0 side).0 u × No s axis side u))
+        ⊎ ((eq e.0 e.1 ≡ false) × (in_place s axis e.0 e.1 ≡ false)
+          × ( Lift {0, 1} (¬ Near s axis e.0)
+            ⊎ Lift {0, 1} ((le p (e.1 -ᶠ e.0) ≡ false) × Lost p a e.0 e.1)
+            ⊎ ((u : Ivl) × Taken HasBoth Clips Joins (IvlAt t e.0) (along s axis) side (IvlMoved p t) t p e.0 (home s axis e.0 side).0 (home s axis e.1 side).0 u × No s axis side u)))
+
+    given_none : PartsOf HasBoth Clips Joins IvlAt IvlMoved s axis t side None → ⊥
+    given_none why = elim why [
+        | inl never ↦ fine_some s axis side t fine never.lower
+        | inr (p, e, is, ends, which) ↦
+            let ends : e ≡ (t.lo, t.hi) = ends in
+            let A : InDomain a = (first.0.0, same_le a first.0.0, lt_to_le a b wide) in
+            let B : InDomain b = (last.0.0, lt_to_le a b wide, same_le b last.0.0) in
+            elim (subst (λ (e : Float × Float). Why p e) ends which) [
+              | inl (_, (u, moves, never)) ↦
+                  let H = home_in p is t.lo Lo in
+                  fine_some s axis side u (point u (home s axis t.lo side).0 H.0 (moved_is t u t.lo (home s axis t.lo side).0 fine.0 H.0 (same_le t.lo fine.0, fine.2) moves)) never
+              | inr (differ, out, which) ↦
+                  let (near, z, small) = reach p is differ out in
+                  elim which [
+                    | inl far ↦ far.lower near
+                    | inr (inl lost) ↦ never_lost p a t.lo t.hi z lost.lower.1
+                    | inr (inr (u, taken, never)) ↦
+                        fine_some s axis side u (taken_fine p is A B _ _ (home_in p is t.lo Lo) (home_in p is t.hi Hi) near z small u taken) never
+                  ]
+            ]
+      ]
+
+    -- Each such range has its pieces.
+    pub parts_given : (result : Option (List (ℕ × Ivl))) → PartsOf HasBoth Clips Joins IvlAt IvlMoved s axis t side result → IsSome result
+    parts_given (Some out) _ = tt
+    parts_given None why = absurd (given_none why)

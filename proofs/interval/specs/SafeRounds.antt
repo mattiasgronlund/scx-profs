@@ -1,0 +1,275 @@
+-- Where a NaN end of an interval comes from: a rounded number that overflows, and then the step out. These facts are for each
+-- crate, thus they are here and not in `proofs/`. The part on the step out is that of `proofs/Rounding.antt` and
+-- `proofs/RoundingWide.antt`: another crate cannot import those files.
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌
+from Rattle.fmath_dd.specs.Products use least, rounding
+from Rattle.fmath_dd.specs.Promises use unit
+from Rattle.fmath_dd.specs.Sums use size
+from Rattle.fmath_shared.specs.Steps use tiny, to_abs, ◌≤±◌
+from Rattle.interval.specs.Bits use IsNumber, direct_widening, grown_down, grown_up, size_of
+from Rattle.interval.specs.Holding use AtLeastQ, AtMostQ
+from Rattle.interval.specs.Rounded use Above, Below, Widens, slack
+from RattleFloats.Ieee use Float, add, binary64, fin, fits, inf, is_nan, is_sign_negative, mul, nan, round, sub, with_sign
+from RattleFloats.Proofs.ErrorFree use Good, add_good, mul_good, with_sign-fits
+from RattleFloats.Proofs.FloatOps use InRange, Made, abs_val, add_made, mul_made, round_gives, sub_made
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_error, fl_nonneg
+from RattleFloats.Proofs.Shapes use Shape, Shape-round
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Tracking use tests
+use RattleFloats.Value
+from RattleFloats.Value use IsFinite, fl, largest, signed, val
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ≤_antisymm, ≤_dec
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- NaN or not
+
+pub by_nan : {K : Type 0} (x : Float) → (T (is_nan x) → K) → (IsNumber x → K) → K
+by_nan (nan _ _ _) lost _ = lost tt
+by_nan (inf _) _ number = number λ h. h
+by_nan (fin _ _ _) _ number = number λ h. h
+
+of_T : (b : Bool) → T b → b ≡ true
+of_T true _ = refl
+of_T false never = absurd never
+
+pub made_number : (r : Float) (q : ℚ) → Made binary64 r q → IsNumber r
+made_number r q (s, a, c, C, is, e) =
+    subst (λ z. IsNumber z) (sym is) λ h. false≢true (sym (is_nan-round binary64 s a c) ∙ of_T _ h)
+
+-- The step out is not a NaN for a finite number.
+step_number : (x : Float) → IsFinite x → IsNumber (direct_widening (size_of x))
+step_number (inf _) never = absurd never
+step_number (nan _ _ _) never = absurd never
+step_number (fin s m e) _ =
+    last _ (made_number _ _ (mul_made binary64 (fin false m e) (lit 0x3cb092c04a82e8cc) tt tt))
+  where
+    last : (p : Float) → IsNumber p → IsNumber (p +ᶠ lit 0x01a56e1fc2f8f359)
+    last (nan _ _ _) number = absurd (number tt)
+    last (inf _) _ = λ h. h
+    last (fin t n d) _ = made_number _ _ (add_made binary64 (fin t n d) (lit 0x01a56e1fc2f8f359) tt tt)
+
+-- A number that is moved down is a NaN only for +inf, and one that is moved up only for -inf.
+pub down_nan : (x : Float) → IsNumber x → T (is_nan (grown_down x)) → x ≡ inf false
+down_nan (nan _ _ _) number _ = absurd (number tt)
+down_nan (inf false) _ _ = refl
+down_nan (inf true) _ lost = absurd lost
+down_nan (fin s m e) _ lost = absurd (go _ (step_number (fin s m e) tt) lost)
+  where
+    go : (w : Float) → IsNumber w → IsNumber (sub binary64 (fin s m e) w)
+    go (nan _ _ _) number = absurd (number tt)
+    go (inf _) _ = λ h. h
+    go (fin t n d) _ = made_number _ _ (sub_made binary64 (fin s m e) (fin t n d) tt tt)
+
+pub up_nan : (x : Float) → IsNumber x → T (is_nan (grown_up x)) → x ≡ inf true
+up_nan (nan _ _ _) number _ = absurd (number tt)
+up_nan (inf true) _ _ = refl
+up_nan (inf false) _ lost = absurd lost
+up_nan (fin s m e) _ lost = absurd (go _ (step_number (fin s m e) tt) lost)
+  where
+    go : (w : Float) → IsNumber w → IsNumber (add binary64 (fin s m e) w)
+    go (nan _ _ _) number = absurd (number tt)
+    go (inf _) _ = λ h. h
+    go (fin t n d) _ = made_number _ _ (add_made binary64 (fin s m e) (fin t n d) tt tt)
+
+-- ---- Overflow
+
+largest_nonneg : 𝟘 ≤ largest binary64
+unfolding tests
+largest_nonneg = tt
+
+total : (a b : ℚ) → ¬ (a ≤ b) → b ≤ a
+total a b refused = elim (≤_dec b a) [
+  | inl h ↦ h
+  | inr h ↦ absurd (refused (lin h (reify atom) unfold follows in tt))
+]
+
+-- A rounding keeps the sign, so only a number past the largest double gives +inf.
+pub past_high : (r : Float) (q : ℚ) → Made binary64 r q → r ≡ inf false → largest binary64 ≤ q
+past_high r q (true, a, c, C, is, e) over =
+    absurd (false≢true (sym (ap is_sign_negative over) ∙ ap is_sign_negative is ∙ (Shape-round binary64 true a c).sign))
+past_high r q (false, a, c, C, is, e) over = total _ _ λ small.
+    let low : neg (largest binary64) ≤ a // c = lin (largest_nonneg & //_nonneg a c) (reify atom) unfold follows in tt in
+    subst (λ z. IsFinite z) (sym is ∙ over)
+      (round_gives binary64 false a c C (inl (low, lin (e & small) (reify atom) unfold follows in tt))).0
+
+pub past_low : (r : Float) (q : ℚ) → Made binary64 r q → r ≡ inf true → q ≤ neg (largest binary64)
+past_low r q (false, a, c, C, is, e) under =
+    absurd (false≢true (sym (ap is_sign_negative is ∙ (Shape-round binary64 false a c).sign) ∙ ap is_sign_negative under))
+past_low r q (true, a, c, C, is, e) under = total _ _ λ small.
+    let high : signed true (a // c) ≤ largest binary64 =
+      lin (largest_nonneg & //_nonneg a c) (reify atom) unfold follows in tt in
+    subst (λ z. IsFinite z) (sym is ∙ under)
+      (round_gives binary64 true a c C (inl (lin (e & small) (reify atom) unfold follows in tt, high))).0
+
+-- ---- An end that is moved out (from `proofs/Rounding.antt`)
+
+made_value : (r : Float) (q : ℚ) → Made binary64 r q → IsFinite r → val r ≡ fl binary64 q
+made_value r q (s, a, c, C, is, e) R =
+    ap val is ∙ (round_gives binary64 s a c C (inr (subst (λ z. IsFinite z) is R))).1 ∙ ap (fl binary64) (sym e)
+
+at_least : (r : Float) (q : ℚ) → (r ≡ inf false → ⊥) → (IsFinite r → val r ≤ q) → AtLeastQ r q
+unfolding AtLeastQ
+at_least (fin _ _ _) _ _ h = h tt
+at_least (inf true) _ _ _ = tt
+at_least (inf false) _ never _ = never refl
+at_least (nan _ _ _) _ _ _ = tt
+
+at_most : (r : Float) (q : ℚ) → (r ≡ inf true → ⊥) → (IsFinite r → q ≤ val r) → AtMostQ r q
+unfolding AtMostQ
+at_most (fin _ _ _) _ _ h = h tt
+at_most (inf false) _ _ _ = tt
+at_most (inf true) _ never _ = never refl
+at_most (nan _ _ _) _ _ _ = tt
+
+abbrev Wide : (x w : ℚ) → Type 0
+Wide x w = 229 // (10 ^ 18) * abs x + 99 // (10 ^ 302) ≤ w
+
+wide_nonneg : (x w : ℚ) → Wide x w → 𝟘 ≤ w
+wide_nonneg x w W = lin (W & (size x).0) (reify atom) unfold follows in tt
+
+error_of : (q : ℚ) → fl binary64 q - q ≤± unit * abs q + tiny
+error_of q =
+    let e : (fl binary64 q ≤ q + (unit * abs q + tiny)) × (q ≤ fl binary64 q + (unit * abs q + tiny)) =
+      unfold tests in fl_error binary64 q in
+    lin e (reify atom) unfold follows in tt
+
+moved_down : (x w q : ℚ) → Wide x w → x - q ≤± slack x → fl binary64 (x - w) ≤ q
+moved_down x w q W near =
+    let S : abs (x - w) ≤ abs x + w =
+      to_abs _ _ (lin (size x & wide_nonneg x w W) (reify atom) unfold follows in tt) in
+    lin (error_of (x - w) & S & W & near & (size x).0) (reify atom) unfold follows in tt
+
+moved_up : (x w q : ℚ) → Wide x w → x - q ≤± slack x → q ≤ fl binary64 (x + w)
+moved_up x w q W near =
+    let S : abs (x + w) ≤ abs x + w =
+      to_abs _ _ (lin (size x & wide_nonneg x w W) (reify atom) unfold follows in tt) in
+    lin (error_of (x + w) & S & W & near & (size x).0) (reify atom) unfold follows in tt
+
+-- `round_gives` says that a sum past the largest double can overflow. A finite `x` that is moved in cannot.
+stays : (r : Float) (q : ℚ) → Made binary64 r q → q ≤ largest binary64 → r ≡ inf false → ⊥
+stays r q (true, a, c, C, is, e) _ over =
+    false≢true (sym (ap is_sign_negative over) ∙ ap is_sign_negative is ∙ (Shape-round binary64 true a c).sign)
+stays r q (false, a, c, C, is, e) small over =
+    let low : neg (largest binary64) ≤ a // c = lin (largest_nonneg & //_nonneg a c) (reify atom) unfold follows in tt in
+    subst (λ z. IsFinite z) (sym is ∙ over)
+      (round_gives binary64 false a c C (inl (low, lin (e & small) (reify atom) unfold follows in tt))).0
+
+stays_low : (r : Float) (q : ℚ) → Made binary64 r q → neg (largest binary64) ≤ q → r ≡ inf true → ⊥
+stays_low r q (false, a, c, C, is, e) _ under =
+    false≢true (sym (ap is_sign_negative is ∙ (Shape-round binary64 false a c).sign) ∙ ap is_sign_negative under)
+stays_low r q (true, a, c, C, is, e) small under =
+    let high : signed true (a // c) ≤ largest binary64 =
+      lin (largest_nonneg & //_nonneg a c) (reify atom) unfold follows in tt in
+    subst (λ z. IsFinite z) (sym is ∙ under)
+      (round_gives binary64 true a c C (inl (lin (e & small) (reify atom) unfold follows in tt, high))).0
+
+below_by : (x w : Float) → T (fits binary64 x) → Widens x w → Below x (sub binary64 x w)
+below_by (nan _ _ _) w _ W q near = unfold AtLeastQ in tt
+below_by (inf true) w _ W q near = rw (W.infinite true refl) (unfold AtLeastQ in tt)
+below_by (inf false) w _ W q near = rw (W.infinite false refl) (unfold AtLeastQ in tt)
+below_by (fin s m e) w held W q near =
+    let x = fin s m e in
+    let range = Good_in_range x (tt, held) in
+    let made = sub_made binary64 x w tt (W.finite tt) in
+    let small = lin (range & wide_nonneg _ _ (W.enough tt)) (reify atom) unfold follows in tt in
+    at_least _ q (stays _ _ made small) λ R.
+      subst (λ z. z ≤ q) (sym (made_value _ _ made R)) (moved_down _ _ q (W.enough tt) (near tt))
+
+above_by : (x w : Float) → T (fits binary64 x) → Widens x w → Above x (add binary64 x w)
+above_by (nan _ _ _) w _ W q near = unfold AtMostQ in tt
+above_by (inf true) w _ W q near = rw (W.infinite true refl) (unfold AtMostQ in tt)
+above_by (inf false) w _ W q near = rw (W.infinite false refl) (unfold AtMostQ in tt)
+above_by (fin s m e) w held W q near =
+    let x = fin s m e in
+    let range = Good_in_range x (tt, held) in
+    let made = add_made binary64 x w tt (W.finite tt) in
+    let small = lin (range & wide_nonneg _ _ (W.enough tt)) (reify atom) unfold follows in tt in
+    at_most _ q (stays_low _ _ made small) λ R.
+      subst (λ z. q ≤ z) (sym (made_value _ _ made R)) (moved_up _ _ q (W.enough tt) (near tt))
+
+-- ---- The step out is large enough (from `proofs/RoundingWide.antt`)
+
+abbrev Is : Float → ℚ → Type 0
+Is c q = Good c × (val c ≡ q)
+
+rel : Is (lit 0x3cb092c04a82e8cc) (4664954208839884 // (2 ^ 104))
+unfolding tests val
+rel = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+abs_part : Is (lit 0x01a56e1fc2f8f359) (6032057205060441 // (2 ^ 1049))
+unfolding tests val
+abs_part = ((tt, tt), ≤_antisymm _ _ tt tt)
+
+abbrev Up : Float → ℚ → Type 0
+Up r q = Good r × (𝟘 ≤ val r) × (val r - q ≤± unit * q + least)
+
+times_up : (a c : Float) (k q : ℚ) → Good a → Is c k → val a * k ≡ q → 𝟘 ≤ q → q ≤ nat (2 ^ 1020) → Up (a *ᶠ c) q
+times_up a c k q A (C, is) e low high =
+    let e' : val a * val c ≡ q = ap (λ z. val a * z) is ∙ e in
+    let (G, v) = mul_good a c A C (subst (λ z. abs z ≤ nat (2 ^ 1020)) (sym e') (to_abs _ _ (lin (low & high) (reify atom) unfold follows in tt))) in
+    let v' : val (a *ᶠ c) ≡ fl binary64 q = v ∙ ap (fl binary64) e' in
+    let S : abs q ≤ q = to_abs _ _ (lin low (reify atom) unfold follows in tt) in
+    (G, subst (λ z. 𝟘 ≤ z) (sym v') (fl_nonneg binary64 q low),
+      lin (v' & rounding q & S) (reify atom) unfold follows in tt)
+
+plus_up : (a c : Float) (k q : ℚ) → Good a → Is c k → val a + k ≡ q → 𝟘 ≤ q → q ≤ nat (2 ^ 1020) → Up (a +ᶠ c) q
+plus_up a c k q A (C, is) e low high =
+    let e' : val a + val c ≡ q = ap (λ z. val a + z) is ∙ e in
+    let (G, v) = add_good a c A C (subst (λ z. abs z ≤ nat (2 ^ 1020)) (sym e') (to_abs _ _ (lin (low & high) (reify atom) unfold follows in tt))) in
+    let v' : val (a +ᶠ c) ≡ fl binary64 q = v ∙ ap (fl binary64) e' in
+    let S : abs q ≤ q = to_abs _ _ (lin low (reify atom) unfold follows in tt) in
+    (G, subst (λ z. 𝟘 ≤ z) (sym v') (fl_nonneg binary64 q low),
+      lin (v' & rounding q & S) (reify atom) unfold follows in tt)
+
+top : largest binary64 ≤ nat (2 ^ 1024)
+unfolding tests
+top = tt
+
+abbrev Endless : Float → Type 0
+Endless (inf _) = Unit {0}
+Endless (nan _ _ _) = ⊥
+Endless (fin _ _ _) = ⊥
+
+abbrev REL : ℚ
+REL = 4664954208839884 // (2 ^ 104)
+
+abbrev ABS : ℚ
+ABS = 6032057205060441 // (2 ^ 1049)
+
+plain : (x : Float) → T (fits binary64 x) → Widens x (direct_widening (size_of x))
+plain (nan _ _ _) _ = record { finite = λ h. h; enough = λ h. absurd h; infinite = λ s e. absurd (subst Endless (sym e) tt) }
+plain (inf t) _ = record { finite = λ h. absurd h; enough = λ h. absurd h; infinite = λ s e. refl }
+plain (fin s m e) held =
+    let x = fin s m e in
+    let a = with_sign false x in
+    let held_a : Good a = (tt, with_sign-fits binary64 false x held) in
+    let v = (abs_val x tt).1 in
+    let low = (size (val x)).0 in
+    let (_, high) = Good_in_range a held_a in
+    let p = a *ᶠ lit 0x3cb092c04a82e8cc in
+    let P = times_up a (lit 0x3cb092c04a82e8cc) REL (abs (val x) * REL) held_a rel (ap (λ z. z * REL) v)
+        (lin low (reify atom) unfold follows in tt)
+        (lin (v & high & top) (reify atom) unfold follows in tt) in
+    let p' : (𝟘 ≤ val p) × (val p - abs (val x) * REL ≤± unit * (abs (val x) * REL) + least) = (P.1, P.2) in
+    let W = plus_up p (lit 0x01a56e1fc2f8f359) ABS (val p + ABS) P.0 abs_part refl
+        (lin p' (reify atom) unfold follows in tt)
+        (lin (p' & v & high & top) (reify atom) unfold follows in tt) in
+    record {
+      finite = λ _. W.0.0;
+      enough = λ _. lin (p' & W.2 & low) (reify atom) unfold follows in tt;
+      infinite = λ s e. absurd (subst Endless (sym e) tt);
+    }
+
+-- What `checked` gives is outside the exact number, for each double that the format holds.
+pub down_below : (x : Float) → T (fits binary64 x) → Below x (grown_down x)
+down_below x held = below_by x _ held (plain x held)
+
+pub up_above : (x : Float) → T (fits binary64 x) → Above x (grown_up x)
+up_above x held = above_by x _ held (plain x held)

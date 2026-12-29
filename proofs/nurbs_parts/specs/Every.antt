@@ -1,0 +1,273 @@
+-- Each exact copy `v - m * p` of a number `v` of a range that `parts` moves home, for each whole `m` and not only for the counts
+-- that `turns` gives. A piece holds the copy, if it is in the domain and not within `cut` of an end of the domain. For a range of a
+-- period or longer, the pieces hold each number of the domain.
+--
+-- The limit `cut` is necessary: for the domain from 0 to 1, the range from 1 to 1.5 and the side `Above`, the one piece is from 0
+-- to 0.5. The number 1 has also the exact copy 1 in the domain, and no piece holds it.
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use abs as absᶠ, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Holding use AtLeast, AtMost, Holds
+from Rattle.interval.types use Ivl
+from Rattle.knots.specs.Floats use same_le
+from Rattle.knots.specs.Knots use IsFinite, IsKnots
+from Rattle.knots.types use Approach
+from Rattle.nurbs_parts.specs.Copies use HoldsReal, own_held
+from Rattle.nurbs_parts.specs.Counted use below
+from Rattle.nurbs_parts.specs.Exact use copies_sizes, ExactCopies, at_least, at_most, exact_copies
+from Rattle.nurbs_parts.specs.Held use in_period
+from Rattle.nurbs_parts.specs.Homes use Near, along, furthest_copy, in_place, period_of
+from Rattle.nurbs_parts.specs.Nears use SizedNear, near_count, sizes_near, sized_of
+from Rattle.nurbs_parts.specs.Parts use Between, Copies, Includes, IsPeriod, PartsOf
+from Rattle.nurbs_parts.specs.Promise use Stays
+from Rattle.nurbs_parts.specs.Reaches use IvlAt, IvlMoved, between_ends
+from Rattle.nurbs_parts.specs.Sits use domain_is
+from Rattle.nurbs_parts.specs.Stands use Whole, apart, one_less, one_more, whole_back, whole_one, whole_zero
+from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
+from Rattle.ranges.specs.Counts use Close, Countable, span, sum_close, turns_found
+from Rattle.ranges.specs.Domains use CountsTurns, is_out, is_whole
+from Rattle.ranges.specs.HugeWraps use Sized
+from Rattle.ranges.specs.Losses use loss
+from Rattle.ranges.specs.Moves use abs_under, abs_up
+from Rattle.ranges.specs.Rounded use sum_is, tiny, unit
+from Rattle.ranges.specs.Wraps use Usual as UsualPeriod
+from Rattle.trig.specs.Contracts use Clips, HasBoth
+from RattleFloats.Ieee use Float, binary64, eq, fin, inf, le, nan
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, sub_good
+from RattleFloats.Proofs.Real use rat_mono, rat_reflects
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use fl, val
+from RattleGenerated.Prelude use Some
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+use reals.Solver.Order as Ord
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+yes : {b : Bool} → b ≡ true → T b
+yes same = subst⁻¹ T same tt
+
+-- The rounding of `a + p`, and the error of `turns`: at most `unit * (17 * |a| + 33 * p) + 32 * tiny`, with `unit = 2^-53`
+abbrev pub cut : (p a : Float) → ℚ
+cut p a = unit * (abs (val a) + val p) + loss (span p a)
+
+low_real : (x a : Float) (y : ℚ) → IsFinite a → le x a ≡ true → val a ≤ y → AtLeast x (rat y)
+unfolding AtLeast
+low_real (fin s m e) (fin t n d) y _ less h =
+    rat_mono _ _ (lin ((le_iff (fin s m e) (fin t n d) tt tt).0 (yes less) & h) (reify atom) unfold follows in tt)
+low_real (inf true) (fin _ _ _) _ _ _ _ = tt
+low_real (inf false) (fin _ _ _) _ _ less _ = absurd (grind only less)
+low_real (nan _ _ _) (fin _ _ _) _ _ less _ = absurd (grind only less)
+low_real _ (inf _) _ never _ _ = absurd never
+low_real _ (nan _ _ _) _ never _ _ = absurd never
+
+high_real : (x a : Float) (y : ℚ) → IsFinite a → le a x ≡ true → y ≤ val a → AtMost x (rat y)
+unfolding AtMost
+high_real (fin s m e) (fin t n d) y _ less h =
+    rat_mono _ _ (lin ((le_iff (fin t n d) (fin s m e) tt tt).0 (yes less) & h) (reify atom) unfold follows in tt)
+high_real (inf false) (fin _ _ _) _ _ _ _ = tt
+high_real (inf true) (fin _ _ _) _ _ less _ = absurd (grind only less)
+high_real (nan _ _ _) (fin _ _ _) _ _ less _ = absurd (grind only less)
+high_real _ (inf _) _ never _ _ = absurd never
+high_real _ (nan _ _ _) _ never _ _ = absurd never
+
+-- What the number c must be, such that a piece holds each copy that is not within c of an end of the domain: more than the error g of the sum
+-- `a + p`, and such that no copy is lost above the two counts that `parts` reads.
+pub record Enough (p a : Float) (t : Ivl) (c : ℚ) : Type 0 where
+  pub g : ℚ
+  pub g_up : 𝟘 ≤ g
+  pub more : g < c
+  pub end_low : val a + val p ≤ val (a +ᶠ p) + g
+  pub end_high : val (a +ᶠ p) ≤ val a + val p + g
+  pub far : (k : Float) → Countable p a t.lo → CountsTurns p a t.lo k → val t.hi - val t.lo < val p → val t.hi - (val k + nat 2) * val p < val a + c
+
+little : 𝟘 ≤ tiny
+little = unfold computes in tt
+
+rounded : (p a : Float) → Sized p a → abs (val a + val p) ≤ abs (val a) + val p
+rounded p a d = let h = abs_up (val a) in
+    abs_under _ _ (lin h (reify atom) unfold follows in tt) (lin (h & d.up & Ord.abs_nonneg ℚ_algebra (val a)) (reify atom) unfold follows in tt)
+
+end_close : (p a : Float) → Sized p a → Close (val (a +ᶠ p)) (val a + val p)
+end_close p a d = subst (λ v. Close v (val a + val p)) (sym (sum_is a p d.end.0)) (sum_close a p d.base d.period)
+
+-- `cut` is enough.
+pub cut_enough : (p a : Float) (t : Ivl) → Sized p a → Enough p a t (cut p a)
+cut_enough p a t d =
+    let close = end_close p a d in
+    let g = rounded p a d in
+    let base_up = Ord.abs_nonneg ℚ_algebra (val a) in
+    let G = unit * (abs (val a) + val p) in
+    let up : 𝟘 ≤ G = lin (base_up & d.up) (reify atom) unfold follows in tt in
+    let end_high : val (a +ᶠ p) ≤ val a + val p + G = lin (close & g) (reify atom) unfold follows in tt in
+    record {
+      g = G; g_up = up;
+      more = λ back. d.up (lin (back & base_up & d.up & little) (reify atom) unfold follows in tt);
+      end_low = lin (close & g) (reify atom) unfold follows in tt; end_high = end_high;
+      far = λ k z counted length back.
+          let second = (turns_found p a t.lo z k counted).high G up end_high in
+          length (lin (back & second) (reify atom) unfold follows in tt) }
+
+mod _ (s : NurbsSurface) (axis : ParamAxis) (t : Ivl) (side : Approach) (out : List (ℕ × Ivl))
+    (sound : IsKnots (along s axis).degree (along s axis).knots (along s axis).domain)
+    (gives : PartsOf HasBoth Clips Joins IvlAt IvlMoved s axis t side (Some out)) where
+  abbrev a : Float
+  a = (along s axis).domain.min
+
+  -- The pieces hold each number of the domain.
+  abbrev pub WholeDomain : Type 0
+  WholeDomain = (y : ℚ) → val a ≤ y → y ≤ val (along s axis).domain.max → ¬ ¬ HoldsReal (along s axis) side sound t out (rat y)
+
+  -- The pieces hold each exact copy that is in the domain and that is not within `cut` of an end.
+  abbrev pub EachCopy : Float → Type 0
+  EachCopy p =
+      (v m : ℚ) → Whole m → val t.lo ≤ v → v ≤ val t.hi → val a + cut p a ≤ v - m * val p → v - m * val p + cut p a ≤ val a + val p
+      → ¬ ¬ HoldsReal (along s axis) side sound t out (rat (v - m * val p))
+
+  -- The same for each number c that is enough.
+  abbrev pub EachEnough : Float → Type 0
+  EachEnough p =
+      (c : ℚ) → Enough p a t c → (v m : ℚ) → Whole m → val t.lo ≤ v → v ≤ val t.hi → val a + c ≤ v - m * val p → v - m * val p + c ≤ val a + val p
+      → ¬ ¬ HoldsReal (along s axis) side sound t out (rat (v - m * val p))
+
+  -- The range is read where it is, or the pieces hold the whole domain, or they hold each copy of `Each`.
+  abbrev pub CopiedBy : (Each : Float → Type 0) → Type 0
+  CopiedBy Each = Stays s axis t side out
+        ⊎ ((p : Float) × (period_of s axis ≡ Some p) × (((le p (t.hi -ᶠ t.lo) ≡ true) × WholeDomain) ⊎ ((le p (t.hi -ᶠ t.lo) ≡ false) × Each p)))
+
+  abbrev pub Copied : Type 0
+  Copied = CopiedBy EachCopy
+
+  -- The sizes are given only for a range that `parts` moves: its low end is near.
+  pub every_from : (Each : Float → Type 0) → Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → SizedNear s axis t.lo
+      → ((p : Float) → Sized p a → EachEnough p → Each p) → CopiedBy Each
+  every_from Each Lo Hi order differ usual then = elim gives [
+        | inl (none, _) ↦ inl (inl none)
+        | inr (p, e, is, ends, which) ↦
+            let e_is : e ≡ (t.lo, t.hi) = ends in
+            elim which [
+              | inl (same, _, _) ↦ absurd (unlike _ (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same) differ)
+              | inr (inl (same, _, _)) ↦ absurd (unlike _ (subst (λ (e : Float × Float). eq e.0 e.1 ≡ true) e_is same) differ)
+              | inr (inr (inl (_, how, _))) ↦ inl (inr (subst (λ (e : Float × Float). in_place s axis e.0 e.1 ≡ true) e_is how))
+              | inr (inr (inr (_, _, near, long))) ↦
+                let near : Near s axis t.lo = subst (λ (e : Float × Float). Near s axis e.0) e_is near in
+                let d = usual p is near in
+                inr (p, is, elim (either_way (le p (t.hi -ᶠ t.lo))) [
+                  | inr short ↦ inr (short, then p d (each p is d e.0 short
+                      (near_count s axis p t.lo is near)
+                      (subst (λ (f : Float × Float). (le p (f.1 -ᶠ f.0) ≡ false) → Copies HasBoth Clips Joins (IvlAt t e.0) (along s axis) side (IvlMoved p t) p f.0 f.1 out
+                        ⊎ ((is_out p a f.0 f.1 ≡ false) × Includes HasBoth Clips Joins (IvlAt t e.0) (along s axis) side out t)) e_is long.2 short)))
+                  | inl longer ↦ inl (longer, whole e.0 (ap (λ (e : Float × Float). e.0) e_is) (elim long.1 [
+                      | inl (_, has) ↦ has
+                      | inr (inl (short, _, _)) ↦ absurd (unlike _ longer (subst (λ (e : Float × Float). le p (e.1 -ᶠ e.0) ≡ false) e_is short))
+                      | inr (inr (short, _, _, _)) ↦ absurd (unlike _ longer (subst (λ (e : Float × Float). le p (e.1 -ᶠ e.0) ≡ false) e_is short))
+                    ]))
+                ])
+            ]
+      ]
+    where
+      unlike : (c : Bool) → c ≡ true → c ≡ false → ⊥
+      unlike c one two = grind only (one, two)
+
+      either_way : (c : Bool) → (c ≡ true) ⊎ (c ≡ false)
+      either_way true = inl refl
+      either_way false = inr refl
+
+      whole : (from : Float) → from ≡ t.lo
+          → ((u : Ivl) × Between HasBoth Clips Joins (IvlAt t from) (along s axis) side a (along s axis).domain.max u
+              × Includes HasBoth Clips Joins (IvlAt t from) (along s axis) side out u)
+          → WholeDomain
+      whole from from_is (u, joins, has) y low high =
+          let (A, B, _) = domain_is (along s axis) sound in
+          let F = subst⁻¹ IsFinite from_is Lo.0 in
+          let starts = subst⁻¹ (λ x. (le t.lo x ≡ true) × (le x t.hi ≡ true)) from_is (same_le t.lo Lo.0, is_true _ ((le_iff t.lo t.hi Lo.0 Hi.0).1 order)) in
+          let bounds = between_ends t from (along s axis) side F starts a (along s axis).domain.max A B u joins in
+          own_held (along s axis) side sound t out (IvlAt t from) u has (rat y) (low_real u.lo a y A bounds.0 low, high_real u.hi _ y B bounds.3 high)
+
+      each : (p : Float) → period_of s axis ≡ Some p → Sized p a → (from : Float) → le p (t.hi -ᶠ t.lo) ≡ false
+          → (k : Float) × CountsTurns p a t.lo k × (le (absᶠ k) furthest_copy ≡ true)
+          → Copies HasBoth Clips Joins (IvlAt t from) (along s axis) side (IvlMoved p t) p t.lo t.hi out
+            ⊎ ((is_out p a t.lo t.hi ≡ false) × Includes HasBoth Clips Joins (IvlAt t from) (along s axis) side out t)
+          → EachEnough p
+      -- The range is in the period. Its numbers are their own copies, and each other copy is within c of an end or outside.
+      each p is d from short _ (inr (in_is, has)) c enough v m W from_lo to_hi low high =
+          let E = d.end in
+          let (start, most) = in_period p a t.lo t.hi Lo.0 Hi.0 in_is in
+          let start = (le_iff a t.lo d.base.0 Lo.0).0 (yes start) in
+          let most = (le_iff t.hi (a +ᶠ p) Hi.0 E.0).0 (yes most) in
+          let own = own_held (along s axis) side sound t out (IvlAt t from) t has (rat v) (at_least t.lo v Lo.0 from_lo, at_most t.hi v Hi.0 to_hi) in
+          elim (apart 𝟙 m whole_one W) [
+            | inl one ↦
+                let gap : 𝟘 ≤ m - 𝟙 = lin one (reify atom) unfold follows in tt in
+                absurd (enough.more (lin (gap ✕ d.up & to_hi & most & enough.end_high & low) (reify atom) unfold follows in tt))
+            | inr less ↦ elim (apart 𝟘 m whole_zero W) [
+                | inr more ↦
+                    let gap : 𝟘 ≤ 𝟘 - 𝟙 - m = lin more (reify atom) unfold follows in tt in
+                    absurd (enough.more (lin (gap ✕ d.up & from_lo & start & high & enough.g_up) (reify atom) unfold follows in tt))
+                | inl none ↦
+                    let z : m ≡ 𝟘 = ≤_antisymm _ _ (lin less (reify atom) unfold follows in tt) none in
+                    subst (λ y. ¬ ¬ HoldsReal (along s axis) side sound t out (rat y)) (lin (multiple (val p) z) (reify atom) unfold follows in tt) own
+              ]
+          ]
+      each p is d from short (k, counted, near_by) (inl copies) c enough v m W from_lo to_hi low high =
+          let (_, _, z) = copies_sizes s axis t side out sound gives p k d Lo Hi order short counted near_by from copies in
+          let turned = turns_found p a t.lo z.from k counted in
+          let first = turned.low enough.g enough.g_up enough.end_low in
+          let length = (below p a t.lo t.hi z short).0 in
+          let K = val k in
+          let held = exact_copies s axis t side out sound gives p k d Lo Hi order short counted near_by from copies in
+          let (one_way, two_way) = held.2 v from_lo to_hi in
+          let is_y : (n : ℚ) → m ≡ n → v - n * val p ≡ v - m * val p = λ n same. lin (multiple (val p) same) (reify atom) unfold follows in tt in
+          elim (apart K m turned.whole W) [
+            | inr before ↦
+                let gap : 𝟘 ≤ K - m - 𝟙 = lin before (reify atom) unfold follows in tt in
+                absurd (enough.more (lin (gap ✕ d.up & from_lo & first & high) (reify atom) unfold follows in tt))
+            | inl some ↦ elim (apart m K W turned.whole) [
+                | inl h ↦
+                    let y_is = is_y K (≤_antisymm _ _ h some) in
+                    subst (λ y. ¬ ¬ HoldsReal (along s axis) side sound t out (rat y)) y_is
+                      (one_way (lin (y_is & low & enough.g_up & enough.more) (reify atom) unfold follows in tt)
+                        (lin (y_is & high & enough.end_low & enough.more) (reify atom) unfold follows in tt)).1
+                | inr more ↦ elim (apart m (K + 𝟙) W (one_more turned.whole)) [
+                    | inl h ↦
+                        let y_is = is_y (K + 𝟙) (≤_antisymm _ _ h more) in
+                        subst (λ y. ¬ ¬ HoldsReal (along s axis) side sound t out (rat y)) y_is
+                          (two_way (lin (y_is & low & enough.g_up & enough.more) (reify atom) unfold follows in tt)
+                            (lin (y_is & high & enough.end_low & enough.more) (reify atom) unfold follows in tt)
+                            (λ back. enough.more (lin (y_is & back & low & enough.end_high) (reify atom) unfold follows in tt))).1
+                    | inr far_ ↦
+                        let gap : 𝟘 ≤ m - K - nat 2 = lin far_ (reify atom) unfold follows in tt in
+                        absurd (enough.far k z.from counted length (lin (gap ✕ d.up & to_hi & low) (reify atom) unfold follows in tt))
+                  ]
+              ]
+          ]
+
+  pub every_enough : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → ((p : Float) → period_of s axis ≡ Some p → Sized p a)
+      → CopiedBy EachEnough
+  every_enough Lo Hi order differ usual = every_from EachEnough Lo Hi order differ (λ p is _. usual p is) (λ _ _ each. each)
+
+  -- THE LAW for each surface that the constructors give and each finite range that is not a point. No size has a limit. The pieces hold the whole
+  -- domain, or each exact copy that is not within `cut` of an end.
+  pub every_any : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → Good a → IsPeriod (along s axis) (period_of s axis) → Copied
+  every_any Lo Hi order differ first is_period =
+      every_from EachCopy Lo Hi order differ (sizes_near s axis t.lo first is_period) (λ p d each. each (cut p a) (cut_enough p a t d))
+
+  -- THE LAW for a number of the copies that are not within `cut` of an end
+  pub every_sized : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → ((p : Float) → period_of s axis ≡ Some p → Sized p a) → Copied
+  every_sized Lo Hi order differ usual = elim (every_enough Lo Hi order differ usual) [
+      | inl stays ↦ inl stays
+      | inr (p, is, inl whole) ↦ inr (p, is, inl whole)
+      | inr (p, is, inr (short, each)) ↦ inr (p, is, inr (short, each (cut p a) (cut_enough p a t (usual p is))))
+    ]
+
+  pub every_held : Good t.lo → Good t.hi → val t.lo ≤ val t.hi → eq t.lo t.hi ≡ false → ((p : Float) → period_of s axis ≡ Some p → UsualPeriod p a) → Copied
+  every_held Lo Hi order differ usual = every_sized Lo Hi order differ (λ p is. sized_of p _ (usual p is))

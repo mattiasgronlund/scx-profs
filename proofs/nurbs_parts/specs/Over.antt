@@ -1,0 +1,143 @@
+-- What `over_pieces` gives: the join of the pieces for each pair of a part along u and a part along v, in the order of the two loops.
+from Prim.Native.Nat use max, ℕ
+from Rattle.basis_over.specs.Contracts use Joined
+from Rattle.knots.specs.Knots use IsKnots
+from Rattle.knots.types use Approach
+from Rattle.nurbs_parts.specs.Homes use along
+from Rattle.nurbs_parts.specs.Parts use PartsOf
+from Rattle.nurbs_parts.specs.Piece1 use PieceOf
+from Rattle.nurbs_parts.types use NurbsSurface, ParamAxis
+from RattleFloats.Ieee use Float
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use leb
+from native.List use length, replicate
+from reals.Dedekind use ℝ
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Logic use Empty, Lift, inl, inr, ◌⊎◌
+from std.Path use subst, subst⁻¹, ◌≡◌
+
+-- `wide`: one of the degrees is 8 or more.
+abbrev pub is_wide : NurbsSurface → Bool
+is_wide s = leb 8 (max s.u.degree s.v.degree)
+
+mod _ {T : Type 0} where
+  -- The part `x` with each part of the second list, and then `rest`
+  unfoldable pub row : (x : ℕ × T) → List (ℕ × T) → List ((ℕ × T) × (ℕ × T)) → List ((ℕ × T) × (ℕ × T))
+  row x [] rest = rest
+  row x (y ∷ vs) rest = (x, y) ∷ row x vs rest
+
+  -- Each pair of a part of `us` and a part of `vs`; the second one changes first.
+  unfoldable pub pairs : List (ℕ × T) → List (ℕ × T) → List ((ℕ × T) × (ℕ × T))
+  pairs [] vs = []
+  pairs (x ∷ us) vs = row x vs (pairs us vs)
+
+mod _ {T : Type 0} (joined : T → T → T → Type 0) (anything : T → Type 0) (size : ℕ) where
+  -- Each coordinate is the same undefined number.
+  abbrev pub Undefined : List T → Type 0
+  Undefined r = (a : T) × anything a × (r ≡ replicate size a)
+
+  -- `m` is `p` for the first piece, and the join of the pieces before with `p` for each other piece.
+  abbrev pub Next : Option (List T) → (p m : List T) → Type 0
+  Next None p m = m ≡ p
+  Next (Some a) p m = Joined joined a p m
+
+  -- No pair is left.
+  abbrev pub End : Option (List T) → (r : List T) → Type 0
+  End None r = Undefined r
+  End (Some a) r = r ≡ a
+
+  pub end_of : (all : Option (List T)) (d r : List T) → Undefined d → r ≡ (elim all [ | Some a ↦ a | None ↦ d ]) → End all r
+  end_of None d r is same = subst⁻¹ Undefined same is
+  end_of (Some a) d r is same = same
+
+  pub next_of {κ'} : (P : List T → Type κ') (X : Type κ') (Y : List T → Type κ') (all : Option (List T)) (p m : List T)
+      → (elim all as (λ _. Type κ') [ | Some a ↦ P a × Y a | None ↦ (m ≡ p) × X ]) → ((a : List T) → P a → Joined joined a p m) → Next all p m
+  next_of P X Y None p m gives join = gives.0
+  next_of P X Y (Some a) p m gives join = join a gives.0
+
+mod _ {κ} {T : Type 0} (joined : T → T → T → Type 0) (anything : T → Type 0) (size : ℕ)
+    (piece : ℕ × T → ℕ × T → Option (List T) → Type κ) where
+  -- `r` is the result for the pairs that are left, when `all` is the join of the pieces before.
+  -- The first pair without a piece makes the result undefined.
+  unfoldable pub Chain : (all : Option (List T)) → List ((ℕ × T) × (ℕ × T)) → (r : List T) → Type κ
+  Chain all [] r = Lift {0, κ} (End joined anything size all r)
+  Chain all ((x, y) ∷ rest) r =
+      (piece x y None × Undefined joined anything size r)
+      ⊎ ((p m : List T) × piece x y (Some p) × (length p ≡ size) × (length m ≡ size) × Next joined anything size all p m × Chain (Some m) rest r)
+
+  -- Each result that is correct for the pairs that are left is correct for `whole`.
+  abbrev pub Going : (whole : List ((ℕ × T) × (ℕ × T))) → (all : Option (List T)) → (left : List ((ℕ × T) × (ℕ × T))) → Type κ
+  Going whole all left = (r : List T) → Chain all left r → Chain None whole r
+
+  -- An undefined result if one of the two parameters has no parts
+  unfoldable pub OfParts : (us vs : Option (List (ℕ × T))) → (r : List T) → Type κ
+  OfParts (Some us) (Some vs) r = Chain None (pairs us vs) r
+  OfParts None vs r = Lift {0, κ} (Undefined joined anything size r)
+  OfParts (Some us) None r = Lift {0, κ} (Undefined joined anything size r)
+
+  -- The steps of the two loops
+  pub go_start : (us now vs : List (ℕ × T)) → now ≡ us → Going (pairs us vs) None (pairs now vs)
+  go_start us now vs same r chain = subst (λ us. Chain None (pairs us vs) r) same chain
+
+  pub go_row : (whole : List ((ℕ × T) × (ℕ × T))) (all : Option (List T)) (us rest : List (ℕ × T)) (x : ℕ × T) (now vs : List (ℕ × T))
+      → us ≡ x ∷ rest → now ≡ vs → Going whole all (pairs us vs) → Going whole all (row x now (pairs rest vs))
+  unfolding pairs row
+  go_row whole all us rest x now vs is same go r chain =
+      go r (subst⁻¹ (λ us. Chain all (pairs us vs) r) is (subst (λ now. Chain all (row x now (pairs rest vs)) r) same chain))
+
+  pub go_piece : (whole left : List ((ℕ × T) × (ℕ × T))) (all : Option (List T)) (x y : ℕ × T) (vs rest : List (ℕ × T)) (p m : List T)
+      → vs ≡ y ∷ rest → piece x y (Some p) → length p ≡ size → length m ≡ size → Next joined anything size all p m
+      → Going whole all (row x vs left) → Going whole (Some m) (row x rest left)
+  unfolding Chain row
+  go_piece whole left all x y vs rest p m is made one two next go r chain =
+      go r (subst⁻¹ (λ vs. Chain all (row x vs left) r) is (inr (p, m, made, one, two, next, chain)))
+
+  pub go_end : (whole left : List ((ℕ × T) × (ℕ × T))) (all : Option (List T)) (x : ℕ × T) (vs : List (ℕ × T))
+      → vs ≡ [] → Going whole all (row x vs left) → Going whole all left
+  unfolding row
+  go_end whole left all x vs is go r chain = go r (subst⁻¹ (λ vs. Chain all (row x vs left) r) is chain)
+
+  pub go_none : (whole left : List ((ℕ × T) × (ℕ × T))) (all : Option (List T)) (x y : ℕ × T) (vs rest : List (ℕ × T)) (r : List T)
+      → vs ≡ y ∷ rest → piece x y None → Undefined joined anything size r → Going whole all (row x vs left) → Chain None whole r
+  unfolding Chain row
+  go_none whole left all x y vs rest r is none same go = go r (subst⁻¹ (λ vs. Chain all (row x vs left) r) is (inl (none, same)))
+
+  pub go_done : (whole : List ((ℕ × T) × (ℕ × T))) (all : Option (List T)) (us vs : List (ℕ × T)) (r : List T)
+      → us ≡ [] → End joined anything size all r → Going whole all (pairs us vs) → Chain None whole r
+  unfolding Chain pairs
+  go_done whole all us vs r is done go = go r (subst⁻¹ (λ us. Chain all (pairs us vs) r) is (record { lower = done }))
+
+  pub of_nothing : (us vs : Option (List (ℕ × T))) (r : List T) → (us ≡ None) ⊎ (vs ≡ None) → Undefined joined anything size r → OfParts us vs r
+  unfolding OfParts
+  of_nothing None vs r _ is = record { lower = is }
+  of_nothing (Some us) None r _ is = record { lower = is }
+  of_nothing (Some us) (Some vs) r (inl never) is = absurd (grind only never)
+  of_nothing (Some us) (Some vs) r (inr never) is = absurd (grind only never)
+
+  pub of_both : (ou ov : Option (List (ℕ × T))) (us vs : List (ℕ × T)) (r : List T) → ou ≡ Some us → ov ≡ Some vs
+      → Chain None (pairs us vs) r → OfParts ou ov r
+  unfolding OfParts Chain
+  of_both ou ov us vs r one two chain = subst⁻¹ (λ o. OfParts o ov r) one (subst⁻¹ (λ o. OfParts (Some us) o r) two chain)
+
+mod _ {κ} {T : Type 0} (has_ends : T → Float × Float → Type 0) (clips : T → Float → Float → T → Type 0) (joined : T → T → T → Type 0)
+    (moves : T → Float → Float → T → Type 1) (copied : Float → T → Float → T → Type 1) (made : T → Option (List (ℕ × T)) → Type 0)
+    (anything : T → Type 0) (size : ℕ) where
+  -- What `parts` gives along one axis
+  abbrev pub PartsAlong : NurbsSurface → ParamAxis → T → Approach → Option (List (ℕ × T)) → Type 1
+  PartsAlong s axis t side out =
+      PartsOf has_ends clips joined moves copied s axis t side out × made t out
+      × IsKnots (along s axis).degree (along s axis).knots (along s axis).domain
+
+  abbrev pub IsOver : NurbsSurface → (uv : List T) → (side : List Approach)
+      → (piece : ℕ × T → ℕ × T → Option (List T) → Type κ) → (r : List T) → Type (1 ⊔ κ)
+  IsOver s uv side piece r =
+      (u v : T) × (a b : Approach) × (uv ≡ u ∷ v ∷ []) × (side ≡ a ∷ b ∷ [])
+      × (us vs : Option (List (ℕ × T))) × PartsAlong s ParamAxis.U u a us × PartsAlong s ParamAxis.V v b vs
+      × OfParts joined anything size piece us vs r
+
+-- The point of the surface on one pair of parts, less `o`. It is always there: 32 is above each degree.
+abbrev pub Piece : {T : Type 0} → (Place : ℝ → Type 0) → (holds : ℝ → T → ℝ → Type 1) → (gives : T → T → T → Type 0)
+    → (Divided : (a b r : T) → gives a b r → ℝ → Type 1) → NurbsSurface → (o : Option (List Float)) → ℕ × T → ℕ × T → Option (List T) → Type 1
+Piece Place holds gives Divided s o x y None = Lift {0, 1} Empty
+Piece Place holds gives Divided s o x y (Some p) = PieceOf Place holds gives Divided s 32 x.0 x.1 y.0 y.1 o (Some p)
