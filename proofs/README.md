@@ -58,7 +58,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `compare.py` | compares the Rust and the Rattle text; it needs only Python 3.9 or later. `--scx DIR` takes the Rust files of an SCX checkout. `--part NAME` compares only the functions that one SCX change brings (the table in the [README](../README.md) has the names): the slow paths are older texts there, and the proof does not cover them |
 | `units.py` | the files and the functions that `compare.py` compares |
 | `predicates/`, `expansion/`, `exact_signs/` | the exact signs of `crates/scx-num/src/predicates.rs`, and the expansions of `expansion.rs`. This repository has no copy of these two Rust files. `compare.py --part exact --scx DIR` compares them, where `DIR` has the SCX branch that `ALGO.md` names, which is not public. SCX `main` has another text, so the command fails there. SCX PR #877 (a draft) has the text of `predicates.rs` |
-| `compare_mass.py` | compares the crates of `scx-mass`, and `curve_eval`, that have a `pairs.py`, with `--scx DIR`. `DIR` is an SCX checkout: each `pairs.py` names a commit, and the program reads the text of that commit. `--files` reads the files of `DIR` as they are. `--crate NAME` compares one crate, `--list` prints each accepted difference with its reason, and `--self-test` changes each compared token. It does not show that a premise is true, and it does not read the contracts. Its first lines have the rules, the limits, and how to add a crate |
+| `compare_mass.py` | compares the crates of `scx-mass`, and `curve_eval`, that have a `pairs.py`, with `--scx DIR`. `DIR` is an SCX checkout: each `pairs.py` names a commit, and the program reads the text of that commit. `MASS.md` has the command that gets the commits that are not on SCX `main`. `--files` reads the files of `DIR` as they are. `--crate NAME` compares one crate, `--list` prints each accepted difference with its reason, and `--self-test` changes each compared token. It does not show that a premise is true, and it does not read the contracts. Its first lines have the rules, the limits, and how to add a crate |
 | `check.sh` | runs `compare.py` and then checks the proofs; it needs Rattle. With an SCX checkout as the second argument, it also runs `compare_mass.py`. No CI runs it |
 | `gen_tables.py` | writes `src/tables.rt` and `specs/Tables.antt` of `fmath_exp`, `fmath_log`, `fmath_angle` and `fmath_trig` from the Rust tables |
 | `fmath_shared/` | lemmas that more than one proof uses; it has no code. `specs/Complete.antt` has the promise of a complete function, `Within465` |
@@ -74,7 +74,7 @@ for an FMA, but their proofs use only the contracts. `fmath_links/` proves that 
 | `fmath_trig_last/` | the last phase of `sin`, `cos`, `tan` and the sine in degrees in `fmath/accurate.rs`: the reduction by the bits of `2/pi`, the two series and `ziv`. The result is the rounding of a number within a part in `2^465` of the true value. The three doubles of `sin_quadrant_terms` have a sum within `2^-159` of the sine |
 | `fmath_terms/` | `sin_cos_terms` of `fmath/mod.rs`: for a finite argument, the sum of each three doubles is within `2^-159` of the sine or the cosine |
 | `fmath_unit/` | `unit2` of `fmath/root.rs`: for two finite arguments that are not both 0, each component is the double nearest to the exact component, ties to even. Also `round_or` of `fmath/dd.rs`, with the call of the closure |
-| `eft_products/` | `less_product` and `exact_product` of `eft.rs`. `specs/Promises.antt` has the promises. `compare.py` does not compare them yet |
+| `eft_products/` | `less_product` and `exact_product` of `eft.rs`. `specs/Promises.antt` has the promises. `compare.py --part algo` compares them |
 | `fmath_log_last/` | the last phase in `fmath/accurate.rs` of the logarithms and of `asinh`, `acosh` and `atanh`. `specs/Promises.antt` has the promise of `ln_big` |
 | `fmath_angle_rare/` | the rare paths `atan_rare`, `atan2_rare`, `asin_rare` and `acos_rare` of `fmath/inverse.rs`: all special values and two double-double phases, where each value is the nearest double, and then the last phase of `fmath_angle_last/` |
 | `fmath_angle_last/` | the last phases of `atan`, `asin`, `acos` and `atan2` in `fmath/accurate.rs`: the result is the rounding of a number within a part in `2^465` of the angle. For `atan2` with a tiny quotient, `specs/Gaps.antt` proves that no tie of two doubles is just below the quotient |
@@ -152,8 +152,6 @@ a run of `check.sh` takes some minutes with a cache, and much longer without one
 - **The promises.** `compare.py` does not read the contracts (`requires` and `ensures`) or the `BUILD.bazel` files.
   The contracts of `two_prod_err` and `two_prod` are the only exception.
   A weaker contract can pass all checks, so review a change to a contract of a public function with care.
-- **The text of `less_product` and `exact_product`.** `eft_products/` has their proofs, but `compare.py` does not
-  compare these two functions yet: it has no rule for the form of one constant and for one trait.
 - **The tools.** The proofs trust Rattle, its proof checker and the Rust compiler. They do not limit the stack.
 - **Which NaN a function returns.** The promise is only that the result is a NaN. In Rust it is always the one
   quiet NaN. `print` writes each NaN of `powf` as that one.

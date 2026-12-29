@@ -12,7 +12,7 @@ about SCX #1020 and #1029, and `mass_strip` and `mass_patch` about SCX #1030. `m
 its net. `mass_cuts`, `mass_slit` and `mass_slit_whole` are about SCX commit `2572d42bf5`: the text of SCX #1040 with the repair of a face that goes 64 times or more round a
 closed net (#1068), that of a slit in a face (#1365), and that of a span that has no float on a moved copy of its net (#2150). The file `pairs.py` of a crate has the commit.
 
-At `cabbc1efc0`, these results do not apply to the text of `main`:
+At `94b35ca2b2`, these results do not apply to the text of `main`:
 
 - `mass_links` proves that no hidden corner is inside a cell that `rim` reads. On `main`, `rim` also reads a cell with a corner inside. `mass_rim` is about the older rule of `rim`, and
   its premise that the trim has a derivative over the cell (`Runs`) is not true for such a cell.
@@ -40,7 +40,12 @@ means that a range is narrow: the whole line is always a correct answer.
 | `patch.rs`: `coeffs2` and `centred_in`, with what they call in `scx-curve` (`hull.rs`, `curve.rs`) and `scx-nurbs` (`eval_over.rs`) | `curve_eval` | the ranges of a trim over a range in its domain hold the point and each derivative, from both sides of each knot, for a trim without weights. `boxes_over` with `hodograph_boxes`: the same for the derivatives of a trim with weights (see below) | yes, `pairs.py`, but for three parts (see below) |
 | `enclose.rs`: `cuts` and `hidden` of `span` | `mass_links` | where `rim` reads a cell, no knot of the trim across which it is less than `n` times smooth is inside, also for a moved pcurve. The same for a run of a strip that is not coarse. `specs/Witness.antt` has examples | yes, `pairs.py` |
 
-`DIR` is an SCX checkout that has the commits. Two programs compare the Rust text with the proved text, token by token:
+`DIR` is an SCX checkout that has the commits. Four of the commits are not on SCX `main`. They are the heads of our pull requests, and
+this command gets them:
+
+    git -C DIR fetch origin pull/1029/head pull/1030/head pull/1040/head pull/2150/head
+
+Two programs compare the Rust text with the proved text, token by token:
 
 - `python3 proofs/compare.py --scx DIR --part algo` compares the two crates with a `unit.py`.
 - `python3 proofs/compare_mass.py --scx DIR` compares the crates with a `pairs.py`. This file has each accepted difference: the exact tokens, at one
@@ -74,8 +79,9 @@ one face reaches is at most the area times the reach that `seams` returns. The r
 flux and that of the caps. `specs/Plaid.antt` has an example with two lines in each direction. Not proved: that the faces, the strips, the slits, the
 holes and the caps close together.
 
-**A known hole of the strips:** `path_law` adds the cells' own fluxes. If the path crosses a line whose two sides are apart exactly at the common end of
-two cells, and both boxes stop on the line, no cell has the triangle there. SCX #1030 does not repair this yet. The SCX branch `mass-slit` repairs it.
+**A hole of the strips in this crate:** `path_law` adds the cells' own fluxes. If the path crosses a line whose two sides are apart exactly at the common end of
+two cells, and both boxes stop on the line, no cell has the triangle there. SCX #1030 did not repair this. SCX #1365 repaired it, and it is on `main`.
+`mass_strip` has the text before that repair. `mass_slit` has the triangle.
 
 `mass_slit` has the text of SCX commit `2572d42bf5`. A closed net can have a gap between its end rows: a slit in the face. The theorems:
 
@@ -227,13 +233,13 @@ functions `told`, `rough`, `crosses` and `patches`, and the loops of `net_lines`
 `mass_links` connects `mass_joins` to `mass_rim` and `mass_strip`. One step stays a premise: that a NURBS curve has a derivative over a cell
 without such a knot inside.
 
-## Where the Rust code does not do what it promises
+## Faults that are repaired now
 
-[SCX issue 953](https://github.com/tangency-labs/scx/issues/953) describes ranges that do not hold the exact volume, with their causes and
-programs that show them. The crates `mass_closed`, `mass_joins`, `mass_strip`, `mass_rim`, `mass_cuts` and `mass_links` are the
-first parts of the proofs for the repairs.
+The faults of this part are repaired on SCX `main`. [SCX issue 953](https://github.com/tangency-labs/scx/issues/953) described ranges that did
+not hold the exact volume, with their causes and programs that showed them. It closed on 2026-12-28, when the last repair for it landed (SCX #1365).
+The crates `mass_closed`, `mass_joins`, `mass_strip`, `mass_rim`, `mass_cuts` and `mass_links` are the first parts of the proofs for the repairs.
 
-**A face that goes round a closed net 64 times or more:** `crosses` can say that no line is inside, and then one patch is read for the full box. On SCX `main` before the repair,
+**A face that goes round a closed net 64 times or more:** before the repair, `crosses` could say that no line is inside, and then one patch was read for the full box. On SCX `main`,
 the range for a screw strip of 66.4 turns with the volume 796.8 was 133 too high (asked width 1). The repair is SCX #1068, and SCX `main` has it now with
 another text. `mass_cuts` proves the functions of our version. `mass_strip` is about the text before the repair, and its premise on the patches is not true for such a box.
 

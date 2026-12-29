@@ -15,9 +15,10 @@ SCX does not contain or build these proofs. It can name a revision of this repos
 There are also proofs for the crate `scx-algo`, and for the parts of `scx-num` that it calls. They are work in progress.
 [`proofs/ALGO.md`](proofs/ALGO.md) has their state, and the places where the Rust code does not do what its comment says.
 [`proofs/NUM.md`](proofs/NUM.md) has the same for the rest of `scx-num`.
-All of these proofs build. The script compares them with an SCX branch that is not public, and most of those Rust files are
-not in this repository. SCX `main` got new texts that the proofs do not have yet, and the script now agrees for 55 of the 76
-units. `proofs/ALGO.md` has the causes. So these proofs say less about the Rust code than the proofs of `fmath`.
+All of these proofs build. The script compares them with an SCX branch that is not public, and all 85 units agree with it. The
+branch has faster code that SCX `main` does not have. With the public SCX `main` at `3a4131628f`, 79 of the 85 units agree.
+[`proofs/ALGO.md`](proofs/ALGO.md) names the six others, and what changed on `main` after that. Most of those Rust files are not in
+this repository. So these proofs say less about the Rust code than the proofs of `fmath`.
 
 The first proofs for the certified volumes of `scx-mass` are here too. [`proofs/MASS.md`](proofs/MASS.md) has their state. They do not prove
 a complete volume yet.

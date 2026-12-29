@@ -8,7 +8,7 @@ the proofs do not say.
 here, because only the crate of a type can have its functions: `Affine::turned_about_line` and `Affine::eased_towards` (trait `Motions`, crate `motion3`), and `Resolution::contact`
 (trait `Contacts`, crate `tolerances`).
 
-SCX `main` without these changes has 1323 functions. There, `predicates.rs` has another text: 18 of its functions have no proof, and `orient2d`, `incircle`, `orient3d` and
+SCX `main` at `3a4131628f` without these changes has 1323 functions. There, `predicates.rs` has another text: 18 of its functions have no proof, and `orient2d`, `incircle`, `orient3d` and
 `Expansion::pow2` have another body. The proofs of `predicates`, `exact_signs` and `expansion` are for the text of `ALGO.md`.
 
 "The text agrees" means that `python3 proofs/compare.py --scx DIR --part algo` finds no difference. `ALGO.md` says which Rust text `DIR` has. A crate can have
@@ -22,7 +22,7 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 | `units.rs` | 22 | 69 | proved; the text agrees |
 | `invert.rs` | 4 | 16 | proved; the text agrees |
 | `cert.rs` | 32 | 124 | proved, without the new `Recorded::certified`; the text of the others agrees |
-| `cert/owed.rs` | 0 | 0 | proved; the text agrees |
+| `cert/owed.rs` | 0 | 0 | proved; the text agrees. `main` `94b35ca2b2` has one more kind, `WallBeside`, without a proof |
 | `cert/debts.rs` | 13 | 87 | proved; the text agrees |
 | `cert/fork.rs` | 37 | 253 | proved; the text agrees |
 | `small_matrix.rs` | 8 | 124 | proved; the text agrees |
@@ -34,7 +34,7 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 | `motion3.rs` | 7 | 112 | proved; the text of 5 functions agrees, and that of the two methods of `Affine` was compared by reading |
 | `mesh_edit.rs` | 8 | 71 | proved; the text agrees |
 | `math.rs` | 134 | 1721 | the arc filters are proved (crate `arcs2d`); `Affine` is proved, with open parts in `recentred_pair`, and `Affine::inverse` has the text of SCX #950 (crates `affine` and `square_vectors`); the 17 other functions for circles and arcs are proved; lines 875 to 1326, `rad_to_deg` and `det3` are proved (crate `plane_frames`) in the text of SCX PR #884, which is on `main`; the text of `plane_frames` agrees |
-| `periodic_extent1d.rs` | 20 | 295 | proved; the text agrees |
+| `periodic_extent1d.rs` | 20 | 295 | proved; the text agrees. `main` `94b35ca2b2` has another text (SCX #2364, #2370 and #2378), and the proofs do not have it yet |
 | `affine_fit.rs` | 12 | 154 | proved; the place of a NaN distance in the order is open; the text agrees |
 | `regularized.rs` | 5 | 127 | proved on doubles; the text agrees |
 | `ordered_solve.rs` | 20 | 445 | proved for the first step of #899, which is on `main`: the refusals, the row lengths and the size check, without the scale of the columns; with a law on exact numbers for the full answer of `BlockNormal::solve` and a law for the mark `outside`; the text agrees (19 functions; `Display` has no copy) |
@@ -96,11 +96,11 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - The next three items are about the text before SCX #950, which repaired them and is on `main`.
 - `Affine::inverse` gave `Some` with a map that is not finite for a uniform scale of 1e-103, and entries of 0 for 1e103: the test of `is_regular` scales
   the entries, and the determinant after it did not. The new text gives 1e103 and 1e-103.
-- `Vec3::rotate_vec_about_axis`: "`axis` need not be unit length" is false for a very short or a very long axis. A quarter turn of Y about
-  (1e-13, 0, 0) gives (-1, 0, 0), the turn about Z. A quarter turn of X about (0, 0, 1e155) gives (6e-17, 0, 0), not (0, 1, 0).
-- `Matrix::sv_decompose` gives a wrong decomposition with `Ok`. For [[0,1,0],[0,1,1],[0,0,0]] the values are 0, 1.785 and 0.560, and `U W V^T` is
-  wrong by 0.207. 416 of the 729 matrices 3x3 with a zero first column and entries -1, 0, 1 are wrong. The cancellation step has no
-  `rv1[i1] = c * rv1[i1]`. A finite input can also give `IndexOutside` ([[1e308],[1e308]]), a value of NaN, or a negative value (at 1e153). Only tests call it.
+- `Vec3::rotate_vec_about_axis`: "`axis` need not be unit length" was false for a very short or a very long axis. A quarter turn of Y about
+  (1e-13, 0, 0) gave (-1, 0, 0), the turn about Z. A quarter turn of X about (0, 0, 1e155) gave (6e-17, 0, 0), not (0, 1, 0).
+- `Matrix::sv_decompose` gave a wrong decomposition with `Ok`. For [[0,1,0],[0,1,1],[0,0,0]] the values were 0, 1.785 and 0.560, and `U W V^T` was
+  wrong by 0.207. 416 of the 729 matrices 3x3 with a zero first column and entries -1, 0, 1 were wrong. The cancellation step had no
+  `rv1[i1] = c * rv1[i1]`. A finite input could also give `IndexOutside` ([[1e308],[1e308]]), a value of NaN, or a negative value (at 1e153). Only tests call it.
 - `ordered_solve`: #899 repaired the infinite pivot of the band form and the entry outside the band that was lost (run again on the landed code: `FitSingular`
   and `InvalidShape`). `Band::factor_rows` can also give `Allocation`, which its doc comment does not name.
 - `math.rs`, steps of the arc filters: `Dw::mul` can give an error limit that is too small, because `16.0 * DW_U2 * |a.hi|` underflows before the
@@ -115,14 +115,15 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   "Else a proper affine map" is false for a map that makes a set much smaller: the unit corners to 5e-5 of their size give `None`, because the
   determinant 1.25e-13 is below the fixed floor 1e-12.
   `Fit::Rigid` does not keep each distance for very small sets: corners of size 1e-10 give `Rigid` for a mirror and for a scale of 5.
-- `union_find`: `join` joins nothing if a root is outside the slice. "changes no set and no root" (`root`) is false on a cycle.
-- `Extent3d::max_distance_squared` is the square of the diagonal of the union, not "the largest squared distance": 2.0 for 1.25. It is an upper bound.
+- `union_find`: `join` joins nothing if a root is outside the slice; its doc comment says this since SCX #2063. "changes no set and no root" (`root`) is false on a cycle.
+- `Extent3d::max_distance_squared` is the square of the diagonal of the union, which is an upper bound: 2.0 for 1.25. Before SCX #2063, its doc comment said
+  "the largest squared distance".
 - `Extent1d::periodic_wrap`: SCX #997 and #1915 repaired the result, and both are on `main`. Each place is whole periods from the value, up to about 3e-12 and roundings at the size
   of the ends (`wrapped_everywhere`). The result is NaN if the length overflows, and an infinity if the length of the periods overflows. The doc comment says this.
 - `Extent3d::sphere_bound`: the sphere can fail to hold the box. [1+e, 1+2e]^3 with e = 2^-52 gives the radius 0 at the upper corner, and
   [0, 1e-170]^3 gives the radius 0.
 - `Extent3d::is_point_on_boundary`: "within `tol` of a side" is false. Box 0..100 and (0, 1e6, 50) give `true`, because only the plane of the side counts.
-  `scx-algo/src/hash_table.rs` calls it with a point and its voxel.
+  Since SCX #917, which is on `main`, only tests call it.
   `Extent2d` has the correct test. `Extent3d::contains_point` gives `true` for (NaN, NaN, NaN), and for each point with a NaN tolerance.
 - `Extent1d::intersect_periodic`: if `self` is longer than the period, only its first period counts: [0, 3] and [0.5, 1] with the period 2 give no [2.5, 3]. The doc comment says this.
   Three answers are wrong on `main` `9628029190`, each for extreme numbers. The Rust code gives them too.
@@ -130,16 +131,19 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   [1e20, 1e20] and [0, 1] with the period -1 give [0, 0], but `self` with the period 1 (`lost_period`).
   [0, 1] and [0, 2e-12] with the period 1e-12 give only [0, 2e-12], but `other` is two periods long (`small_period`).
   Proved: a second interval of a period or more gives all of `self` (`covers_all`), the sign of the period has no effect (`sign_free`), and each part is in `self` up to 1e-12 and
-  roundings (`within_for`). Each law has conditions on the sizes. Not proved: that a part is whole periods from `other`, and that no common value is lost for a shorter `other`.
+  roundings (`within_for`), but for one case: if `self` is one period long and the result is not split at the seam, the answer can be the second interval as it is.
+  Each law has conditions on the sizes, and `sign_free` asks that the code turns by the size of the period for the two signs. Not proved: that a part is whole periods from `other`, and that no common value is lost for a shorter `other`.
 - `Extent1d::contains_periodic_value`: SCX #1915 repaired it, and it is on `main`. `answer_true` and `answer_false` give the two answers on exact numbers, with an error of 16 units of
-  2^-53 at the size of the ends and the tolerance. The ends, the period and the tolerance are at most 2^990 in sum. `answer_true` has no other condition. For a place that is not beside a
+  2^-53 at the size of the ends and the tolerance. The ends, the period and the tolerance are at most 2^990 in sum. The two laws need a period above 0, or a
+  negative period that the code turns by its size. `answer_true` has no other condition. For a place that is not beside a
   limit, `answer_false` needs a period of at least 1.6e-11, a value and sizes of at most 2^43 periods, and a value of at most 2^998. `missed_examples` has values that the function misses
-  outside these conditions. `sign_free` proves that the sign of the period has no effect.
+  outside these conditions. `sign_free` proves that the sign of the period has no effect, for a period of at least 1.6e-11 in size and sizes of at most 2^43 periods. For shorter periods
+  it can have one (`sign_matters`).
   One answer is wrong near the largest double, on `main` too (`large_missed`): [-2^1023, 0], the value 2^1023, the period 1.5 * 2^1023 and the tolerance 1e-9 give `contained: false`, but
   one period brings the value to the middle of the interval. `scx-boolean` and `scx-local` call it with angles, where this cannot occur.
   For an interval longer than the period, the distance to the maximum can be below -period. Then the `bool` of `is_value_on_periodic_boundary` can also be
   wrong: for [-0.5, 0.125], the value -0.375 and the period 0.5, the result is `(false, 0.125)`, but -0.375 is 0.125 - 0.5. The contract of `are_disjoint_periodic` is only the formula of the code.
-- `ParamDomain::negated`: "exact" is false by a rounding (the end is a rounded sum). `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
+- `ParamDomain::negated`: the start of a period has a rounding. The doc comment says this now. `turned_back` with a period of 5e-324, `turned_to`, `turns` and `wrapped` are wrong for
   extreme periods.
 - `Extent1d::snap_value` gives 5 for [0, 1], v = 5 and a tolerance that is negative or NaN, and with a tolerance above half of the length it can take the farther end.
   `Extent1d::inversion` gives `None` for v = 1e13 in [0, 1]. `is_degenerate`, `t_left_eval` and `expanded_relative` are wrong only for extreme sizes or tolerances.
@@ -189,9 +193,10 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
 - `math.rs`, plane frames (crate `plane_frames`). Only `orthonormal_frame` has a caller outside tests (`scx-surface`, `blend/rail/lune.rs`):
   - `orthonormal_frame`: "Errors: Non-finite coordinates" was false: X with (NaN, 0, 0) gave `Ok([X, Y])`. SCX #884, which is on `main`, repaired it.
     (1e-13, 0, 0) gives `NoDirection`.
-  - `box_extent_along`: "how far the box reaches" is false for a map that does not keep lengths: the scale 2 on the unit cube gives 1, not 2.
+  - `box_extent_along` gives a length in the frame of the body: the scale 2 on the unit cube gives 1, not 2. The doc comment says this now.
   - `plane_offset_square_to` moves the normal as a vector. With z stretched by 2, the normal (1,0,1) and the axis (1,0,2) give `Some(0.0)`, but the placed
     plane is not square to this axis. The true normal (2,0,1) gives `None`. A flat map gives `Some`, and an overflow gives `Some(inf)`.
+    The doc comment says now that the map must keep angles, and that the offset can be not finite.
   - `rectangle_three_point`, not a square: a cursor on the base line gave a sliver in 12142 of 39204 integer cases, not `None`. SCX #884 repaired it.
   - `own_direction`: a uniform scale of 1.1e12 gives `ZeroAxis` for the axis X, also after #950, because `normalized` refuses the short vector. 1e-103 gave `NotFinite`; #950 repaired it.
   - `fit_aspect` refuses edges of 1e-7 that `rect_of_aspect` accepts. `offset_quad` gives infinite corners at z = 1e308 with the lift 1e308.
@@ -200,8 +205,9 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   5x5 matrix with entries below 1.7e-8 gave `Ok` with the values +-0.2476. The new test is `h.abs() + g == h.abs()`. For 3 rows and entries of at most
   2^437, `JacobiResult` now limits `A V - V D` and `VᵀV - I` without a condition on the rotations, and the solver always settles in its 50 sweeps
   (`converges`, `always_solved`). There is no limit for the error of an eigenvalue.
-- `Matrix::eigen_system_jacobi` stops at the absolute limit 1e-12 and can divide by `h = 0`. `best_fit_plane` is thus
-  wrong for points of the size 1e-6. Callers: `scx-algo` (`geom/fit.rs`) and `scx-forms-model` (`cage/projection.rs`). `ALGO.md` has the cases for `geom/fit.rs`.
+- `Matrix::eigen_system_jacobi` stops at the absolute limit 1e-12. Before SCX #1006, which is on `main`, `best_fit_plane` was thus wrong for points of the size 1e-6.
+  Now `geom/fit.rs` of `scx-algo` enlarges a small matrix before the solver. `scx-forms-model` (`cage/projection.rs`) divides the points by their size first.
+  `scx-nurbs-surface` (`fold/curved.rs`) uses the solver without such a step. `ALGO.md` has the cases for `geom/fit.rs`.
 - `qp::dual_qp`. `scx-blend` (`planar_fill`) calls it. SCX #894 and #976 repaired the first two items or wrote them in the doc.
   - `Infeasible { proven: true }` for G=[1], g=[0] and the row 1e-15 y >= 1, which y = 1e15 meets. The doc says now what `proven` means: no `y` whose `|y_k|` add up to
     1 or less meets the rows exactly. This is proved without a condition on the roundings (`CertificateLaw`).
@@ -237,13 +243,13 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   the bound is 0, but the exact quotient is 1.5u. `certified` proves the bound with 2^-1000 more, for `w_min - err` >= 2^-60.
   Callers: `scx-forms-clearance` (`target.rs`) and `scx-surface` (`pieces.rs`).
 
-- `Rigid2::onto`: "`point` puts `from` exactly on `to`" is false for doubles: (1e20, 1) to (5, 5) gives (0, 0). The proved limit in each coordinate is 2^-52 times the
+- `Rigid2::onto`: `point` does not always put `from` exactly on `to` for doubles: (1e20, 1) to (5, 5) gives (0, 0). The proved limit in each coordinate is 2^-52 times the
   sum of the sizes of the shift and of `to`.
 - `tol.rs`. Only tests call the two functions:
   - `is_degenerate`: "true when `v` is shorter than `tol`" is false: the zero vector gives `false` for the tolerance 1e-170, and `true` for -1.
   - `map_to_1d`: a derivative that is a NaN gives a NaN, and the tolerance 1e300 with the derivative 1e-12 gives infinity.
 - `are_perpendicular` has the faults of `angle_between` for long or very unlike vectors.
-- `Extent3d::cone_bound_to`, "the cone holds each direction": from the point 0, the box (8e153, -8e153, 0) to (2.4e154, 8e153, 0) gives the angle 0.0, but a corner is at
+- `Extent3d::cone_bound_to`: the cone does not always hold each direction. From the point 0, the box (8e153, -8e153, 0) to (2.4e154, 8e153, 0) gives the angle 0.0, but a corner is at
   45 degrees. By rounding, the box (9, -43, 0) to (19, -5, 0) gives an angle one ulp below pi/4, and its corner (19, -5, 0) is at exactly pi/4.
 - `line::in_range` is not sufficient for `angle_between`, which also squares the dot product. `segment_point_angle_to_perp` for the line 0 to (s, 0, 0) and the
   point (2s, s, 0) gives 0.0 for s = 1e78, 1e100 and 1e153, but pi/4 for 1e77 and 1e160. A line of 1e150 with a gap of 1e160 gives (NaN, NaN). Only tests call it.
@@ -253,14 +259,14 @@ https://github.com/tangency-labs/scx/pull/950 corrects the three, and `own_direc
   - The verdict `Yes` of `is_regular(0.0)` gives only that the exact determinant is more than `7/5 * 2^-53` of the sum of the sizes of its terms (`regular_far`).
     Thus the entries of the inverse of a nearly flat map can be wrong. For a map with 3.25 * 2^-53, an entry is 2840538377041969, and the exact value is
     3336981398829468: 15 % less. A map with an error of about 23 % is known. The doc comment makes no promise about the error.
-  - "Keeps the bits of plain doubles too where every number on the way is 0 or normal in them" is true if the exact result of each operation is 0 or normal (`same_rows`). It is
+  - The inverse keeps the bits of plain doubles if the exact result of each operation is 0 or normal (`same_rows`). The doc comment says this since SCX #2063. It is
     false if only the rounded numbers are: the axes (1e-100, 0, 0), (1e-170, 1, 0), (0, 1e-170, 1).
-- `square_vectors`: an infinite entry can give `true`, for example (inf, 0, 0) and (1, 1, 1). The laws are for finite vectors.
+- `square_vectors`: an infinite entry can give `true`, for example (inf, 0, 0) and (1, 1, 1). The laws are for finite vectors, and the doc comment asks for finite entries since SCX #2063.
 - `Frame::transformed`, "`None` when the image is not finite", is false for the images of the axes (SCX `110c9fc9a5`, `specs/ImageCases.antt`):
   - The map with the columns (1.7e308, 0.5, 0), (1.7e308, -0.5, 0), (0, 0, 1) gives a frame for a frame turned by 45 degrees, and the image of z is infinite.
   - `f64::MAX` times the identity gives the same frame for x = (1, 0, -1e-17) and z = (1e-17, 0, 1.0000000000000002).
   - True is: an infinite image of the origin gives `None` (`infinite_origin_none`).
-  The older examples are repaired by #1026. I measured them again with the landed code: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives a frame for each k = 2^e
+  The older examples are repaired by #1026. They were measured again with the landed code: the similarity [[3k,-4k,0],[4k,3k,0],[0,0,5k]] on `WORLD` gives a frame for each k = 2^e
   from e = -1074 to 1021, a scale 2^e of the frame with z (1,2,3) and the hint (1,0,0.5) keeps the axes to the bit from e = -1074 to 1023, and the shear X to (k,0,0),
   Y to (0,k,0), Z to (k,0,k) gives a frame for each k = 2^e from e = -1074 to 1023.
 - `Frame::half_turn_about_x`, "the negated y to the bit": `WORLD` gives (+0,-1,+0), and the negated y is (-0,-1,-0). `Frame::turned`, "z kept": only up to rounding.
@@ -309,9 +315,9 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 ## Open parts
 
 - `NurbsSurface::parts`, `point_over` and `point_less` of `scx-nurbs-surface` (crates `nurbs_parts`, `nurbs_parts_jets`, `basis_over` and `knots`): proved for intervals, `Jet2` and `D1<Ivl>`, with no
-  limit of size, for the text of SCX #2340. A piece holds the place of `home` for each double of the range, and each exact copy that is not within a rounding of an end of the domain
+  limit of size, for the text of SCX #2340, which is on `main`. For a finite range that is not one point, a piece holds the place of `home` for each double of the range, and each exact copy that is not within a rounding of an end of the domain
   (`parts_hold` in `Final.antt`; `copy_lost` is a lost copy at an end). `point_over` holds the surface at these places, or it is the whole line (`point_over_doubles`, `point_over_reals`). On `main` before
-  #2340, `parts` can miss a place in three ways: on a span shorter than the rounding of `home`, for a range from the last knot, and for a range that ends between the last knot and the rounded `a + p`.
+  #2340, `parts` could miss a place in three ways: on a span shorter than the rounding of `home`, for a range from the last knot, and for a range that ends between the last knot and the rounded `a + p`.
   Open: that the derivatives of the rules are the limit derivatives of the spline, and that `point_over` for `f64` has the bits of `point`.
 - `Vec2::is_zero` and `Vec3::is_zero` (`vectors`): the answer agrees with the exact length against `|tol|`, with a relative margin of 7/4 (plane) and 9/4 (space) of 2^-53, for
   2^-500 <= |tol| <= 2^510. A true answer gives finite components for each `tol`. There is no law outside this range, but examples of wrong answers.
@@ -319,7 +325,7 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 - `SurfaceJet::iter` (`jet_surface`): the items are exactly the places `i + j <= D`, each one time, in the order of `from_fn`, with the value that `get` gives. Open: that the walk ends.
 - `ranges`: each function of `extent1d.rs` and `domain.rs` has a copy (`Reach::covering` and `UvDomain::working` in `extents`). Laws on exact numbers: `turned_back` holds each value moved by whole periods (`turned_back_holds`).
   `turns` keeps its promise for at most 2^51 periods (`turns_found`). `wrapped` holds each finite range, with an explicit margin at the high end (`wrapped_holds`). The end of a negated
-  period is finite for each base but `-f64::MAX` (`negated_exactly`). False promises (repeated with the real Rust code): for t = 1e18 and `TURN`, `turns` is more
+  period is finite for each base but `-f64::MAX` (`negated_exactly`). Limits that the doc comments name now: for t = 1e18 and `TURN`, `turns` is more
   than 13 periods out (`turns_far`). SCX #1011 repaired `wrapped` for a range that is too far out. An end of `turned_back` is not always exact where
   the difference is a double (`moved_example`). In `tol.rs`, the functions of `Length`, `Resolution`,
   `Accuracy` and `ParamTol` have a copy in `tolerances`.
@@ -381,7 +387,7 @@ The check: try to prove the contract for a wrong implementation. The main laws o
 - `affine_fit`: which pair `farthest` takes when a distance is a NaN is open. The contracts of `rigid` and `between` hold for each choice.
 - `jet`: the laws of analysis are proved for `chord`, `vector_bound`, `vector_bound_kinked` and `vector_bound_lipschitz` (`*_of_curve`). For a kinked curve, `kink` must
   limit the sum of the jumps. `SurfaceJet::map` does not promise that it drops `f`.
-- The SCX repairs that are not on `main` yet: see the open PRs after the first table.
+- Two changes of `scx-num` that these proofs have are not on SCX `main`: the faster `predicates.rs` (SCX PR #877, a draft) and the text of `Expansion::pow2`. `ALGO.md` has the details.
 - `Affine::is_regular`: `Yes` and `No` are proved on the exact entries of the map (`regular_yes`, `regular_no`, `specs/RegularMap.antt`), for each finite map and
   each finite ratio from 0 on. The scale is an exact power of two (`specs/ScaleExact.antt`). An entry that the scale flushes to 0 has room in the term of 256 units.
 - `Frame::turned` always gives a frame for a finite angle, a finite origin, and axes `x` and `z` within 2^-7 of unit and of square (`turn_exists`). Open: a bound
