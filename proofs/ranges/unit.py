@@ -7,7 +7,7 @@ EXTENT = (
     " evaluate union moved_out expanded shrunk scaled are_disjoint contains_value classify_point periodic_wrap"
     " hull t_left_eval snap_value distance_from intersect expanded_relative inversion are_equal are_equal_bounds"
     " is_contained_by is_value_on_boundary is_degenerate are_same are_disjoint_periodic intersect_periodic"
-    " clamp_periodic_value contains_periodic_value copy_held is_closed is_value_on_periodic_boundary"
+    " clamp_periodic_value contains_periodic_value turning copy_held is_closed is_value_on_periodic_boundary"
 ).split()
 
 UNIT = Unit(
