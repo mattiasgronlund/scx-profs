@@ -1,0 +1,256 @@
+-- What `add` says for the ranges of the crate, and what its contract refuses
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use lit
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.interval.specs.Contracts use Joins
+from Rattle.interval.specs.Rounded use IsNumber
+from Rattle.interval.types use Ivl
+from Rattle.knots.specs.Floats use no_less, trans
+from Rattle.knots.specs.Knots use IsKnots
+from Rattle.knots.types use Approach, KnotVector
+from Rattle.nurbs_parts.specs.Merging use Apart, Hulls, InTurn, OnceEach, PartsApart, StaysApart
+from Rattle.nurbs_parts.specs.Pieces use PiecesOf
+from Rattle.nurbs_parts.specs.Shapes use well_placed
+from Rattle.nurbs_parts.specs.Together use Adds, All, Has, Touch
+from Rattle.nurbs_parts.specs.Witness use some_same
+from Rattle.ranges.specs.Order use left_number
+from Rattle.trig.specs.Contracts use Clips, HasBoth
+from Rattle.trig.specs.Rings use JoinsFloats
+from RattleFloats.Ieee use Float, fin, inf, is_nan, le, lt, nan
+from RattleFloats.Support.Numbers use T
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Numbers use is_true
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- `Ivl`
+
+-- The low end is at or below the high end. Thus no end is a NaN.
+abbrev pub InOrder : Ivl → Type 0
+InOrder t = le t.lo t.hi ≡ true
+
+one_of : (c : Bool) (a b : Float) → (cond c b a ≡ a) ⊎ (cond c b a ≡ b)
+one_of true a b = inr refl
+one_of false a b = inl refl
+
+yes_no : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+yes_no true = inl refl
+yes_no false = inr refl
+
+not_both : {A : Type 0} (b : Bool) → b ≡ true → b ≡ false → A
+not_both b one two = absurd (grind only (one, two))
+
+left_is : (x y : Float) → le x y ≡ true → NotNan x
+left_is x y less = left_number x y (subst⁻¹ T less tt)
+
+right_number : (x y : Float) → T (le x y) → NotNan y
+right_number _ _ passes = grind_qf
+
+right_is : (x y : Float) → le x y ≡ true → NotNan y
+right_is x y less = right_number x y (subst⁻¹ T less tt)
+
+over : (x y : Float) → NotNan x → NotNan y → le x y ≡ false → le y x ≡ true
+over x y X Y fails = is_true _ (le_of_not-lt x y X Y (subst⁻¹ (λ b. T (not b)) (no_less x y fails) tt))
+
+-- The ends `rl` and `rh` of the hull are ends of the two. A range from `yl` to `yh` that touches the hull, touches one of the two.
+touches_one : (xl xh ul uh yl yh rl rh : Float) → le yl yh ≡ true → le xl uh ≡ true → le ul xh ≡ true
+    → (rl ≡ ul) ⊎ (rl ≡ xl) → (rh ≡ uh) ⊎ (rh ≡ xh) → le yl rh ≡ true → le rl yh ≡ true
+    → ((le yl uh ≡ true) × (le ul yh ≡ true)) ⊎ ((le yl xh ≡ true) × (le xl yh ≡ true))
+touches_one xl xh ul uh yl yh rl rh Y one two low high under above = go (yes_no (le yl uh)) (yes_no (le ul yh))
+  where
+    -- `u` ends before `y` starts.
+    after : le yl uh ≡ false → (le yl xh ≡ true) × (le xl yh ≡ true)
+    after fails =
+        ( elim high [ | inl is ↦ not_both _ (subst (λ z. le yl z ≡ true) is under) fails | inr is ↦ subst (λ z. le yl z ≡ true) is under ]
+        , trans xl yl yh (trans xl uh yl one (over yl uh (left_is yl yh Y) (right_is xl uh one) fails)) Y )
+
+    -- `u` starts after the end of `y`.
+    before : le ul yh ≡ false → (le yl xh ≡ true) × (le xl yh ≡ true)
+    before fails =
+        ( trans yl yh xh Y (trans yh ul xh (over ul yh (left_is ul xh two) (right_is yl yh Y) fails) two)
+        , elim low [ | inl is ↦ not_both _ (subst (λ z. le z yh ≡ true) is above) fails | inr is ↦ subst (λ z. le z yh ≡ true) is above ] )
+
+    go : (le yl uh ≡ true) ⊎ (le yl uh ≡ false) → (le ul yh ≡ true) ⊎ (le ul yh ≡ false)
+        → ((le yl uh ≡ true) × (le ul yh ≡ true)) ⊎ ((le yl xh ≡ true) × (le xl yh ≡ true))
+    go (inl a) (inl b) = inl (a, b)
+    go (inr fails) _ = inr (after fails)
+    go (inl _) (inr fails) = inr (before fails)
+
+-- The hull of two ranges in order that touch is in order.
+hull_order : (xl xh ul uh rl rh : Float) → le xl xh ≡ true → le ul uh ≡ true → le xl uh ≡ true → le ul xh ≡ true
+    → (rl ≡ ul) ⊎ (rl ≡ xl) → (rh ≡ uh) ⊎ (rh ≡ xh) → le rl rh ≡ true
+hull_order xl xh ul uh rl rh X U one two (inl low) (inl high) = subst₂ (λ a b. le a b ≡ true) (sym low) (sym high) U
+hull_order xl xh ul uh rl rh X U one two (inl low) (inr high) = subst₂ (λ a b. le a b ≡ true) (sym low) (sym high) two
+hull_order xl xh ul uh rl rh X U one two (inr low) (inl high) = subst₂ (λ a b. le a b ≡ true) (sym low) (sym high) one
+hull_order xl xh ul uh rl rh X U one two (inr low) (inr high) = subst₂ (λ a b. le a b ≡ true) (sym low) (sym high) X
+
+low_of : (u x r : Ivl) → Joins u x r → (r.lo ≡ u.lo) ⊎ (r.lo ≡ x.lo)
+low_of u x r joins = elim (one_of (lt x.lo u.lo) u.lo x.lo) [ | inl is ↦ inl (joins.0 ∙ is) | inr is ↦ inr (joins.0 ∙ is) ]
+
+high_of : (u x r : Ivl) → Joins u x r → (r.hi ≡ u.hi) ⊎ (r.hi ≡ x.hi)
+high_of u x r joins = elim (one_of (lt u.hi x.hi) u.hi x.hi) [ | inl is ↦ inl (joins.1 ∙ is) | inr is ↦ inr (joins.1 ∙ is) ]
+
+-- For any type whose ends are those of a range `f`, and whose join joins these ranges: the premise of `StaysApart` with ranges in order.
+mod _ {T : Type 0} (f : T → Ivl) (joined : T → T → T → Type 0) (hull : (a b r : T) → joined a b r → Joins (f a) (f b) (f r)) where
+  abbrev pub EndsOf : T → Float × Float → Type 0
+  EndsOf x e = e ≡ ((f x).lo, (f x).hi)
+
+  pub hulls_by : Hulls EndsOf joined (λ x. InOrder (f x))
+  hulls_by =
+      ( (λ x u r X U (e, g, e_is, g_is, one, two) made.
+          hull_order (f x).lo (f x).hi (f u).lo (f u).hi (f r).lo (f r).hi X U
+            (subst₂ (λ (e g : Float × Float). le e.0 g.1 ≡ true) e_is g_is one) (subst₂ (λ (e g : Float × Float). le g.0 e.1 ≡ true) e_is g_is two)
+            (low_of (f u) (f x) (f r) (hull u x r made)) (high_of (f u) (f x) (f r) (hull u x r made)))
+      , (λ x u r y X U Y (e, g, e_is, g_is, one, two) made (d, h, d_is, h_is, under, above).
+          elim (touches_one (f x).lo (f x).hi (f u).lo (f u).hi (f y).lo (f y).hi (f r).lo (f r).hi Y
+            (subst₂ (λ (e g : Float × Float). le e.0 g.1 ≡ true) e_is g_is one) (subst₂ (λ (e g : Float × Float). le g.0 e.1 ≡ true) e_is g_is two)
+            (low_of (f u) (f x) (f r) (hull u x r made)) (high_of (f u) (f x) (f r) (hull u x r made))
+            (subst₂ (λ (e g : Float × Float). le e.0 g.1 ≡ true) d_is h_is under) (subst₂ (λ (e g : Float × Float). le g.0 e.1 ≡ true) d_is h_is above)) [
+            | inl (a, b) ↦ inl (((f y).lo, (f y).hi), ((f u).lo, (f u).hi), refl, refl, a, b)
+            | inr (a, b) ↦ inr (((f y).lo, (f y).hi), ((f x).lo, (f x).hi), refl, refl, a, b)
+          ])
+      , (λ x e g e_is g_is. e_is ∙ sym g_is) )
+
+pub ivl_hulls : Hulls HasBoth Joins InOrder
+ivl_hulls = hulls_by (λ t. t) Joins (λ _ _ _ made. made)
+
+-- For a knot vector of the constructors, each range that `pieces` gives is in order.
+pub cuts_in_order : (kv : KnotVector) → IsKnots kv.degree kv.knots kv.domain → (u : Ivl) (side : Approach) (cut : List (ℕ × Ivl))
+    → PiecesOf HasBoth Clips kv.degree kv.knots kv.domain u side (some cut) → All (λ _. InOrder) cut
+cuts_in_order kv sound u side cut (e, ends, tells) k (i, x) has = (well_placed kv.degree kv.knots kv.domain sound u side e ends cut tells k i x has).1.2
+
+-- `parts` for an interval: no two pieces on one span touch. Thus the code evaluates a part of the domain that it reads two times, one time.
+pub parts_apart : (kv : KnotVector) (out : List (ℕ × Ivl)) → IsKnots kv.degree kv.knots kv.domain → PartsApart HasBoth Clips Joins kv (some out)
+    → Apart HasBoth Joins out
+parts_apart kv out sound apart = apart InOrder ivl_hulls (cuts_in_order kv sound)
+
+-- ---- A double
+
+no_nan : (r : Float) → NotNan r → T (is_nan r) → ⊥
+no_nan (fin _ _ _) _ is = is
+no_nan (inf _) _ is = is
+no_nan (nan _ _ _) never _ = never
+
+number_of : (u r : Float) → (T (is_nan u) → T (is_nan r)) → NotNan r → IsNumber u
+number_of u r lost R is = no_nan r R (lost is)
+
+-- A property of the join of `u` and `x` that a NaN does not have is one of `u`.
+of_first : (u x r : Float) → JoinsFloats u x r → NotNan r → (P : Float → Bool) → P r ≡ true → P u ≡ true
+of_first u x r (same, differ, lost) R P has = elim (yes_no (P u)) [
+    | inl is ↦ is
+    | inr fails ↦ absurd (no_nan r R (differ λ equal. not_both _ (subst (λ z. P z ≡ true) (same (number_of u r lost R) equal) has) fails))
+  ]
+
+-- The join of two doubles is the first one or a NaN, and a NaN touches nothing. Thus the premise of `StaysApart` is true for all doubles.
+pub float_hulls : Hulls (λ (x : Float) (e : Float × Float). e ≡ (x, x)) JoinsFloats (λ _. Unit {0})
+float_hulls =
+    ( (λ _ _ _ _ _ _ _. tt)
+    , (λ x u r y _ _ _ _ made (d, h, d_is, h_is, under, above).
+        let low = subst₂ (λ (e g : Float × Float). le e.0 g.1 ≡ true) d_is h_is under in
+        let high = subst₂ (λ (e g : Float × Float). le g.0 e.1 ≡ true) d_is h_is above in
+        inl ((y, y), (u, u), refl, refl, of_first u x r made (right_is y r low) (λ z. le y z) low, of_first u x r made (right_is y r low) (λ z. le z y) high))
+    , (λ x e g e_is g_is. e_is ∙ sym g_is) )
+
+-- ---- An example
+
+-- The range from 0 to 1 is on the spans 0 and 1. The range from 1 to 2 comes to the span 0.
+abbrev pub n0 : Float
+n0 = lit 0
+
+abbrev pub n1 : Float
+n1 = lit 4607182418800017408
+
+abbrev pub n2 : Float
+n2 = lit 4611686018427387904
+
+abbrev pub first : Ivl
+first = record { lo = n0; hi = n1 }
+
+abbrev pub second : Ivl
+second = record { lo = n1; hi = n2 }
+
+abbrev pub both : Ivl
+both = record { lo = n0; hi = n2 }
+
+abbrev pub had : List (ℕ × Ivl)
+had = (0, first) ∷ (1, first) ∷ []
+
+abbrev pub come : List (ℕ × Ivl)
+come = (0, second) ∷ []
+
+abbrev pub made : List (ℕ × Ivl)
+made = (0, both) ∷ (1, first) ∷ []
+
+one_at : {A : Type 0} (P : A → Type 0) (x : A) → P x → (k : ℕ) (y : A) → HasAt (x ∷ []) k y → P y
+one_at P x p zero y is = subst P (some_same is) p
+one_at P x p (suc k) y never = absurd (grind only never)
+
+two_at : {A : Type 0} (P : A → Type 0) (w x : A) → P w → P x → (k : ℕ) (y : A) → HasAt (w ∷ x ∷ []) k y → P y
+two_at P w x o p zero y is = subst P (some_same is) o
+two_at P w x o p (suc k) y is = one_at P x p k y is
+
+none_at : {A : Type 0} {P : A → Type 0} (k : ℕ) (y : A) → HasAt [] k y → P y
+none_at k y never = absurd (grind only never)
+
+meets : Touch HasBoth Joins first second
+meets = ((n0, n1), (n1, n2), refl, refl, refl, refl)
+
+-- The premises of `add`, and those of `StaysApart`
+pub premises : InTurn had × OnceEach come × All (λ _. InOrder) had × All (λ _. InOrder) come × Apart HasBoth Joins had
+premises =
+    ( (one_at (λ q. 0 ≤ q.0) (1, first) omega, (none_at, tt))
+    , (none_at, tt)
+    , two_at (λ p. InOrder p.1) (0, first) (1, first) refl refl
+    , one_at (λ p. InOrder p.1) (0, second) refl
+    , (one_at (λ q. 0 ≡ q.0 → ¬ Touch HasBoth Joins first q.1) (1, first) (λ same _. absurd (omega only same)), (none_at, tt)) )
+
+-- The list that `add` gives meets the contract.
+pub made_meets : Adds HasBoth Joins had come made × InTurn made × StaysApart HasBoth Joins had come made
+made_meets =
+    ( ( (λ P closed one two. two_at (λ p. P p.0 p.1) (0, both) (1, first)
+          (closed 0 first second both (one 0 (0, first) refl) (two 0 (0, second) refl) meets (refl, refl)) (one 1 (1, first) refl))
+      , (λ Q keeps i has.
+          let old : (p : ℕ × Ivl) → Type 0 = λ p. Q p.1 → Has Q p.0 made in
+          elim has [
+            | inl (k, x, is, q) ↦ two_at old (0, first) (1, first) (λ q. (0, both, refl, keeps first second both (inl q) meets (refl, refl)))
+                (λ q. (1, first, refl, q)) k (i, x) is q
+            | inr (k, x, is, q) ↦ one_at old (0, second) (λ q. (0, both, refl, keeps first second both (inr q) meets (refl, refl))) k (i, x) is q
+          ]) )
+    , (one_at (λ q. 0 ≤ q.0) (1, first) omega, (none_at, tt))
+    , (λ _ _ _ _ _. (one_at (λ q. 0 ≡ q.0 → ¬ Touch HasBoth Joins both q.1) (1, first) (λ same _. absurd (omega only same)), (none_at, tt))) )
+
+-- A list with the two ranges one beside the other on the span 0 does not meet it.
+pub beside_refused : StaysApart HasBoth Joins had come ((0, first) ∷ (0, second) ∷ (1, first) ∷ []) → ⊥
+beside_refused apart =
+    (apart InOrder ivl_hulls premises.2 premises.3 premises.4).0 0 (0, second) refl refl meets
+
+-- The order of the ends is necessary. A range from 2 to 0 touches the range from 0 to 2, but it touches neither of the two that made it.
+pub order_needed : Hulls HasBoth Joins (λ _. Unit {0}) → ⊥
+order_needed hulls =
+    elim (hulls.1 first second both turned tt tt tt meets (refl, refl) ((n2, n0), (n0, n2), refl, refl, refl, refl)) [
+      | inl (e, g, e_is, g_is, low, high) ↦ grind only (subst₂ (λ (e g : Float × Float). le g.0 e.1 ≡ true) e_is g_is high)
+      | inr (e, g, e_is, g_is, low, high) ↦ grind only (subst₂ (λ (e g : Float × Float). le e.0 g.1 ≡ true) e_is g_is low)
+    ]
+  where
+    turned : Ivl
+    turned = record { lo = n2; hi = n0 }
+
+-- ---- What the contract refuses
+
+mod _ {T : Type 0} (has_ends : T → Float × Float → Type 0) (joined : T → T → T → Type 0) (before more out : List (ℕ × T))
+    (adds : Adds has_ends joined before more out) where
+  -- No piece is lost: a span with a piece in one of the two lists has a piece in the result.
+  pub span_stays : (i : ℕ) (x : T) (k : ℕ) → (HasAt before k (i, x)) ⊎ (HasAt more k (i, x)) → (n : ℕ) × (y : T) × HasAt out n (i, y)
+  span_stays i x k has =
+      let (n, y, at, _) = adds.1 (λ _. Unit {0}) (λ _ _ _ _ _ _. tt) i (elim has [ | inl at ↦ inl (k, x, at, tt) | inr at ↦ inr (k, x, at, tt) ]) in
+      (n, y, at)
+
+  -- No piece is made from nothing: a span with a piece in the result has a piece in one of the two lists.
+  pub span_from : (n : ℕ) (i : ℕ) (y : T) → HasAt out n (i, y) → (k : ℕ) × (x : T) × ((HasAt before k (i, x)) ⊎ (HasAt more k (i, x)))
+  span_from n i y at =
+      adds.0 (λ i _. (k : ℕ) × (x : T) × ((HasAt before k (i, x)) ⊎ (HasAt more k (i, x)))) (λ _ _ _ _ one _ _ _. one)
+        (λ k piece at. (k, piece.1, inl at)) (λ k piece at. (k, piece.1, inr at)) n (i, y) at

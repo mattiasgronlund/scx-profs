@@ -17,8 +17,6 @@ UNIT = Unit(
         "enclose": "crates/scx-nurbs-surface/src/enclose.rs",
     },
     rattle={"lib": "proofs/nurbs_parts/src/lib.rt"},
-    # `add` has the rule 214 of `compare.py`: `out.iter_mut().find(f)` gives the item, and `out.iter().position(f)` its index. The contract
-    # of `find` in Rattle does not say that the items before it stay the same.
     functions={
         **{("lib", f): "eval_over" for f in OVER},
         **{("lib", f"NurbsSurface::{f}"): "surface" for f in SURFACE},
@@ -33,6 +31,10 @@ UNIT = Unit(
     # - Weights that are finite and above 0: `check_weights` in the two.
     # `from_valid_parts` and `set_point` are only for the crate, and they check nothing: their callers must give the same.
     structs={("lib", "NurbsSurface"): "surface", ("lib", "Rational"): "surface"},
+    helpers={
+        ("lib", "fn next"): "the closure `next` of `merge`, with the same body. Its parameter `&dyn Fn(usize) -> bool` has no contract in Rattle. Thus the"
+        " function has a type for `on`, and it gets `had` and `compared` as arguments",
+    },
     enums={("lib", "ParamAxis"): "surface"},
     consts={("lib", "MOST_COPIES"): "surface", ("lib", "FULL"): "eval_over", ("lib", "SMALL"): "eval_over"},
     rattle_only={
@@ -101,6 +103,8 @@ UNIT = Unit(
     # - A piece holds each exact copy `v - m * p`, for each whole `m`, that is in the domain and not within `cut` of an end of it (`every_any`). For
     #   a range of a period or longer, the pieces hold each number of the domain (`every_any`). `cut` is a rounding of the ends.
     #   For a domain of at most 2^48 steps of 2^-1074, no copy strictly between the ends is lost (`inside_any` in `specs/TinyEvery.antt`).
+    # - No two pieces on one span touch (`parts_apart` in `specs/Hulls.antt`, and `jet_parts_apart` and `dual_parts_apart` in `nurbs_parts_jets`). `add` and `merge`
+    #   give this for two lists with ranges in order (`StaysApart`). It is false for a range whose low end is above its high end (`order_needed`).
     # - The high limit of a piece is `max(b, fl(a + p))` (`range_sits`), and `a + p` can round above `b` (`past_end`).
     # These ranges give `None`, if they are not read in place: the low end plus the period is infinite (`sum_none`); the rounded distance of the low end to the low
     # end of the domain overflows (`far_none`); the range is shorter than a period and the rounded distance of the high end overflows (`far_high_none`).
@@ -118,4 +122,5 @@ UNIT = Unit(
     # These points stay:
     # - An exact copy within `cut` of an end of the domain can be lost (`copy_lost` in `specs/WitnessCut.antt`).
     # - The proof that `parts` gives a list (`specs/Given.antt`) has the limits on the sizes above. Above them, `None` is possible, and the whole line is the answer.
+    not_proved=("the number of the calls of `compared` in `merge`, thus the number of the comparisons of spans: the contract of `merge` says nothing about it",),
 )
