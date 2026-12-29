@@ -514,11 +514,6 @@ The rules 22 to 75 are only for the units with `generic` in `units.py`. There, r
 213. `v.iter().all(|p| f(p).into_iter().all(t))` is `v.iter().flat_map(f).all(t)`. The two texts test the items of `v` in their order, and the numbers of each array in their order, and stop at the first one that fails the test. `f` and `t` are
     names, and each has one binding in the function, before this place and in a block that is still open: `let f = |q: &T| [A, B, ..];` and `let t = |x: U| E;`. `A`, `B` and so on are names or fields of names, so they have no effect.
     `E` has no block, no closure, no `;`, no assignment, no `?` and no other jump. So the two texts make the same calls in the same order. `p` is one name, and it is not `f` or `t`. The rule is only for two files as in rule 212.
-214. `let t = v.iter().position(F); match t { Some(k) => { let P = &mut v[k]; *x = E; } None => B, }` is `let t = v.iter_mut().find(F); match t { Some(P) => *x = E, None => B, }`. The two texts give the items of `v` to the same test `F` in the
-    same order, and stop at the first one that passes. `position` gives its index `k`, so `k` is in `v`, and `&mut v[k]` is the item that `find` gives: nothing changes `v` between the two. `v` is a parameter `&mut Vec<..>` with one binding.
-    `F` is `|(a, b)| { .. }` with plain names, which are `&A` and `&B` in the two languages. It has no jump but `let`, and it does not read `v`. `P` is a tuple of plain names and `_`, and `x` is one of its names. `E` has no block, no closure,
-    no `;` and no jump, and it does not read `v`, `t` or `k`. So the assignment is the whole arm. `B` does not read `t`. The names `v`, `t` and `k` are different, and `t` and `k` have no other place in the two texts of the `match`. The rule is
-    only for two files without an own `iter`, `iter_mut`, `find` or `position`, and without an own item `Vec`, `Option`, `Some` or `None`.
 215. A `struct S { .. }` of Rattle can have fewer fields than the one of Rust. The fields that it has are the same, in the same order, and `Not proved` names the other ones. A compared function has the same text in the two languages, and the
     compiler of Rattle refuses each text that names a field that is not there. So no compared function reads or writes such a field. No text can use such a field without its name: `S` derives only `Clone` and `Copy` in Rattle, and the Rattle
     file has no `impl T for S`, so there is no `==`, no order, no hash and no text of a whole `S`. The copy of `S` has the copies of its fields. No function of the Rattle file makes an `S` or takes it apart: it has no `S { .. }` and no
@@ -5677,49 +5672,6 @@ def of_find(rust, ts, i):  # rule 150
     return [*toks("if let Some("), x, *toks(") ="), *over, *call, *test, *toks(") {"), *body, P["}"]], last
 
 
-PLACE = re.compile(r"\bfn\s+(iter|iter_mut|find|position)\b")
-
-
-def of_position(f, rust, ts, i):  # rule 214
-    """`let t = v.iter().position(F); match t { Some(k) => { let P = &mut v[k]; *x = E; } .. }` is `let t = v.iter_mut().find(F); match t { Some(P) => *x = E, .. }`."""
-    found = holes(ts, i, "let _1 = _2.iter().position(|")
-    if not found or ts_at(ts, i - 1) not in (None, P["{"], P["}"], P[";"]):
-        return None
-    (t, v), open_ = found, i + len(toks("let t = v.iter().position"))
-    stop = end(ts, open_)
-    test, more = ts[open_ + 1 : stop - 1], holes(ts, stop, "; match _1 { Some(_2) => { let (")
-    if not more or more[0] != t or len({t, v, more[1]}) != 3 or word("move") in ts or not any(p == v and starts(x, 0, "&mut Vec<") for p, x in f.params):
-        return None
-    k, last, arm = more[1], end(ts, stop + 3), stop + len(toks("; match t { Some(k) =>"))
-    start, close = arm + 2, end(ts, arm)
-    if f.bound().count(v) != 1 or any(v in x for x in bindings([*ts[:arm], *ts[close:]])):  # The arm itself binds only `P`.
-        return None
-    body = end(ts, start)
-    item = [P["="], *toks("&mut"), v, P["["], k, *toks("]; *")]
-    x, value, rest = ts_at(ts, body + len(item)), ts[body + len(item) + 1 : close - 1], ts[close : last - 1]
-    given, items_, inner = plain_names(test, 1), plain_names(ts, start), end(test, 1)
-    if not given or not items_ or x not in items_ or test[inner : inner + 2] != [BAR, P["{"]] or end(test, inner + 1) != len(test):
-        return None
-    if ts[body : body + len(item)] != item or value[:1] != [P["="]] or value[-1:] != [P[";"]] or not starts(rest, 0, "None =>"):
-        return None
-    if {P["{"], P[";"], BAR, ("p", "||")} & {*value[:-1]} or JUMPS & {*value} or LEAVES & {*test} or v in test:
-        return None
-    if {t, v, k} & {*items_, *given, *value} or {t, k} & {*rest}:
-        return None
-    out = [*ts[i : i + 4], *toks(".iter_mut().find("), *test, *toks("); match"), t, *toks("{ Some("), *ts[start:body], *toks(") => *"), x, *value[:-1], P[","], *rest, P["}"]]
-    return (out, last) if has_part(rust, out) else None
-
-
-def plain_names(ts, i):
-    """The names in the pattern `(a, _, ..)` at `i`, if it has only different names and `_`, or None."""
-    if ts_at(ts, i) != P["("]:
-        return None
-    parts = split(ts[i + 1 : end(ts, i) - 1], P[","])
-    names = [x[0] for x in parts if len(x) == 1 and x[0][0] == "id" and x[0] not in NO_CALL]
-    own = [x for x in names if x != word("_")]
-    return own if len(names) == len(parts) > 1 and own and len({*own}) == len(own) else None
-
-
 def has_part(ts, part):
     """Whether the tokens `part` are in `ts`."""
     return any(ts[m : m + len(part)] == part for m in range(len(ts) - len(part) + 1))
@@ -6890,8 +6842,6 @@ def generic_function(unit, file, name, used, kind="fn", rust_file=None):
             b.body = scan(b.body, functools.partial(of_ends, b, a.body))
             b.body = scan(b.body, functools.partial(of_lengths, b, a.body))
             b.body = scan(b.body, functools.partial(of_last, unit, file, b, name, a.body))
-        if not PLACE.search(unit.text[rust_file] + unit.text[file]) and not {"Some", "None", "Option", "Vec"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
-            b.body = scan(b.body, functools.partial(of_position, b, a.body))
         if not re.search(OWN_WALKS, unit.text[rust_file] + unit.text[file]) and not {"Some", "None", "Option", "Vec"} & {*found_in(unit, rust_file), *found_in(unit, file)}:
             b.body = scan(b.body, functools.partial(of_flattened, unit, file, b, a.body))
             b.body = scan(b.body, functools.partial(of_fold, a.body))
@@ -15064,7 +15014,7 @@ SUMMED_WRONG = (
 )
 
 
-# The same for the rules 214 and 215.
+# The same for the rule 215.
 MET_RUST = """
 #[derive(Clone)]
 pub struct Shelf<const D: usize> {
@@ -15075,18 +15025,6 @@ pub struct Shelf<const D: usize> {
 }
 impl<const D: usize> Shelf<D> {
     pub fn width(&self) -> f64 { self.ends[1] - self.low }
-}
-pub fn add(out: &mut Vec<(usize, f64)>, more: Vec<(usize, f64)>, far: f64) {
-    for (n, u) in more {
-        let near = out.iter_mut().find(|(on, x)| {
-            let y = x.abs();
-            *on == n && y <= far
-        });
-        match near {
-            Some((_, x)) => *x = x.max(u),
-            None => out.push((n, u)),
-        }
-    }
 }
 """
 MET_RATTLE = """use core::num::MaybeNan;
@@ -15100,29 +15038,13 @@ impl<const D: usize> Shelf<D> {
     #[total]
     pub fn width(&self) -> Real { self.ends[1] - self.low }
 }
-#[total]
-pub fn add(out: &mut Vec<(usize, Real)>, more: Vec<(usize, Real)>, far: Real) {
-    for (n, u) in more {
-        let near = out.iter().position(|(on, x)| {
-            let y = x.abs();
-            *on == n && y <= far
-        });
-        match near {
-            Some(k) => {
-                let (_, x) = &mut out[k];
-                *x = x.max(u);
-            }
-            None => out.push((n, u)),
-        }
-    }
-}
 """
 MET = Unit(
     name="met",
     generic=True,
     rust={"met": "crates/scx-num/src/met.rs"},
     rattle={"lib": "proofs/met/src/lib.rt"},
-    functions={("lib", "add"): "met", ("lib", "Shelf::width"): "met"},
+    functions={("lib", "Shelf::width"): "met"},
     structs={("lib", "Shelf"): "met"},
     imports={"met": {}},
     fixed={},
@@ -15130,39 +15052,11 @@ MET = Unit(
     text={"met": MET_RUST, "lib": MET_RATTLE},
 )
 MET_FINE = (
-    (214, "lib", ("Some(k)", "Some(i)"), ("out[k]", "out[i]")),
-    (214, "**", ("near", "at")),
-    (214, "*", ("*on == n && y <= far", "y <= far || *on > n")),
-    (214, "*", ("x.max(u)", "u")),
-    (214, "*", ("(_, x)", "(on, x)")),
-    (214, "*", ("None => out.push((n, u))", "None => {}")),
     (215, "met", ("    places: Vec<[f64; D]>,\n", "")),
     (215, "met", ("count: Option<u64>", "count: Option<(u64, u64)>, more: [f64; D]")),
     (215, "lib", ("ends: [Real; 2],", "ends: [Real; 2], ghost sound: { Type 0 },")),
 )
 MET_WRONG = (
-    (214, "lib", "out.iter().position", "out.iter().rev().position", "the bodies"),
-    (214, "lib", "out.iter().position", "out.iter().skip(1).position", "the bodies"),
-    (214, "lib", "out.iter().position", "more.iter().position", "the bodies"),
-    (214, "lib", "out.iter().position", "out.iter().rposition", "the bodies"),
-    (214, "lib", "&mut out[k]", "&mut out[n]", "the bodies"),
-    (214, "lib", "&mut out[k]", "&mut out[k + 1]", "the bodies"),
-    (214, "lib", "&mut out[k]", "&mut more[k]", "the bodies"),
-    (214, "lib", "*x = x.max(u);", "*x = x.min(u);", "the bodies"),
-    (214, "lib", "*x = x.max(u);", "*x = x.max(u); *x = u;", "the bodies"),
-    (214, "lib", "*x = x.max(u);", "x.max(u);", "the bodies"),
-    (214, "lib", "let (_, x) =", "let (x, _) =", "the bodies"),
-    (214, "lib", "*on == n", "*on != n", "the bodies"),
-    (214, "met", "iter_mut().find(", "iter_mut().rfind(", "the bodies"),
-    (214, "met", "iter_mut().find(", "iter_mut().rev().find(", "the bodies"),
-    (214, "met", "Some((_, x))", "Some((x, _))", "the bodies"),
-    (214, "*", "x.max(u)", "{ return; }", "the bodies"),  # A jump
-    (214, "*", "let y = x.abs();", "if far > 9.0 { return true; } let y = x.abs();", "the bodies"),
-    (214, "*", "x.max(u)", "x.max(k)", "the bodies"),  # In Rust, `k` is not the index.
-    (214, "*", "pub fn add(out: &mut Vec<", "pub fn add(out: &mut List<", "the bodies"),  # It is not a `Vec`.
-    (214, "**", "for (n, u) in more {", "for (n, u) in more { let out = other(n);", "the bodies"),
-    (214, "met", "pub fn add(", "pub fn position() {} pub fn add(", "the bodies"),
-    (214, "met", "pub fn add(", "pub struct Vec; pub fn add(", "add (met)"),
     (215, "lib", "    low: Real,\n    ends: [Real; 2],", "    ends: [Real; 2],\n    low: Real,", "the types are not the same"),
     (215, "lib", "low: Real", "low: u64", "the types are not the same"),
     (215, "met", "    low: f64,\n", "", "the types are not the same"),  # Rust has fewer.
@@ -15651,7 +15545,7 @@ def examples():
         ("86, and 200 to 206", LIMITED, LIMITED_FINE, LIMITED_WRONG),
         ("210 to 212", SUMMED, SUMMED_FINE, SUMMED_WRONG),
         ("213", NESTED, NESTED_FINE, NESTED_WRONG),
-        ("214 and 215", MET, MET_FINE, MET_WRONG),
+        ("215", MET, MET_FINE, MET_WRONG),
         ("216, and of a parameter with the name of a module", RESTED, RESTED_FINE, RESTED_WRONG),
         ("230", GATHERED, GATHERED_FINE, GATHERED_WRONG),
         ("231", IN_PAIRS, IN_PAIRS_FINE, IN_PAIRS_WRONG),
