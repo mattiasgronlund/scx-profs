@@ -1,17 +1,19 @@
 # Proofs of `scx-algo`: state
 
-The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` and `crates/scx-base` that it calls. The Rust text is that of the branch `algo-landed8`
-of SCX, which is not public. It contains the public `main` up to `9628029190`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
+The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` and `crates/scx-base` that it calls. The Rust text is that of the branch `algo-landed9`
+of SCX, which is not public. It contains the public `main` up to `3a4131628f`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
 
 - `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
 - `scx-num`: `predicates.rs` (SCX PR #877, a draft, has this text), and `Expansion::pow2` in `expansion.rs`, which has an assert and a wrapping addition.
 
-All other files of the three crates have the text of `9628029190`.
+All other files of the three crates have the text of `3a4131628f`.
 
 The comparison agrees with this text for each unit. The last part of this file says what this means, and which functions the program does not accept.
 
-With the public `main` `9628029190` without these changes, 79 of the 85 units agree. The six other units are `predicates`, `exact_signs`, `expansion`, `bernstein`, `box_tree`
+With the public `main` `3a4131628f` without these changes, 79 of the 85 units agree. The six other units are `predicates`, `exact_signs`, `expansion`, `bernstein`, `box_tree`
 and `cdt`. Their proofs are for the text of the branch, not for the text of `main`.
+
+New in `main` since `9628029190`, and without a proof: the module `box_grid2d` (10 functions), and the `impl` of `EvalError` for `Infallible`, whose three functions no program can call.
 
 `python3 proofs/compare.py --scx DIR --part algo` compares the texts, where `DIR` has the branch. Each crate has its unit in `proofs/CRATE/unit.py` or in `proofs/units.py`.
 `python3 proofs/compare.py` alone needs no other repository.
