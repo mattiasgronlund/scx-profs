@@ -4,19 +4,21 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.global_solve.crate.given use search-given,
-    by_all_parameters-given, impl-Accumulator-O-add_sorted_by-given, impl-Accumulator-O-join_ranges-given, impl-Accumulator-O-join_first-given, after_insert-given, after_remove-given, next_loose-given, impl-Branch-a-T-N-new-given, split_choice-given,
-    impl-Accumulator-O-trim_to_best-given, may_contain_two-given
-from Rattle.global_solve.specs.Formulas use Placed, all_joined, all_meet, cut_after, first_later, is_intersect, largest, replaced, try_row, try_rows, walks
-from Rattle.global_solve.specs.Joins use Passed, Settled, has, lowered, raised
+    by_all_parameters-given, impl-Accumulator-O-join_first-given, impl-Accumulator-O-join_ranges-given, impl-Branch-a-T-N-new-given, split_choice-given,
+    impl-Accumulator-O-trim_to_best-given, impl-Accumulator-O-insert_paid-given, may_contain_two-given, lower-given, raise-given
+from Rattle.budget.specs use WORD_MAX
+from Rattle.global_solve.specs.Formulas use Placed, all_joined, all_meet, cut_after, first_later, goes_before, inserted, is_intersect, largest, maximizes, replaced, try_row, try_rows, walks
+from Rattle.global_solve.specs.Joins use CutAfter, Passed, Settled, all_marked, has, marked, rising
 from Rattle.ranges.specs.Formulas use zero as nought
 from Rattle.global_solve.specs.Search use AllPlaced, Below, Covered, Heads, OnStack, Roots, Visits, visits_left
 from Rattle.solution.types use Pairing, Solution
 from Rattle.split_tree.contracts use SplitTree-read-Hidden
 from Rattle.split_tree.types use Node, NodeId
 from RattleOwnership.References use RefValue
-from std.List use List, [], ◌++◌, ◌∷◌
-from native.List use drop, length, take
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, take
 from std.Bool use cond, false, true
+from std.Logic use Lift
 from std.Path use ◌≡◌
 
 -- The walk over the rest of the parameters gives the answer of the whole walk.
@@ -58,6 +60,7 @@ impl-Accumulator-O-join_ranges g = record {
       let here = now.self.old in
       let before = now.self-initial.old in
       (here.options ≡ before.options) × (here.best_sq ≡ before.best_sq) × (here.settled ≡ before.settled)
+      × (rising 0 (length here.solutions) here.loose ≡ true)
       × (Settled eq op join before.compared before.loose before.solutions
          → Settled eq op join here.compared here.loose here.solutions
            × (walks eq op join (length here.solutions) here.solutions ≡ all_joined eq op join before.solutions));
@@ -73,10 +76,12 @@ impl-Accumulator-O-join_first g = record {
       let before = now.args.self.old in
       let n = length before.solutions in
       (here.options ≡ before.options) × (here.best_sq ≡ before.best_sq) × (here.settled ≡ before.settled) × (length here.solutions ≡ n)
+      × (rising 0 n here.loose ≡ true) × (rising 0 n now.split ≡ true)
       × (is_intersect now.op ≡ false → now.split ≡ [])
       × (Settled eq now.op now.args.join before.compared before.loose before.solutions
          → Settled eq now.op now.args.join here.compared here.loose here.solutions × Passed eq now.op now.args.join now.split here.solutions now.k 0
            × (try_rows eq now.op now.args.join (n - now.k) now.k here.solutions ≡ try_rows eq now.op now.args.join n 0 before.solutions));
+  -- The code tested the pair (k, j) last, or no pair of this row when j is k.
   loop-j = λ now.
       let eq = g.O-PartialEq.eq in
       let here = now.self.old in
@@ -84,31 +89,69 @@ impl-Accumulator-O-join_first g = record {
       let before = now.args.self.old in
       let n = length before.solutions in
       (here.options ≡ before.options) × (here.best_sq ≡ before.best_sq) × (here.settled ≡ before.settled) × (length here.solutions ≡ n)
+      × (rising 0 n here.loose ≡ true) × (rising 0 n now.split ≡ true)
       × (is_intersect now.op ≡ false → now.split ≡ [])
-      × (now.all ≡ false → (has here.loose now.k ≡ false) × (now.k < here.compared)) × (now.k < now.j)
+      × (now.all ≡ false → (has here.loose now.k ≡ false) × (now.k < here.compared) × (now.next ≤ length here.loose) × CutAfter here.loose now.next now.j)
+      × (now.k ≤ now.j) × (now.j < n)
       × (Settled eq now.op now.args.join before.compared before.loose before.solutions
-         → Settled eq now.op now.args.join here.compared here.loose here.solutions × Passed eq now.op now.args.join now.split here.solutions now.k now.j
-           × (try_row eq now.op now.args.join (n - now.j) now.k now.j here.solutions
+         → Settled eq now.op now.args.join here.compared here.loose here.solutions × Passed eq now.op now.args.join now.split here.solutions now.k (suc now.j)
+           × (try_row eq now.op now.args.join (n - suc now.j) now.k (suc now.j) here.solutions
               ≡ try_row eq now.op now.args.join (n - suc now.k) now.k (suc now.k) row.solutions));
-  loop-j-measure = λ now. length now.self.solutions - now.j;
-}
-
--- The next index is the first loose one of the indices before the iterator.
-abbrev pub next_loose {𝓁} : next_loose-given {𝓁, _}
-next_loose = record {
+  loop-j-measure = λ now. cond now.all (now.n - now.j) (suc now.n + (suc (length now.self.loose) - now.next));
+  -- The rest of the marks gives the two marks in each list.
   loop-i = λ now.
-      (now.args.from ≤ now.next ⊎ now.next ≡ now.args.end)
-      × ((i : ℕ) → now.args.from ≤ i → i < now.next → has now.i-iterator i ≡ false → has now.args.loose.now i ≡ false);
+      let n = length now.args.self.old.solutions in
+      (rising 0 n now.self.old.loose ≡ true) × (rising 0 n now.split ≡ true) × ((i : ℕ) → has now.i-iterator i ≡ true → i < n)
+      × (all_marked now.i-iterator now.self.old.loose ≡ marked now.j (marked now.k now.self-initial.old.loose))
+      × (all_marked now.i-iterator now.split ≡ marked now.j (marked now.k now.split-initial));
 }
 
-abbrev pub after_insert {𝓁} : after_insert-given {𝓁, _}
-after_insert = record {
-  loop-i = λ now. now.raised ++ raised now.args.at now.args.len now.i-iterator ≡ now.args.at ∷ raised now.args.at now.args.len now.args.loose.now;
+-- If the rest of the indices is right, then all are right. An index of the rest has room for one more.
+abbrev pub raise {𝓁} : (g : _) → raise-given {𝓁, _} g
+raise _ = record {
+  loop-block = λ now.
+      let rest = now.block-iterator.rest in
+      let whole = now.block-iterator-initial.rest in
+      ((a x : ℕ) → get_elem? rest.old a ≡ Some x → x < WORD_MAX) × (rest.new ≡ map suc rest.old → whole.new ≡ map suc whole.old);
+  loop-i = λ now.
+      let rest = now.i-iterator.rest in
+      let whole = now.i-iterator-initial.rest in
+      ((a x : ℕ) → get_elem? rest.old a ≡ Some x → x < WORD_MAX) × (rest.new ≡ map suc rest.old → whole.new ≡ map suc whole.old);
 }
 
-abbrev pub after_remove {𝓁} : after_remove-given {𝓁, _}
-after_remove = record {
-  loop-i = λ now. now.lowered ++ lowered now.args.at now.i-iterator ≡ lowered now.args.at now.args.loose.now;
+-- If the rest of the indices is right, then all are right. No index of the rest is zero.
+abbrev pub lower {𝓁} : (g : _) → lower-given {𝓁, _} g
+lower _ = record {
+  loop-block = λ now.
+      let rest = now.block-iterator.rest in
+      let whole = now.block-iterator-initial.rest in
+      ((a x : ℕ) → get_elem? rest.old a ≡ Some x → 1 ≤ x) × (rest.new ≡ map (λ i. i - 1) rest.old → whole.new ≡ map (λ i. i - 1) whole.old);
+  loop-i = λ now.
+      let rest = now.i-iterator.rest in
+      let whole = now.i-iterator-initial.rest in
+      ((a x : ℕ) → get_elem? rest.old a ≡ Some x → 1 ≤ x) × (rest.new ≡ map (λ i. i - 1) rest.old → whole.new ≡ map (λ i. i - 1) whole.old);
+}
+
+-- The held solutions before this one are not identical to the new one, and they do not change. If the rest is right, then all are right.
+-- The new solution goes before none of the held solutions before `at`.
+abbrev pub impl-Accumulator-O-insert_paid {𝓁} : (g : _) → impl-Accumulator-O-insert_paid-given {𝓁, _} g
+impl-Accumulator-O-insert_paid g = record {
+  loop-i = λ now.
+      let s = now.args.self.old.solutions in
+      let new = now.args.solution.now in
+      let c = now.i-iterator.count in
+      let rest = now.i-iterator.source.rest in
+      (rest.old ≡ drop c s) × (c ≤ length s) × (now.i-iterator-initial.source.rest.new ≡ take c s ++ rest.new)
+      × ((test : Solution _ ℕ → Solution _ ℕ → Pairing)
+         → ((a b : RefValue (Solution _ ℕ)) (r : Pairing) → g.F-Fn.post now.args.same (a, b) r → r ≡ test a.now b.now)
+         → (replaced test new (drop c s) ≡ None → replaced test new s ≡ None)
+           × ((left : List (Solution _ ℕ)) → replaced test new (drop c s) ≡ Some left → replaced test new s ≡ Some (take c s ++ left)));
+  loop-self = λ now.
+      let s = now.self.old.solutions in
+      let new = now.args.solution.now in
+      let before = goes_before (maximizes now.op) now.args.key new in
+      Lift {0, 𝓁} ((now.at ≤ length s) × (inserted before new s ≡ take now.at s ++ inserted before new (drop now.at s)));
+  loop-self-measure = λ now. length now.self.solutions - now.at;
 }
 
 -- The walk over the rest of the nodes gives the last largest one.
@@ -117,19 +160,6 @@ split_choice _ = record {
   loop-i = λ now.
       (now.i-iterator.count + length now.i-iterator.source ≡ length now.args.branch.now.nodes)
       × (largest now.i-iterator.source now.i-iterator.count now.best now.max_size ≡ largest now.args.branch.now.nodes 0 None nought);
-}
-
--- The held solutions before this one are not identical to the new one, and they do not change.
-abbrev pub impl-Accumulator-O-add_sorted_by {𝓁} : (g : _) → impl-Accumulator-O-add_sorted_by-given {𝓁, _} g
-impl-Accumulator-O-add_sorted_by g = record {
-  loop-i = λ now.
-      let s = now.args.self.old.solutions in
-      let new = now.args.solution.now in
-      (now.self.old ≡ now.self-initial.old)
-      × ((test : Solution _ ℕ → Solution _ ℕ → Pairing)
-         → ((a b : RefValue (Solution _ ℕ)) (r : Pairing) → g.F-Fn.post now.args.same (a, b) r → r ≡ test a.now b.now)
-         → (replaced test new (drop now.i s) ≡ None → replaced test new s ≡ None)
-           × ((rest : List (Solution _ ℕ)) → replaced test new (drop now.i s) ≡ Some rest → replaced test new s ≡ Some (take now.i s ++ rest)));
 }
 
 -- The nodes before this one are in their trees. If the rest is right, then all are right.
