@@ -43,15 +43,9 @@ These promises also hold on wasm32, which has no fused multiply-add. The proofs 
 
 ## The Rust files
 
-The Rust files here are the version that the proofs are about. All of them are the files of SCX `main` at `9a0694406f`,
-but for three files in `fmath/`: `degrees.rs`, `inverse.rs` and `trig.rs`. These three have the proved text of the slow
-paths of the sine, the cosine, the tangent and the inverse functions. SCX PR #864 (`slow-trig`) and SCX PR #865
-(`slow-inverse`) bring this text to SCX. The two are open, and also SCX PR #866, which is about the products for wasm32.
-Only `crates/scx-num/src/eft.rs` is from a later `main`, `8e6aa1924a`, because `two_sum_error` is new there. The other files of
-`fmath/` stay at the version above.
-
-SCX `main` has all other parts of the tables below: `slow-roots` and `slow-last`, and from the PRs #862, #863, #868 and #870
-also `slow-log`, `slow-exp`, `erfc` and `gamma`.
+The Rust files here are the version that the proofs are about. All of them are the files of SCX `main` at `9628029190`.
+SCX `main` has all parts of the tables below. The last ones came with the SCX PRs #864 (`slow-trig`), #865 (`slow-inverse`)
+and #866 (the products for wasm32).
 
 ## Run the checks
 
@@ -105,8 +99,8 @@ also `slow-log`, `slow-exp`, `erfc` and `gamma`.
    [`proofs/ALGO.md`](proofs/ALGO.md) names, which is not public. SCX `main` has another text of these files, so the command
    fails there. SCX PR #877 (a draft) has the text of `predicates.rs`.
 
-   Later SCX changes bring the slow paths in the proved form. Their parts compare all of the functions. All of these parts but
-   `slow-trig` and `slow-inverse` agree with SCX `main` at `9a0694406f`:
+   Later SCX changes bring the slow paths in the proved form. Their parts compare all of the functions. The command without
+   `--part` compares all of them with SCX `main` at `9628029190`, and they agree:
 
    | Slow paths | `--part` | Tag |
    |---|---|---|

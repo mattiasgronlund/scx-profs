@@ -33,7 +33,7 @@ States: **proved** (the crate builds with no open goal; functions that `scx-algo
 | `certified` | in `bernstein` | proved |
 | `predicates`, `expansion`, `eft`, `fmath` | several | proved: a result of `add`, `sub`, `mul` and `difference` has a last term that is not too large against its total, so `approx`, `quotient` and `enclosure` have a bound. A product is exact while its exponents stay in the range of `i32`: this is proved for operands with exponents up to 2^25. `dot3`, `cross3`, `add3`, `sub3`, `scale3` and `difference3` give the exact coordinates. `two_sum_error` gives the exact error of a rounded sum for operands up to 2^1014, and a NaN when the sum is not finite |
 | `binomial` | `binomial` | proved: an entry is exact up to row 56. Up to row 1024 it is finite, it is the rounded sum of its two parents, and it is at most `n` roundings away from the exact number. It is 0 past the end of a row and past row 1024. `binomials` has the same entries |
-| `fmath::unit2`, `round_or`, `round_ball_or`, `round_scaled_or` | `fmath_unit` | proved: each component of `unit2` is the nearest float. The three others give the rounded value where the fast test settles it, or else the value of the slow path |
+| `fmath::unit2`, `round_or` | `fmath_unit` | proved: each component of `unit2` is the nearest float. `round_or` gives the rounded value where the fast test settles it, or else the value of the slow path |
 
 ## Modules of `scx-algo`
 
