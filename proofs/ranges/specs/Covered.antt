@@ -1,0 +1,473 @@
+-- What `intersect_periodic` says for a second interval that is as long as the period by its exact length.
+from Rattle.core.specs.Numbers.Elementary.Models.Ops use
+    abs as abs_float, lit, neg as neg_float, to_whole, ◌*◌ as ◌*ᶠ◌, ◌+◌ as ◌+ᶠ◌, ◌-◌ as ◌-ᶠ◌, ◌/◌ as ◌/ᶠ◌
+from Rattle.ranges.specs.Contracts use Holds, Valid
+from Rattle.ranges.specs.Everywhere use eff_good, in_order, wrapped_everywhere
+from Rattle.ranges.specs.Formulas use
+    clamped, contains, count, eff_zero, half, interval, is_outside, lies_in, lost, moved, near_end, past, placed, replaced, replaced_far, residue, settled, skipped, snapped, stepped, wrapped_by, zero
+from Rattle.ranges.specs.Growing use Doubles
+from Rattle.ranges.specs.Order use add_up, finite_number, le_same, le_trans, lt_le, made_above, made_under, sub_down
+from Rattle.ranges.specs.Periods use
+    closed, common_periodic, covers, exact_length, from_places, full, gives_all, is_longer, one_turn, ordered, piece, pieces, places, stored_turn, turning
+from Rattle.ranges.specs.Rounded use made_is, near_up, tiny, unit
+from Rattle.ranges.specs.Turns use above_not, between_finite, eff_least, finite_is
+from Rattle.ranges.types use AtSeam, Extent1d
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ◌^◌, ℕ
+from RattleFloats.Ieee use Float, binary64, down, eq, fin, finite, fits, inf, le, lt, nan, rem, ties_away, up, with_sign
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, Held-val, big, canonicalize-fits, two_sum_exact
+from RattleFloats.Proofs.FloatOps use Made, abs_val, add_made, eq_iff, le_iff, lt_iff, mul_made, sub_made, val-zero
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use IsFinite, fl, val
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use pos, ℤ
+from RattleSep.Proofs.Ieee.Chain use le_of_not-lt, lt_of_lt_of_le
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Fits use add-fits, mul_add-fits, rem-fits, sub-fits, with_sign-fits
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+use reals.Solver.Order as Ord
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- Booleans
+
+yes : (c : Bool) → T c → c ≡ true
+yes true _ = refl
+yes false never = absurd never
+
+is_not : (c : Bool) → (T c → ⊥) → c ≡ false
+is_not true deny = absurd (deny tt)
+is_not false _ = refl
+
+both : (c d : Bool) → (c && d) ≡ true → (c ≡ true) × (d ≡ true)
+both true true _ = (refl, refl)
+both true false never = absurd (grind_qf only never)
+both false _ never = absurd (grind_qf only never)
+
+-- ---- The size of the period
+
+pub size_good : (p : Float) → Good p → Good (abs_float p) × (val (abs_float p) ≡ abs (val p))
+size_good (fin s n k) (_, held) =
+    ( (tt, canonicalize-fits (with_sign false (fin s n k)) (with_sign-fits binary64 false (fin s n k) held))
+    , (abs_val (fin s n k) tt).1 )
+size_good (inf _) (never, _) = absurd never
+size_good (nan _ _ _) (never, _) = absurd never
+
+less_good : (x : Float) → Good x → Good (neg_float x) × (val (neg_float x) ≡ neg (val x))
+less_good (fin s n k) held = Good-neg (fin s n k) held
+less_good (inf _) (never, _) = absurd never
+less_good (nan _ _ _) (never, _) = absurd never
+
+finite_equal : (x y : Float) → IsFinite y → T (eq x y) → IsFinite x
+finite_equal (fin _ _ _) _ _ _ = tt
+finite_equal (inf _) (fin _ _ _) _ never = absurd (grind_qf only never)
+finite_equal (nan _ _ _) (fin _ _ _) _ never = absurd (grind_qf only never)
+finite_equal (inf _) (inf _) never _ = absurd never
+finite_equal (inf _) (nan _ _ _) never _ = absurd never
+finite_equal (nan _ _ _) (inf _) never _ = absurd never
+finite_equal (nan _ _ _) (nan _ _ _) never _ = absurd never
+
+-- ---- The exact length
+
+-- The interval `b` is as long as `t`: its upper end is `t` or more above its lower end, in exact numbers.
+abbrev pub AsLong : Extent1d → Float → Type 0
+AsLong b t = val t ≤ val b.max - val b.min
+
+-- The ends are not above 2^1000 in size. `two_sum` is exact there.
+abbrev pub Moderate : Extent1d → Type 0
+Moderate b = (abs (val b.min) ≤ big) × (abs (val b.max) ≤ big)
+
+-- What the test `whole` needs: ends of a moderate size, or a rounded length that is above the period.
+abbrev pub Known : Extent1d → Float → Type 0
+Known b t = Moderate b ⊎ (lt t (exact_length b).0 ≡ true)
+
+mod _ (b : Extent1d) (t : Float) (B : Valid b) (D : Doubles b) (G : Good t) (up : 𝟘 ≤ val t) (long : AsLong b t) (known : Known b t) where
+  less_min : Good (neg_float b.min) × (val (neg_float b.min) ≡ neg (val b.min))
+  less_min = less_good b.min (B.0, D.0)
+
+  made : Made binary64 (exact_length b).0 (val b.max + val (neg_float b.min))
+  made = add_made binary64 b.max (neg_float b.min) B.1 less_min.0.0
+
+  above : T (le t (exact_length b).0)
+  above = made_above t _ _ G made (lin (long & less_min.1) (reify atom) unfold follows in tt)
+
+  rest_is : Moderate b → Good (exact_length b).1 × (val (exact_length b).1 ≡ val b.max + val (neg_float b.min) + neg (val (exact_length b).0))
+  rest_is small = two_sum_exact b.max (neg_float b.min) (B.1, D.1) less_min.0 small.1
+    (lin (small.0 & less_min.1 & ap abs less_min.1 & Ord.abs-neg ℚ_algebra (val b.min)) (reify atom) unfold follows in tt)
+
+  -- A second interval that is as long as the period, or longer, covers the period for the code.
+  pub long_covers : covers b t ≡ true
+  long_covers = elim known [
+      | inl small ↦ by_test small (lt t (exact_length b).0) refl
+      | inr over ↦ rw over refl
+    ]
+    where
+      by_test : Moderate b → (c : Bool) → lt t (exact_length b).0 ≡ c → covers b t ≡ true
+      by_test _ true is = rw is refl
+      by_test small false is =
+          let same : T (eq (exact_length b).0 t) = grind_qf only (above, is) in
+          let S : IsFinite (exact_length b).0 = finite_equal _ _ G.0 same in
+          let value : val (exact_length b).0 ≡ val t = (eq_iff _ t S G.0).0 same in
+          let rest_up : T (le zero (exact_length b).1) =
+            (le_iff zero _ tt (rest_is small).0.0).1 (lin ((rest_is small).1 & value & less_min.1 & long & val-zero false (pos 0)) (reify atom) unfold follows in tt) in
+          rw (is, yes _ same, yes _ rest_up) refl
+
+-- ---- The place of the seam
+
+choose_fits : (c : Bool) (x y : Float) → T (fits binary64 x) → T (fits binary64 y) → T (fits binary64 (cond c x y))
+choose_fits true _ _ p _ = p
+choose_fits false _ _ _ q = q
+
+-- Each answer of `periodic_wrap` is a double, also an infinite one.
+wrapped_fits : (a b t v : Float) → T (fits binary64 a) → T (fits binary64 b) → T (fits binary64 v) → T (fits binary64 (wrapped_by a b t v))
+wrapped_fits a b t v A B V =
+    choose_fits (le p eff_zero) v _ V
+      (choose_fits (lies_in a b w || eq (w +ᶠ p) w) w _ W (snapped_fits (settled a b t w far) (settled_fits far far_fits)))
+  where
+    p : Float
+    p = b -ᶠ a
+
+    snapped_fits : (x : Float) → T (fits binary64 x) → T (fits binary64 (snapped a b x))
+    snapped_fits x X = choose_fits (lt (abs_float (near_end a x -ᶠ b)) eff_zero) b (near_end a x) B (choose_fits (lt (abs_float (x -ᶠ a)) eff_zero) a x A X)
+
+    w : Float
+    w = snapped a b v
+
+    W : T (fits binary64 w)
+    W = snapped_fits v V
+
+    far : Float
+    far = replaced_far t w (stepped a b p w)
+
+    moved_fits : T (fits binary64 (moved a b p w))
+    moved_fits =
+        let i = count (a -ᶠ w) p (λ k. le (a -ᶠ eff_zero) (w +ᶠ k *ᶠ p)) *ᶠ p in
+        let j = count (w -ᶠ b) p (λ k. le (w -ᶠ k *ᶠ p) (b +ᶠ eff_zero)) *ᶠ p in
+        choose_fits (lt w a) (w +ᶠ i) (cond (lt b w) (w -ᶠ j) w) (add-fits binary64 w i) (choose_fits (lt b w) (w -ᶠ j) w (sub-fits binary64 w j) W)
+
+    stepped_fits : T (fits binary64 (stepped a b p w))
+    stepped_fits =
+        let m = moved a b p w in
+        choose_fits (lt m (a -ᶠ eff_zero)) (m +ᶠ p) (cond (lt (b +ᶠ eff_zero) m) (m -ᶠ p) m) (add-fits binary64 m p)
+          (choose_fits (lt (b +ᶠ eff_zero) m) (m -ᶠ p) m (sub-fits binary64 m p) moved_fits)
+
+    far_fits : T (fits binary64 far)
+    far_fits =
+        let m = stepped a b p w in
+        choose_fits (skipped t w m) m (replaced t w m) stepped_fits
+          (choose_fits (lt eff_zero (abs_float (m -ᶠ placed t w m))) (placed t w m) m (mul_add-fits binary64 (to_whole ties_away ((m -ᶠ w) /ᶠ t)) t w) stepped_fits)
+
+    settled_fits : (m : Float) → T (fits binary64 m) → T (fits binary64 (settled a b t w m))
+    settled_fits m M =
+        choose_fits (is_outside a b m) (residue a b t w) m
+          (choose_fits (eq (past a t w) zero) (cond last b a) (cond (lies_in a b r) r (clamped x a b)) (choose_fits last b a B A)
+            (choose_fits (lies_in a b r) r (clamped x a b) (rem-fits binary64 w t W)
+              (choose_fits (lt x a) a (cond (lt b x) b x) A (choose_fits (lt b x) b x B (add-fits binary64 a (past a t w))))))
+          M
+      where
+        last : Bool
+        last = lt (lost a t w) zero || (eq (lost a t w) zero && lt b w)
+
+        r : Float
+        r = rem binary64 w t
+
+        x : Float
+        x = a +ᶠ past a t w
+
+-- A double is not below itself less 1e-12, and not above itself plus 1e-12.
+no_lower : (x : Float) → T (fits binary64 x) → lt x (x -ᶠ eff_zero) ≡ false
+no_lower (fin s m e) held = let down_ = sub_down (fin s m e) eff_zero (tt, held) tt in grind_qf only down_
+no_lower (inf _) _ = grind_qf
+no_lower (nan _ _ _) _ = grind_qf
+
+no_upper : (x : Float) → T (fits binary64 x) → lt (x +ᶠ eff_zero) x ≡ false
+no_upper (fin s m e) held = let up_ = add_up (fin s m e) eff_zero (tt, held) tt in grind_qf only up_
+no_upper (inf _) _ = grind_qf
+no_upper (nan _ _ _) _ = grind_qf
+
+not_less : (x y : Float) → T (le x y) → lt y x ≡ false
+not_less x y up = grind_qf only up
+
+half_is : val half ≡ 1 // 2
+unfolding val computes
+half_is = refl
+
+zero_good : Good zero
+unfolding fits
+zero_good = (tt, tt)
+
+-- Two finite ends in order are an interval.
+piece_is : (x y : Float) → IsFinite x → IsFinite y → le x y ≡ true → piece x y ≡ Some (interval x y ∷ [])
+piece_is x y X Y up = rw (finite_is x X, finite_is y Y, above_not x y up) refl
+
+small_unit : 𝟘 ≤ 1 // (2 ^ 60)
+small_unit = unfold computes in tt
+
+T_is : {c : Bool} → c ≡ true → T c
+T_is is = grind_qf only is
+
+small_tiny : tiny ≤ 1 // (2 ^ 80)
+small_tiny = unfold computes in tt
+
+-- ---- The answer
+
+-- One interval of the answer holds `v`.
+abbrev pub InOne : List Extent1d → Float → Type 0
+InOne [] _ = ⊥
+InOne (e ∷ rest) v = Holds e v ⊎ InOne rest v
+
+-- The place of the seam: where the lower end of `b` is in the period that starts at `a.min`.
+abbrev pub seam_at : (a b : Extent1d) → Float → Float
+seam_at a b p = (places a b (turning a p) (abs_float p)).0
+
+-- The two parts of `a`, with the cut at `c`.
+abbrev pub cut_at : Extent1d → Float → List Extent1d
+cut_at a c = interval a.min c ∷ interval c a.max ∷ []
+
+-- The answer is all of `a`, or for `Split` it is `a` in two parts, with the cut at the seam. The cut is more than 1e-12 inside.
+abbrev pub AllOf : (a b : Extent1d) → Float → AtSeam → Type 0
+AllOf a b p AtSeam.Join = common_periodic a b p AtSeam.Join ≡ Some (a ∷ [])
+AllOf a b p AtSeam.Split =
+    (common_periodic a b p AtSeam.Split ≡ Some (a ∷ []))
+    ⊎ ((contains a (seam_at a b p) (neg_float eff_zero) ≡ true) × Holds a (seam_at a b p)
+      × (common_periodic a b p AtSeam.Split ≡ Some (cut_at a (seam_at a b p))))
+
+-- The code uses the size of the period, and the size is above 1e-12.
+abbrev pub Turning : Extent1d → Float → Type 0
+Turning a p = (val eff_zero < val (abs_float p)) × (turning a p ≡ abs_float p)
+
+-- With one place for the two ends of a closed `b`, the code splits at that place.
+full_by : (a b : Extent1d) (q x end : Float) → T (fits binary64 x) → closed b q ≡ true → (seam : AtSeam) → pieces a b q x x end seam ≡ full a x x seam
+full_by a b q x end X is seam = rw (no_lower x X, no_upper x X, is) refl
+
+mod _ (a b : Extent1d) (p : Float) (A : Valid a) (D_a : Doubles a) (B : Valid b) (D_b : Doubles b) (P : Good p) (nonzero : eq p zero ≡ false)
+    (long : AsLong b (abs_float p)) (small : Known b (abs_float p)) where
+  abbrev t : Float
+  t = abs_float p
+
+  size : Good t × (val t ≡ abs (val p))
+  size = size_good p P
+
+  t_up : 𝟘 ≤ val t
+  t_up = lin (size.1 & Ord.abs_nonneg ℚ_algebra (val p)) (reify atom) unfold follows in tt
+
+  covered : covers b t ≡ true
+  covered = long_covers b t B D_b size.0 t_up long small
+
+  number : finite p ≡ true
+  number = finite_is p P.0
+
+  -- If the code does not call `b` closed, the answer is all of `a`, for each seam. The period can be small, and `turning` can lose it.
+  pub all_not_closed : closed b t ≡ false → (seam : AtSeam) → common_periodic a b p seam ≡ Some (a ∷ [])
+  all_not_closed open_ seam = rw (number, nonzero) (rw covered (rw open_ refl))
+
+  -- `b` is closed. Then it is one turn, and its two ends have one place.
+  mod _ (one : closed b t ≡ true) (T_p : Turning a p) where
+    long_float : T (le t (b.max -ᶠ b.min))
+    long_float = made_above t _ _ size.0 (sub_made binary64 b.max b.min B.1 B.0) long
+
+    half_value : val half ≡ 1 // 2
+    half_value = half_is
+
+    half_made : Made binary64 (half *ᶠ t) (val half * val t)
+    half_made = mul_made binary64 half t tt size.0.0
+
+    half_under : T (le (half *ᶠ t) t)
+    half_under = made_under t _ _ size.0 half_made (lin (ap (λ x. x * val t) half_value & t_up) (reify atom) unfold follows in tt)
+
+    half_over : T (le zero (half *ᶠ t))
+    half_over = made_above zero _ _ zero_good half_made (lin (ap (λ x. x * val t) half_value & t_up & val-zero false (pos 0)) (reify atom) unfold follows in tt)
+
+    half_finite : IsFinite (half *ᶠ t)
+    half_finite = between_finite zero t _ tt size.0.0 (yes _ half_over) (yes _ half_under)
+
+    half_less : T (lt (half *ᶠ t) t)
+    half_less =
+        (lt_iff _ t half_finite size.0.0).1
+          (lin ((near_up (val half * val t) (lin (ap (λ x. x * val t) half_value & t_up) (reify atom) unfold follows in tt)).1 & made_is _ _ half_made half_finite
+            & ap (λ x. x * val t) half_value & T_p.0 & eff_least & t_up & small_tiny) (reify atom) unfold follows in tt)
+
+    is_turn : one_turn b t ≡ true
+    is_turn =
+        let above : lt eff_zero t ≡ true = yes _ ((lt_iff eff_zero t tt size.0.0).1 T_p.0) in
+        let over : lt (half *ᶠ t) (b.max -ᶠ b.min) ≡ true = yes _ (lt_of_lt_of_le (half *ᶠ t) t (b.max -ᶠ b.min) half_less long_float) in
+        rw one (rw (above, over) refl)
+
+    abbrev c : Float
+    c = seam_at a b p
+
+    c_fits : T (fits binary64 c)
+    c_fits = wrapped_fits _ _ t b.min (ends_fit (lt (a.min +ᶠ turning a p) a.min)).0 (ends_fit (lt (a.min +ᶠ turning a p) a.min)).1 D_b.0
+      where
+        ends_fit : (k : Bool) → let ends = cond {A = Float × Float} k (a.min +ᶠ turning a p, a.min) (a.min, a.min +ᶠ turning a p) in
+            T (fits binary64 ends.0) × T (fits binary64 ends.1)
+        ends_fit true = (add-fits binary64 a.min (turning a p), D_a.0)
+        ends_fit false = (D_a.0, add-fits binary64 a.min (turning a p))
+
+    -- The two ends of `b` have the place `c`, and the code splits at it.
+    by_full : (seam : AtSeam) → is_longer a t ≡ false → common_periodic a b p seam ≡ full a c c seam
+    by_full seam short =
+        let not_all : gives_all a b t ≡ false = rw (is_turn, short) (rw covered (rw one refl)) in
+        let both_c : places a b (turning a p) t ≡ (c, c) = rw is_turn refl in
+        let end = cond (is_longer a t) (c +ᶠ t) a.max in
+        let first : common_periodic a b p seam ≡ from_places a b (turning a p) t (places a b (turning a p) t) seam = rw (number, nonzero, not_all) refl in
+        first ∙ ap (λ at. from_places a b (turning a p) t at seam) both_c
+          ∙ full_by a b (turning a p) c end c_fits (subst⁻¹ (λ q. closed b q ≡ true) T_p.1 one) seam
+
+    -- The cut is in the interval.
+    cut_held : contains a c (neg_float eff_zero) ≡ true → Holds a c
+    cut_held inside =
+        let (low, high) = both _ _ inside in
+        ( yes _ (le_trans a.min (a.min -ᶠ neg_float eff_zero) c
+            (made_above a.min _ _ (A.0, D_a.0) (sub_made binary64 a.min (neg_float eff_zero) A.0 tt) (lin ((less_good eff_zero eff_good).1 & eff_least & small_unit) (reify atom) unfold follows in tt))
+            (T_is low))
+        , yes _ (le_trans c (a.max +ᶠ neg_float eff_zero) a.max (T_is high)
+            (made_under a.max _ _ (A.1, D_a.1) (add_made binary64 a.max (neg_float eff_zero) A.1 tt) (lin ((less_good eff_zero eff_good).1 & eff_least & small_unit) (reify atom) unfold follows in tt))) )
+
+    pub all_closed : (seam : AtSeam) → AllOf a b p seam
+    all_closed seam = by_length seam (is_longer a t) refl
+      where
+        at_once : is_longer a t ≡ true → (seam : AtSeam) → common_periodic a b p seam ≡ Some (a ∷ [])
+        at_once is seam = rw (number, nonzero) (rw (is_turn, is) (rw covered (rw one refl)))
+
+        by_length : (seam : AtSeam) (k : Bool) → is_longer a t ≡ k → AllOf a b p seam
+        by_length AtSeam.Join true is = at_once is AtSeam.Join
+        by_length AtSeam.Split true is = inl (at_once is AtSeam.Split)
+        by_length AtSeam.Join false is = by_full AtSeam.Join is
+        by_length AtSeam.Split false is = by_cut (contains a c (neg_float eff_zero)) refl
+          where
+            by_cut : (k : Bool) → contains a c (neg_float eff_zero) ≡ k → AllOf a b p AtSeam.Split
+            by_cut false out = inl (by_full AtSeam.Split is ∙ rw out refl)
+            by_cut true inside =
+                let held = cut_held inside in
+                let C = between_finite a.min a.max c A.0 A.1 held.0 held.1 in
+                inr (inside, held, by_full AtSeam.Split is ∙ rw (inside, piece_is a.min c A.0 C held.0, piece_is c a.max C A.1 held.1) refl)
+
+-- ---- Each value of `a` is in the answer
+
+-- What the answer needs, if the code calls `b` closed.
+abbrev pub Settled : (a b : Extent1d) → Float → Type 0
+Settled a b p = (closed b (abs_float p) ≡ false) ⊎ Turning a p
+
+abbrev pub HoldsAll : (a b : Extent1d) → Float → AtSeam → Type 0
+HoldsAll a b p seam = (found : List Extent1d) × (common_periodic a b p seam ≡ Some found) × ((v : Float) → Holds a v → InOne found v)
+
+-- Two numbers are in order one way or the other.
+one_way : (x y : Float) → NotNan x → NotNan y → (le x y ≡ true) ⊎ (le y x ≡ true)
+one_way x y X Y = by_test (lt x y) refl
+  where
+    by_test : (k : Bool) → lt x y ≡ k → (le x y ≡ true) ⊎ (le y x ≡ true)
+    by_test true is = inl (yes _ (lt_le x y (T_is is)))
+    by_test false is = inr (yes _ (le_of_not-lt x y X Y (grind_qf only is)))
+
+cut_holds : (a : Extent1d) (c : Float) → IsFinite c → (v : Float) → Holds a v → InOne (cut_at a c) v
+cut_holds a c C v (low, high) = elim (one_way v c (right_number a.min v (T_is low)) (finite_number c C)) [
+    | inl under ↦ inl (low, under)
+    | inr over ↦ inr (inl (over, high))
+  ]
+  where
+    right_number : (x y : Float) → T (le x y) → NotNan y
+    right_number _ _ passes = grind_qf
+
+-- `intersect_periodic` for a second interval that is as long as the period, or longer: the answer covers all of `a`.
+pub covers_all : (a b : Extent1d) (p : Float) → Valid a → Doubles a → Valid b → Doubles b → Good p → eq p zero ≡ false
+    → AsLong b (abs_float p) → Known b (abs_float p) → Settled a b p → (seam : AtSeam) → HoldsAll a b p seam
+covers_all a b p A D_a B D_b P nonzero long small settled_ seam = by_kind settled_
+  where
+    whole : common_periodic a b p seam ≡ Some (a ∷ []) → HoldsAll a b p seam
+    whole is = (a ∷ [], is, λ v held. inl held)
+
+    by_seam : (s : AtSeam) → AllOf a b p s → HoldsAll a b p s
+    by_seam AtSeam.Join is = (a ∷ [], is, λ v held. inl held)
+    by_seam AtSeam.Split (inl is) = (a ∷ [], is, λ v held. inl held)
+    by_seam AtSeam.Split (inr (_, held, is)) =
+        (cut_at a (seam_at a b p), is, cut_holds a (seam_at a b p) (between_finite a.min a.max _ A.0 A.1 held.0 held.1))
+
+    by_kind : Settled a b p → HoldsAll a b p seam
+    by_kind (inl open_) = whole (all_not_closed a b p A D_a B D_b P nonzero long small open_ seam)
+    by_kind (inr T_p) = by_test (closed b (abs_float p)) refl
+      where
+        by_test : (k : Bool) → closed b (abs_float p) ≡ k → HoldsAll a b p seam
+        by_test false open_ = whole (all_not_closed a b p A D_a B D_b P nonzero long small open_ seam)
+        by_test true one = by_seam seam (all_closed a b p A D_a B D_b P nonzero long small one T_p seam)
+
+not_up : (n : ℕ) (k : ℤ) → val (fin true n k) ≤ 𝟘
+unfolding val
+not_up n k = lin (//_nonneg (N.◌*◌ n (up k)) (down k)) (reify atom) unfold follows in tt
+
+-- `turning` gives the size of each period above 0, also where the start of `a` does not move by it.
+pub turning_up : (a : Extent1d) (p : Float) → IsFinite p → 𝟘 < val p → turning a p ≡ abs_float p
+turning_up a p P up =
+    let same_ : abs_float p ≡ p = by_sign p P up in
+    let width = (a.min +ᶠ abs_float p) -ᶠ a.min in
+    by_test (lt eff_zero (abs_float p) && (lt eff_zero width && finite width)) same_
+  where
+    by_test : (k : Bool) → abs_float p ≡ p → cond k (abs_float p) p ≡ abs_float p
+    by_test true _ = refl
+    by_test false is = sym is
+
+    by_sign : (x : Float) → IsFinite x → 𝟘 < val x → abs_float x ≡ x
+    by_sign (fin false _ _) _ _ = refl
+    by_sign (fin true m e) _ above = absurd (above (not_up m e))
+    by_sign (inf _) never _ = absurd never
+    by_sign (nan _ _ _) never _ = absurd never
+
+-- ---- Examples
+
+abbrev span : (min max : Float) → Extent1d
+span min max = interval min max
+
+-- The conditions of `covers_all`
+abbrev Laws : (a b : Extent1d) → Float → Type 0
+Laws a b p = Valid a × Doubles a × Valid b × Doubles b × Good p × (eq p zero ≡ false) × AsLong b (abs_float p) × Moderate b
+
+-- The conditions are possible. `a` is [0, 1].
+--   [0, 8] and the period 1: `b` is not closed.
+--   [1/4, 5/4] and the period 1 or -1: `b` is closed. `Join` gives [0, 1], and `Split` gives [0, 1/4] and [1/4, 1].
+pub covers_examples :
+    let a = span (lit 0) (lit 0x3FF0000000000000) in
+    let long_ = span (lit 0) (lit 0x4020000000000000) in
+    let turn = span (lit 0x3FD0000000000000) (lit 0x3FF4000000000000) in
+    let one_ = (lit 0x3FF0000000000000) in
+    let back = (lit 0xBFF0000000000000) in
+    let two_parts = Some (span (lit 0) (lit 0x3FD0000000000000) ∷ span (lit 0x3FD0000000000000) (lit 0x3FF0000000000000) ∷ []) in
+    (Laws a long_ one_ × (closed long_ (abs_float one_) ≡ false) × (common_periodic a long_ one_ AtSeam.Split ≡ Some (a ∷ [])))
+    × (Laws a turn one_ × Turning a one_ × (closed turn (abs_float one_) ≡ true)
+      × (common_periodic a turn one_ AtSeam.Join ≡ Some (a ∷ [])) × (common_periodic a turn one_ AtSeam.Split ≡ two_parts))
+    × (Laws a turn back × Turning a back × (common_periodic a turn back AtSeam.Join ≡ Some (a ∷ [])) × (common_periodic a turn back AtSeam.Split ≡ two_parts))
+unfolding val fits
+covers_examples =
+    ( (((tt, tt, refl), (tt, tt), (tt, tt, refl), (tt, tt), (tt, tt), refl, unfold computes in tt, (unfold computes in tt, unfold computes in tt)), refl, refl)
+    , (((tt, tt, refl), (tt, tt), (tt, tt, refl), (tt, tt), (tt, tt), refl, unfold computes in tt, (unfold computes in tt, unfold computes in tt)), ((λ back. unfold computes in back), refl), refl, refl, refl)
+    , (((tt, tt, refl), (tt, tt), (tt, tt, refl), (tt, tt), (tt, tt), refl, unfold computes in tt, (unfold computes in tt, unfold computes in tt)), ((λ back. unfold computes in back), refl), refl, refl) )
+
+-- Without `AsLong` the law is false: [0, 1], [0, 1/2] and the period 1 give [0, 1/2].
+pub length_necessary : common_periodic (span (lit 0) (lit 0x3FF0000000000000)) (span (lit 0) (lit 0x3FE0000000000000)) (lit 0x3FF0000000000000) AtSeam.Join ≡ Some (span (lit 0) (lit 0x3FE0000000000000) ∷ [])
+length_necessary = refl
+
+-- A period of 1e-12 is not above the zero of the code, and `Turning` is necessary: [0, 1], and [0, 2e-12], which is two periods long. The code
+-- calls it closed, and the answer is only [0, 2e-12].
+pub small_period :
+    let a = span (lit 0) (lit 0x3FF0000000000000) in
+    let b = span (lit 0) (lit 0x3D819799812DEA11) in
+    let p = (lit 0x3D719799812DEA11) in
+    Laws a b p × (turning a p ≡ abs_float p) × (closed b (abs_float p) ≡ true) × (common_periodic a b p AtSeam.Join ≡ Some (b ∷ []))
+unfolding val fits
+small_period = (((tt, tt, refl), (tt, tt), (tt, tt, refl), (tt, tt), (tt, tt), refl, unfold computes in tt, (unfold computes in tt, unfold computes in tt)), refl, refl, refl)
+
+-- A period below 0 that does not move the start of `a` is not turned, and `Turning` is necessary: [1e20, 1e20], [0, 1] and the period -1.
+-- The code gives [0, 0], which is not in `a`. For the period 1 it gives `a`.
+pub lost_period :
+    let a = span (lit 0x4415AF1D78B58C40) (lit 0x4415AF1D78B58C40) in
+    let b = span (lit 0) (lit 0x3FF0000000000000) in
+    let p = (lit 0xBFF0000000000000) in
+    Laws a b p × (val eff_zero < val (abs_float p)) × (turning a p ≡ p) × (closed b (abs_float p) ≡ true)
+    × (common_periodic a b p AtSeam.Join ≡ Some (span (lit 0) (lit 0) ∷ []))
+    × (common_periodic a b (abs_float p) AtSeam.Join ≡ Some (a ∷ []))
+unfolding val fits
+lost_period = (((tt, tt, refl), (tt, tt), (tt, tt, refl), (tt, tt), (tt, tt), refl, unfold computes in tt, (unfold computes in tt, unfold computes in tt)), (λ back. unfold computes in back), refl, refl, refl, refl)
