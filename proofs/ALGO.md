@@ -173,12 +173,12 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-28, all 80 units agree with the text of the first
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-29, all 80 units agree with the text of the first
 paragraph, and the command with `--part algo` ends with exit code 0.
 
-The units have 2345 functions whose text the program accepts, and 24 functions in `different`. A function
+The units have 2374 functions whose text the program accepts, and 26 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
-these functions have the same text, but they call a function of `different`. The crates with the most of them are `arcs2d` and `mass_sum` (4 each). `cdt` has two: `refine_kept` and `refine_kept_observing`.
+these functions have the same text, but they call a function of `different`. The crates with the most of them are `mass_sum` (6) and `arcs2d` (4). `compare_mass.py` compares the text of the six of `mass_sum`. `cdt` has two: `refine_kept` and `refine_kept_observing`.
 
 In five functions of `affine`, Rust adds the exponents of the type `Wide` with `+`, and Rattle has `wrapping_add` or `wrapping_sub`. The two texts are the
 same only if no sum overflows. A law in `affine/specs/WideSums.antt` proves this for each sum that `Affine::inverse` makes. The same is true
