@@ -1,13 +1,13 @@
 # Proofs for the rest of `scx-num`: state
 
-Count on SCX `9628029190` with the open changes of draft SCX PR #877, without `fmath` and without tests: 1313 functions. 1293 have a proved copy. The other 20 only
+Count on SCX `9628029190` with the changes that `ALGO.md` names (draft SCX PR #877 and `Expansion::pow2`), without `fmath` and without tests: 1313 functions. 1293 have a proved copy. The other 20 only
 write the text of an error or a debug value. Each function with another behaviour thus has a proof. "Open parts" names what the proofs do not say.
 
 `compare.py` compares the text of 1280 of the 1293. The text of 13 was compared by reading only: 10 are in `different` of a `unit.py`. The other three are methods of a helper trait
 here, because only the crate of a type can have its functions: `Affine::turned_about_line` and `Affine::eased_towards` (trait `Motions`, crate `motion3`), and `Resolution::contact`
 (trait `Contacts`, crate `tolerances`).
 
-SCX `main` without #877 has 1324 functions. There, `predicates.rs` has another text: 18 of its functions have no proof, and `orient2d`, `incircle`, `orient3d` and
+SCX `main` without these changes has 1324 functions. There, `predicates.rs` has another text: 18 of its functions have no proof, and `orient2d`, `incircle`, `orient3d` and
 `Expansion::pow2` have another body. The proofs of `predicates`, `exact_signs` and `expansion` are for the text of `ALGO.md`.
 
 "The text agrees" means that `python3 proofs/compare.py --scx DIR --part algo` finds no difference. `ALGO.md` says which Rust text `DIR` has. A crate can have
