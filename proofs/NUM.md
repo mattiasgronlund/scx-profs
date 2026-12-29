@@ -1,13 +1,14 @@
 # Proofs for the rest of `scx-num`: state
 
-Count on SCX `9628029190` with the changes that `ALGO.md` names (draft SCX PR #877 and `Expansion::pow2`), without `fmath` and without tests: 1313 functions. 1293 have a proved copy. The other 20 only
-write the text of an error or a debug value. Each function with another behaviour thus has a proof. "Open parts" names what the proofs do not say.
+Count on SCX `3a4131628f` with the changes that `ALGO.md` names (draft SCX PR #877 and `Expansion::pow2`), without `fmath` and without tests: 1312 functions. 1292 have a proved copy. 17 only
+write the text of an error or a debug value. The last three are new on `main` and have no proof: `Recorded::certified`, `Inward::sign` and `Inward::flipped`. "Open parts" names what
+the proofs do not say.
 
-`compare.py` compares the text of 1280 of the 1293. The text of 13 was compared by reading only: 10 are in `different` of a `unit.py`. The other three are methods of a helper trait
+`compare.py` compares the text of 1279 of the 1292. The text of 13 was compared by reading only: 10 are in `different` of a `unit.py`. The other three are methods of a helper trait
 here, because only the crate of a type can have its functions: `Affine::turned_about_line` and `Affine::eased_towards` (trait `Motions`, crate `motion3`), and `Resolution::contact`
 (trait `Contacts`, crate `tolerances`).
 
-SCX `main` without these changes has 1324 functions. There, `predicates.rs` has another text: 18 of its functions have no proof, and `orient2d`, `incircle`, `orient3d` and
+SCX `main` without these changes has 1323 functions. There, `predicates.rs` has another text: 18 of its functions have no proof, and `orient2d`, `incircle`, `orient3d` and
 `Expansion::pow2` have another body. The proofs of `predicates`, `exact_signs` and `expansion` are for the text of `ALGO.md`.
 
 "The text agrees" means that `python3 proofs/compare.py --scx DIR --part algo` finds no difference. `ALGO.md` says which Rust text `DIR` has. A crate can have
@@ -20,7 +21,7 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 | `rational.rs` | 54 | 642 | proved; the text agrees |
 | `units.rs` | 22 | 69 | proved; the text agrees |
 | `invert.rs` | 4 | 16 | proved; the text agrees |
-| `cert.rs` | 31 | 113 | proved; the text agrees |
+| `cert.rs` | 32 | 124 | proved, without the new `Recorded::certified`; the text of the others agrees |
 | `cert/owed.rs` | 0 | 0 | proved; the text agrees |
 | `cert/debts.rs` | 13 | 87 | proved; the text agrees |
 | `cert/fork.rs` | 37 | 253 | proved; the text agrees |
@@ -45,7 +46,7 @@ The numbers are code lines in function bodies, without comments and tests. `ALGO
 | `union_find.rs` (now in `scx-base`) | 2 | 18 | proved; the text agrees |
 | `matrix.rs` | 33 | 799 | proved; for `sv_decompose` the promise on the product `U W V^T` is only for exact numbers (`factors_law`); the text agrees |
 
-The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
+The crates `tolerances` (`tol.rs`) and `errors` (`error.rs`, and `error.rs` of `scx-base` with `ErrorKind`) are complete but for the texts for people. `sin_cos_terms`, `exact_product` and
 `less_product` are proved in the crates `fmath_terms` and `eft_products`, and `round_or` and `unit2` in `fmath_unit`. `Rigid2::onto` uses `fmath_unit`.
 
 SCX #950 and #970 are on `main`, and the proofs here have their texts: `Affine::inverse` with the type `Wide`, `own_direction`, `square_range`,
