@@ -1,12 +1,12 @@
 # Proofs of `scx-algo`: state
 
-The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` and `crates/scx-base` that it calls. The Rust text is that of the branch `algo-landed7`
-of SCX, which is not public. It contains the public `main` up to `cabbc1efc0`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
+The subject is `crates/scx-algo` of SCX, and the parts of `crates/scx-num` and `crates/scx-base` that it calls. The Rust text is that of the branch `algo-landed8`
+of SCX, which is not public. It contains the public `main` up to `9628029190`. It changes these files, and the changes are only faster code, but for `expansion.rs`:
 
 - `scx-algo`: `bernstein.rs`, `box_tree.rs` and `cdt.rs`.
 - `scx-num`: `predicates.rs` (SCX PR #877, a draft, has this text), and `Expansion::pow2` in `expansion.rs`, which has an assert and a wrapping addition.
 
-All other files of the three crates have the text of `cabbc1efc0`.
+All other files of the three crates have the text of `9628029190`.
 
 The comparison agrees with this text for each unit. The last part of this file says what this means, and which functions the program does not accept.
 
@@ -173,10 +173,10 @@ A proof does not say all about the Rust code:
 
 ## Comparison of the texts
 
-Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-29, all 80 units agree with the text of the first
+Each crate has a unit, and the rules of `compare.py` connect the two texts. On 2026-12-29, all 85 units agree with the text of the first
 paragraph, and the command with `--part algo` ends with exit code 0.
 
-The units have 2374 functions whose text the program accepts, and 26 functions in `different`. A function
+The units have 2435 functions whose text the program accepts, and 26 functions in `different`. A function
 in `different` has a proof, but the program does not accept its text: its unit gives the reason, and `Not proved` in the output names it. Many of
 these functions have the same text, but they call a function of `different`. The crates with the most of them are `mass_sum` (6) and `arcs2d` (4). `compare_mass.py` compares the text of the six of `mass_sum`. `cdt` has two: `refine_kept` and `refine_kept_observing`.
 
