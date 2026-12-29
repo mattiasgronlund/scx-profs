@@ -108,6 +108,10 @@ UNIT = Unit(
         ("polyline_rt", "simplify_indices"): "polyline",
         ("polyline_rt", "simplify"): "polyline",
         ("footprint_rt", "path_runs_inside"): "footprint",
+        ("footprint_rt", "runs_inside"): "footprint",
+        ("footprint_rt", "reaches"): "footprint",
+        ("footprint_rt", "apart"): "footprint",
+        ("footprint_rt", "push_cut"): "footprint",
         ("segment_band_rt", "contact"): "segment_band",
     },
     imports={
@@ -145,7 +149,7 @@ UNIT = Unit(
         ("footprint_rt", "RUN_CLEARANCE_FLOOR"): "footprint",
     },
     types={("footprint_rt", "Region"): "footprint"},
-    partial=(("footprint_rt", "path_runs_inside"), ("polyline_rt", "simplify")),
+    partial=(("footprint_rt", "path_runs_inside"), ("footprint_rt", "runs_inside"), ("polyline_rt", "simplify")),
     enums={("plane_rt", "PlanesIntersection"): "plane"},
     known={"num_line": {"HALF_PI": "crate::math"}},
     heads={

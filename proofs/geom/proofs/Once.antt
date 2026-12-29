@@ -1,4 +1,6 @@
--- `RunsInside` has one answer for each path. So `runs` tells when `path_runs_inside` gives `true`, and when it gives `false`.
+-- `RunsInside` has one answer for each path. So `runs` tells when `runs_inside` gives `true`, and when it gives `false`.
+-- `RunsInsideAny`, the promise of `path_runs_inside`, also has one answer. An answer `true` for all regions together stays, and a
+-- region that gives `true` alone is sufficient.
 from Prim.Native.Nat use suc, zero as nothing, ℕ, ◌%◌, ◌/◌ as ◌part◌, ◌<◌
 from Rattle.core.specs.Lemmas.Lists use moves_to
 from Rattle.core.specs.Numbers.Elementary use Nearest64, Outcome, a_nan, exactly, near
@@ -9,8 +11,9 @@ from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.core.specs.Traits.Cmp use Greater, IsSorted
 from Rattle.core.specs.Traits.Iterator.Drained use kept
 from Rattle.geom.specs use
-    Adds, Along, Crosses, Edge, Finishes, Free, IsClear, IsClosed, IsCuts, IsDeep, IsLeast, IsShallow, Reads, RunCrosses, RunsInside,
-    Stretch, Traces, crossed_at, first_outside, halved, inside, least_clearance, middle, on_piece, order_of, region_edges, spread
+    Adds, Along, Crosses, Edge, Finishes, Free, IsClear, IsClosed, IsCuts, IsDeep, IsLeast, IsShallow, Reads, RunCrosses, RunsInside, RunsInsideAny, RunsInsideOne,
+    Stretch, Traces, crossed_at, first_outside, halved, in_region, inside, least_clearance, middle, on_piece, order_of, reaches, region_edges, spread
+from Rattle.geom.crate.proofs.Apart use across, east, west, west_reached
 from Rattle.geom.specs.Polygon use two
 from Rattle.geom.specs.Polyline use infinity
 from Rattle.vectors.specs use dot2, gap2, length_squared2, one, zero
@@ -388,13 +391,42 @@ mod _ (regions : Regions) (margin : Float) where
 
   -- ---- The answer `true`
 
-  deep_inside : (p : Point2 Float) (v : Vec2 Float) (Next : List Stretch → Type 0)
-      → ((all : List Stretch) → Next all → (m : Point2 Float) × (inside regions m ≡ true))
-      → (ts : List Float) (pieces : List Stretch) → Along regions margin p v true Next ts pieces → (m : Point2 Float) × (inside regions m ≡ true)
-  deep_inside p v Next then [] pieces h = then pieces h
-  deep_inside p v Next then (t0 ∷ []) pieces h = then pieces h
-  deep_inside p v Next then (t0 ∷ t1 ∷ ts) pieces (inl ((held, _, _, _), _)) = (_, held)
-  deep_inside p v Next then (t0 ∷ t1 ∷ ts) pieces (inr (_, h)) = deep_inside p v Next then (t1 ∷ ts) _ h
+  -- Why the answer is `true`: a point is deep, or a run crosses.
+  abbrev pub Reason : Type 0
+  Reason = ((m : Point2 Float) × IsDeep regions margin m) ⊎ ((run : List Edge) × RunCrosses regions run true)
+
+  deep_reason : (p : Point2 Float) (v : Vec2 Float) (Next : List Stretch → Type 0) → ((all : List Stretch) → Next all → Reason)
+      → (ts : List Float) (pieces : List Stretch) → Along regions margin p v true Next ts pieces → Reason
+  deep_reason p v Next then [] pieces h = then pieces h
+  deep_reason p v Next then (t0 ∷ []) pieces h = then pieces h
+  deep_reason p v Next then (t0 ∷ t1 ∷ ts) pieces (inl (deep, _)) = inl (_, deep)
+  deep_reason p v Next then (t0 ∷ t1 ∷ ts) pieces (inr (_, h)) = deep_reason p v Next then (t1 ∷ ts) _ h
+
+  reading_reason : (closed : Bool) (pieces : List Stretch) (run : List Edge) (crossed : Bool)
+      → Reads regions closed pieces run crossed true → Reason
+  reading_reason closed [] run crossed (inl (_, h)) = inr (run, h)
+  reading_reason closed [] run crossed (inr (_, h)) = absurd (true≢false h)
+  reading_reason closed ((a, b, true) ∷ pieces) run crossed h = reading_reason closed pieces (run ++ (a, b) ∷ []) crossed h
+  reading_reason closed ((a, b, false) ∷ pieces) run crossed (inl (_, h, _)) = inr (run, h)
+  reading_reason closed ((a, b, false) ∷ pieces) run crossed (inr (_, h)) = reading_reason closed pieces [] true h
+
+  finish_reason : (path : List (Point2 Float)) (pieces : List Stretch) → Finishes regions margin path pieces true → Reason
+  finish_reason path pieces (_, _, inl (_, h)) = reading_reason false pieces [] false h
+  finish_reason path pieces (_, _, inr (_, inl (_, h))) = absurd (true≢false h)
+  finish_reason path pieces (_, _, inr (_, inr (i, _, h))) = reading_reason true (drop i pieces ++ take i pieces) [] true h
+
+  trace_reason : (path left : List (Point2 Float)) (pieces : List Stretch) → Traces regions margin path left pieces true → Reason
+  trace_reason path [] pieces h = finish_reason path pieces h
+  trace_reason path (p ∷ []) pieces h = finish_reason path pieces h
+  trace_reason path (p ∷ q ∷ left) pieces (ts, _, h) =
+      deep_reason p (gap2 q p) (λ all. Traces regions margin path (q ∷ left) all true) (λ all h. trace_reason path (q ∷ left) all h) ts pieces h
+
+  -- When the answer is `true`, a point is deep, or a run crosses.
+  pub some_reason : (path : List (Point2 Float)) → RunsInside path regions margin true → Reason
+  some_reason [] h = trace_reason [] [] [] h
+  some_reason (q ∷ []) (inl (deep, _)) = inl (q, deep)
+  some_reason (q ∷ []) (inr (_, h)) = absurd (true≢false h)
+  some_reason (p ∷ q ∷ path) h = trace_reason (p ∷ q ∷ path) (p ∷ q ∷ path) [] h
 
   crossing_inside : (bound left : Float) (run : List Edge)
       → Crosses (λ m r. r ≡ inside regions m) (IsClear regions) bound left run true → (m : Point2 Float) × (inside regions m ≡ true)
@@ -403,30 +435,119 @@ mod _ (regions : Regions) (margin : Float) where
   crossing_inside bound left (e ∷ run) (s, _, inl (_, inr (h, _, _, _))) = (_, sym h)
   crossing_inside bound left (e ∷ run) (s, _, inr (_, h)) = crossing_inside bound (left - s) run h
 
-  reading_inside : (closed : Bool) (pieces : List Stretch) (run : List Edge) (crossed : Bool)
-      → Reads regions closed pieces run crossed true → (m : Point2 Float) × (inside regions m ≡ true)
-  reading_inside closed [] run crossed (inl (_, (l, _, h))) = crossing_inside (least_clearance l) (halved l) run h
-  reading_inside closed [] run crossed (inr (_, h)) = absurd (true≢false h)
-  reading_inside closed ((a, b, true) ∷ pieces) run crossed h = reading_inside closed pieces (run ++ (a, b) ∷ []) crossed h
-  reading_inside closed ((a, b, false) ∷ pieces) run crossed (inl (_, (l, _, h), _)) = crossing_inside (least_clearance l) (halved l) run h
-  reading_inside closed ((a, b, false) ∷ pieces) run crossed (inr (_, h)) = reading_inside closed pieces [] true h
-
-  finish_inside : (path : List (Point2 Float)) (pieces : List Stretch) → Finishes regions margin path pieces true
-      → (m : Point2 Float) × (inside regions m ≡ true)
-  finish_inside path pieces (_, _, inl (_, h)) = reading_inside false pieces [] false h
-  finish_inside path pieces (_, _, inr (_, inl (_, h))) = absurd (true≢false h)
-  finish_inside path pieces (_, _, inr (_, inr (i, _, h))) = reading_inside true (drop i pieces ++ take i pieces) [] true h
-
-  trace_inside : (path left : List (Point2 Float)) (pieces : List Stretch) → Traces regions margin path left pieces true
-      → (m : Point2 Float) × (inside regions m ≡ true)
-  trace_inside path [] pieces h = finish_inside path pieces h
-  trace_inside path (p ∷ []) pieces h = finish_inside path pieces h
-  trace_inside path (p ∷ q ∷ left) pieces (ts, _, h) =
-      deep_inside p (gap2 q p) (λ all. Traces regions margin path (q ∷ left) all true) (λ all h. trace_inside path (q ∷ left) all h) ts pieces h
+  reason_inside : Reason → (m : Point2 Float) × (inside regions m ≡ true)
+  reason_inside (inl (m, (held, _, _, _))) = (m, held)
+  reason_inside (inr (run, (l, _, h))) = crossing_inside (least_clearance l) (halved l) run h
 
   -- When the answer is `true`, some point is in one of the regions.
   pub some_inside : (path : List (Point2 Float)) → RunsInside path regions margin true → (m : Point2 Float) × (inside regions m ≡ true)
-  some_inside [] h = trace_inside [] [] [] h
-  some_inside (q ∷ []) (inl ((held, _, _, _), _)) = (q, held)
-  some_inside (q ∷ []) (inr (_, h)) = absurd (true≢false h)
-  some_inside (p ∷ q ∷ path) h = trace_inside (p ∷ q ∷ path) (p ∷ q ∷ path) [] h
+  some_inside path h = reason_inside (some_reason path h)
+
+-- ---- All regions together, and each region alone
+
+abbrev Region : Type 0
+Region = List (List (Point2 Float))
+
+-- `region` is one of `regions`.
+abbrev pub IsOne : Regions → Region → Type 0
+IsOne regions region = (before : Regions) × (after : Regions) × (regions ≡ before ++ region ∷ after)
+
+-- A point that is in one of the regions is in a region that the list has.
+pub in_one : (regions : Regions) (m : Point2 Float) → inside regions m ≡ true → (region : Region) × IsOne regions region × (in_region region m ≡ true)
+in_one [] m h = absurd (true≢false (sym h))
+in_one (region ∷ regions) m h = by_test (in_one regions m) (in_region region m) refl h
+  where
+    Rest : Type 0
+    Rest = inside regions m ≡ true → (r : Region) × IsOne regions r × (in_region r m ≡ true)
+    by_test : Rest → (b : Bool) → in_region region m ≡ b → (b || inside regions m) ≡ true
+        → (r : Region) × IsOne (region ∷ regions) r × (in_region r m ≡ true)
+    by_test rest true is _ = (region, ([], regions, refl), is)
+    by_test rest false _ h =
+        let (r, (before, after, parts), held) = rest h in
+        (r, (region ∷ before, after, ap (region ∷◌) parts), held)
+
+mod _ (path : List (Point2 Float)) (margin : Float) where
+  -- A region that the path reaches and that gives `true` alone is not passed over.
+  not_left_out : (region : Region) → reaches path region ≡ true → RunsInside path (region ∷ []) margin true
+      → (reaches path region ≡ false) ⊎ RunsInside path (region ∷ []) margin false → ⊥
+  not_left_out region seen h (inl far) = clash (reaches path region) seen far
+  not_left_out region seen h (inr k) = true≢false (one_answer (region ∷ []) margin path true false h k)
+
+  one_for_each : (regions : Regions) (r r' : Bool) → RunsInsideOne path regions margin r → RunsInsideOne path regions margin r' → r ≡ r'
+  one_for_each [] r r' h k = h ∙ sym k
+  one_for_each (region ∷ regions) r r' (inl (_, _, h)) (inl (_, _, k)) = h ∙ sym k
+  one_for_each (region ∷ regions) r r' (inl (seen, h, _)) (inr (k, _)) = absurd (not_left_out region seen h k)
+  one_for_each (region ∷ regions) r r' (inr (k, _)) (inl (seen, h, _)) = absurd (not_left_out region seen h k)
+  one_for_each (region ∷ regions) r r' (inr (_, h)) (inr (_, k)) = one_for_each regions r r' h k
+
+  pub one_for_all : (regions : Regions) (r r' : Bool) → RunsInsideAny path regions margin r → RunsInsideAny path regions margin r' → r ≡ r'
+  one_for_all regions r r' (inl (_, h)) (inl (_, k)) = h ∙ sym k
+  one_for_all regions r r' (inl (h, _)) (inr (k, _)) = absurd (true≢false (one_answer regions margin path true false h k))
+  one_for_all regions r r' (inr (k, _)) (inl (h, _)) = absurd (true≢false (one_answer regions margin path true false h k))
+  one_for_all regions r r' (inr (_, h)) (inr (_, k)) = one_for_each regions r r' h k
+
+  -- The old code gave the answer for all regions together. Where it gave `true`, the answer is `true`.
+  pub together_stays : (regions : Regions) (r : Bool) → RunsInside path regions margin true → RunsInsideAny path regions margin r → r ≡ true
+  together_stays regions r old (inl (_, is)) = is
+  together_stays regions r old (inr (h, _)) = absurd (true≢false (one_answer regions margin path true false old h))
+
+  one_of_each : (before : Regions) (region : Region) (after : Regions) (r : Bool)
+      → reaches path region ≡ true → RunsInside path (region ∷ []) margin true → RunsInsideOne path (before ++ region ∷ after) margin r → r ≡ true
+  one_of_each [] region after r seen alone (inl (_, _, is)) = is
+  one_of_each [] region after r seen alone (inr (h, _)) = absurd (not_left_out region seen alone h)
+  one_of_each (other ∷ before) region after r seen alone (inl (_, _, is)) = is
+  one_of_each (other ∷ before) region after r seen alone (inr (_, h)) = one_of_each before region after r seen alone h
+
+  -- When the path reaches a region that gives `true` alone, the answer is `true`, with any other regions before it and after it.
+  pub no_region_hides : (before : Regions) (region : Region) (after : Regions) (r : Bool)
+      → reaches path region ≡ true → RunsInside path (region ∷ []) margin true → RunsInsideAny path (before ++ region ∷ after) margin r → r ≡ true
+  no_region_hides before region after r seen alone (inl (_, is)) = is
+  no_region_hides before region after r seen alone (inr (_, h)) = one_of_each before region after r seen alone h
+
+  -- For one region, the answer is the answer of the old code.
+  pub one_region : (region : Region) (r : Bool) → RunsInsideAny path (region ∷ []) margin r → RunsInside path (region ∷ []) margin r
+  one_region region r (inl (h, is)) = subst (RunsInside path (region ∷ []) margin) (sym is) h
+  one_region region r (inr (_, inl (_, h, is))) = subst (RunsInside path (region ∷ []) margin) (sym is) h
+  one_region region r (inr (h, inr (_, is))) = subst (RunsInside path (region ∷ []) margin) (sym is) h
+
+  -- The old answer for two regions that touch was `false`, although the path reaches the first region and it alone gives `true`.
+  pub hidden_refuses : (a b : Region) → reaches path a ≡ true → RunsInside path (a ∷ []) margin true
+      → RunsInsideAny path (a ∷ b ∷ []) margin false → ⊥
+  hidden_refuses a b seen alone h = true≢false (sym (no_region_hides [] a (b ∷ []) false seen alone h))
+
+  -- The answers for each region alone can all be `false` although the answer for all together is `true`. The answer `false` is refused.
+  pub lost_refuses : (regions : Regions) → RunsInside path regions margin true → RunsInsideAny path regions margin false → ⊥
+  lost_refuses regions old h = true≢false (sym (together_stays regions false old h))
+
+  each_has : (regions : Regions) → RunsInsideOne path regions margin true → (region : Region) × IsOne regions region × RunsInside path (region ∷ []) margin true
+  each_has [] h = absurd (true≢false h)
+  each_has (region ∷ regions) (inl (_, h, _)) = (region, ([], regions, refl), h)
+  each_has (region ∷ regions) (inr (_, h)) =
+      let (found, (before, after, parts), alone) = each_has regions h in
+      (found, (region ∷ before, after, ap (region ∷◌) parts), alone)
+
+  -- When the answer is `true`, a point is deep or a run crosses: with the loops of all regions, or with the loops of one region alone.
+  pub any_reason : (regions : Regions) → RunsInsideAny path regions margin true
+      → Reason regions margin ⊎ ((region : Region) × IsOne regions region × Reason (region ∷ []) margin)
+  any_reason regions (inl (h, _)) = inl (some_reason regions margin path h)
+  any_reason regions (inr (_, h)) =
+      let (region, one_, alone) = each_has regions h in inr (region, one_, some_reason (region ∷ []) margin path alone)
+
+  -- When the answer is `true`, some point is in one region of the list.
+  pub some_region : (regions : Regions) → RunsInsideAny path regions margin true
+      → (region : Region) × IsOne regions region × (m : Point2 Float) × (in_region region m ≡ true)
+  some_region regions (inl (h, _)) =
+      let (m, held) = some_inside regions margin path h in
+      let (region, one_, in_) = in_one regions m held in (region, one_, m, in_)
+  some_region regions (inr (_, h)) =
+      let (region, one_, alone) = each_has regions h in
+      let (m, held) = some_inside (region ∷ []) margin path alone in
+      (region, one_, m, only (in_region region m) held)
+    where
+      only : (b : Bool) → (b || false) ≡ true → b ≡ true
+      only true _ = refl
+      only false h = h
+
+-- The example of the pull request: the path reaches the first region, thus the answer `false` is refused when this region alone gives `true`.
+pub across_refuses : (margin : Float) → RunsInside across (west ∷ []) margin true → RunsInsideAny across (west ∷ east ∷ []) margin false → ⊥
+across_refuses margin = hidden_refuses across margin west east west_reached
